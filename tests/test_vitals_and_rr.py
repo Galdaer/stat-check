@@ -405,6 +405,17 @@ class TestMorningHrv:
         assert r.last_7_days_count == 2 and r.weekly_sufficient is False
         assert r.ln_rmssd_7d_mean is None  # not reported below 3 readings
 
+    def test_a_recording_left_running_counts_on_its_first_five_minutes(self, monkeypatch):
+        from datetime import datetime as dt, timedelta as td, timezone as tz
+        from zoneinfo import ZoneInfo
+        start = (dt.now(ZoneInfo(api.data.LOCAL_TZ)).replace(hour=7, minute=0) - td(days=1)).astimezone(tz.utc)
+        seated = [0.98, 1.02] * 150 + [0.7, 1.3] * 600  # restless after 5 minutes
+        monkeypatch.setattr(api.beats, "_rr_activity_summaries", lambda days: [("1", start, len(seated), sum(seated))])
+        monkeypatch.setattr(api.beats, "_fetch_rr_series", lambda aid: (str(aid), seated))
+        [reading] = api.get_health_morning_hrv(days=30).readings
+        assert reading.rmssd_ms == pytest.approx(40, abs=0.5) and reading.mean_hr == 60
+        assert reading.duration_seconds == 1500 and reading.analysed_seconds <= 230
+
 
 class TestRRStorage:
     def test_rr_series_for_one_activity(self, monkeypatch):

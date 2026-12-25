@@ -1,6 +1,7 @@
 """Heart rate recovery and everything computed from beat-to-beat (R-R)
 intervals: morning HRV, Sample Entropy and DFA alpha1."""
 
+import itertools
 import math
 import statistics
 from datetime import datetime, timedelta
@@ -147,8 +148,12 @@ def get_health_heart_rate_recovery(
 # and readiness only uses today's reading when one exists.
 MORNING_HRV_START_HOUR = 4  # local time window in which a recording counts as "morning"
 MORNING_HRV_END_HOUR = 12
-MORNING_HRV_MIN_SECONDS = 120  # 2-10 minute recordings; the walk-length activities are excluded
+MORNING_HRV_MIN_SECONDS = 120
 MORNING_HRV_MAX_SECONDS = 600
+# A recording left running past 10 minutes still counts, on its first 5, if the
+# whole of it was calm enough to be sitting rather than a walk.
+MORNING_HRV_LONG_USED_SECONDS = 300
+MORNING_HRV_LONG_MAX_MEAN_HR = 75
 MORNING_HRV_MAX_MEAN_HR = 100  # seated rest; excludes a short morning jog
 MORNING_HRV_STABILISE_SECONDS = 60  # first minute discarded while HR settles
 MORNING_HRV_END_SECONDS = 10  # and the last seconds, when reaching for the watch disturbs the strap
@@ -273,15 +278,19 @@ def collect_morning_hrv(days: int) -> list[MorningHrvReading]:
         local = start_utc.astimezone(tz)
         if not (MORNING_HRV_START_HOUR <= local.hour < MORNING_HRV_END_HOUR):
             continue
-        if not (MORNING_HRV_MIN_SECONDS <= total <= MORNING_HRV_MAX_SECONDS):
+        if total < MORNING_HRV_MIN_SECONDS:
             continue
+        too_long = total > MORNING_HRV_MAX_SECONDS
         mean_hr = 60 * count / total
-        if mean_hr > MORNING_HRV_MAX_MEAN_HR:
+        if mean_hr > (MORNING_HRV_LONG_MAX_MEAN_HR if too_long else MORNING_HRV_MAX_MEAN_HR):
             continue
         date = local.date().isoformat()
         if date in by_date:
             continue  # first morning recording of the day only
         _, rr = _fetch_rr_series(int(aid))
+        if too_long:
+            rr = [v for v, t in zip(rr, itertools.accumulate(rr)) if t <= MORNING_HRV_LONG_USED_SECONDS]
+            mean_hr = 60 * len(rr) / sum(rr)
         rmssd, analysed, pct, reason = compute_morning_rmssd(rr)
         by_date[date] = MorningHrvReading(
             date=date,
@@ -304,7 +313,8 @@ def get_health_morning_hrv(days: int = Query(30, ge=7, le=365, description="Look
     beat timing, more trustworthy as an absolute number than the watch's
     overnight wrist HRV. A recording counts when it starts 04:00-12:00 local,
     lasts 2-10 minutes and averages under 100 bpm; the first is used if
-    there are several that day. The first minute is discarded while HR
+    there are several that day. One left running longer counts on its first
+    5 minutes if all of it averages 75 bpm or less, so not a walk. The first minute is discarded while HR
     settles, and the last 10 seconds. Misread beats are found with Lipponen &
     Tarvainen's (2019) method and left out; the recording is skipped if they
     are > 5%. Reports RMSSD (ms) and lnRMSSD per day over the last
