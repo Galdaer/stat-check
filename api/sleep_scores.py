@@ -8,7 +8,8 @@ at 00:00 UTC of its date, as JSON.
 
 Garmin is only asked about nights that garmin-grafana has already stored and
 that have no ratings yet, or whose score has changed since. Every
-SLEEP_PARTS_INTERVAL_MINUTES (default 30; 0 turns it off).
+SLEEP_PARTS_INTERVAL_MINUTES (default 30; 0 turns it off), or 30 minutes
+after a failure if that is longer.
 """
 
 import json
@@ -23,7 +24,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 import db
-from rr_extractor import app, get_garmin_client
+from rr_extractor import app, get_garmin_client, next_wait_seconds
 
 ZONE = ZoneInfo(os.environ.get("HEALTH_METRICS_TZ", "UTC"))
 INTERVAL_MINUTES = int(os.environ.get("SLEEP_PARTS_INTERVAL_MINUTES", "30"))
@@ -76,13 +77,16 @@ def run_once() -> None:
 
 def _loop() -> None:
     while True:
+        failed = False
         try:
             run_once()
         except HTTPException as e:
+            failed = e.status_code != 503  # 503: the token is about to be renewed
             log.info("Sleep ratings: %s", e.detail)
         except Exception as e:  # the loop must outlive any one failure
+            failed = True
             log.warning("Sleep ratings failed: %s", e)
-        time.sleep(INTERVAL_MINUTES * 60)
+        time.sleep(next_wait_seconds(INTERVAL_MINUTES, failed))
 
 
 @app.on_event("startup")

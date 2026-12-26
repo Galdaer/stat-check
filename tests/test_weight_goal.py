@@ -204,6 +204,7 @@ def scores(monkeypatch):
     garmin = {"dailySleepDTO": {"sleepNeed": {"actual": 470}, "sleepScores": {
         "overall": {"value": 63, "qualifierKey": "FAIR"}, "stress": {"qualifierKey": "GOOD", "optimalStart": 0, "optimalEnd": 15},
         "deepPercentage": {"value": 16, "qualifierKey": "GOOD", "optimalStart": 16, "optimalEnd": 33}}}}
+    rr.next_wait_seconds = lambda minutes, failed: 60 * minutes
     rr.get_garmin_client = lambda: types.SimpleNamespace(get_sleep_data=lambda d: asked.append(d) or garmin)
     monkeypatch.setitem(sys.modules, "rr_extractor", rr)
     monkeypatch.delitem(sys.modules, "sleep_scores", raising=False)

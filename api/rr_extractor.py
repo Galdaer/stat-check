@@ -26,7 +26,9 @@ Every RR_EXTRACT_INTERVAL_MINUTES (default 30; 0 turns the schedule off) it
 looks at the activities of the last RR_EXTRACT_LOOKBACK_DAYS days. Each is
 downloaded once: an activity without R-R data (any wrist-only recording) is
 recorded in HRV_RR_Checked and not downloaded again. A failed download is
-retried after RR_EXTRACT_RETRY_HOURS.
+retried after RR_EXTRACT_RETRY_HOURS. Looking only reads the database, so a
+short interval costs Garmin nothing; after a failed request to Garmin the next
+look waits at least 30 minutes.
 
 Endpoints:
   POST /extract-rr/{activity_id}  extract one activity now (422 if it has no R-R data)
@@ -55,6 +57,7 @@ TOKEN_DIR = os.environ.get("TOKEN_DIR", "/tokens")
 EXTRACT_INTERVAL_MINUTES = int(os.environ.get("RR_EXTRACT_INTERVAL_MINUTES", "30"))
 LOOKBACK_DAYS = int(os.environ.get("RR_EXTRACT_LOOKBACK_DAYS", "7"))
 RETRY_HOURS = int(os.environ.get("RR_EXTRACT_RETRY_HOURS", "6"))
+AFTER_FAILURE_MINUTES = 30
 
 RR_MEASUREMENT = "HRV_RR_Intervals"
 CHECKED_MEASUREMENT = "HRV_RR_Checked"
@@ -355,12 +358,18 @@ def health():
 # ---------------------------------------------------------------------------
 
 
-def run_once() -> None:
+def next_wait_seconds(interval_minutes: int, garmin_failed: bool) -> int:
+    return 60 * (max(interval_minutes, AFTER_FAILURE_MINUTES) if garmin_failed else interval_minutes)
+
+
+def run_once() -> bool:
+    """Downloads what's new. True if a request to Garmin failed."""
+    failed = False
     try:
         pending = pending_activity_ids()
     except db.DatabaseError as e:
         log.warning("Can't list pending activities: %s", e)
-        return
+        return False
     for activity_id in pending:
         try:
             result = extract_rr(activity_id)
@@ -368,19 +377,20 @@ def run_once() -> None:
         except HTTPException as e:
             if e.status_code == 503:  # token about to expire: try the whole batch next run
                 log.info("%s", e.detail)
-                return
+                return failed
             if e.status_code == 422:
                 log.info("Activity %s: no R-R data (wrist-only recording)", activity_id)
             else:
+                failed = True
                 log.warning("Activity %s: %s", activity_id, e.detail)
         except db.DatabaseError as e:
             log.warning("Activity %s: %s", activity_id, e)
+    return failed
 
 
 def _schedule_loop() -> None:
     while True:
-        run_once()
-        time.sleep(EXTRACT_INTERVAL_MINUTES * 60)
+        time.sleep(next_wait_seconds(EXTRACT_INTERVAL_MINUTES, run_once()))
 
 
 @app.on_event("startup")

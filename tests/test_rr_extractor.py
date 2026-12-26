@@ -146,3 +146,21 @@ def test_mark_failure_does_not_hide_the_real_error(monkeypatch):
 
     monkeypatch.setattr(rr.db, "write_points", down)
     rr._mark_checked(4, "error")  # logged, not raised
+
+
+def test_a_failed_garmin_request_waits_before_the_next_look(monkeypatch):
+    monkeypatch.setattr(rr, "pending_activity_ids", lambda: [1])
+
+    def refuse(status):
+        def go(_id):
+            raise rr.HTTPException(status_code=status, detail="no")
+        return go
+
+    failed = {}
+    for status in (502, 503, 422):
+        monkeypatch.setattr(rr, "extract_rr", refuse(status))
+        failed[status] = rr.run_once()
+    assert failed == {502: True, 503: False, 422: False}
+    assert rr.next_wait_seconds(1, False) == 60
+    assert rr.next_wait_seconds(1, True) == 1800
+    assert rr.next_wait_seconds(60, True) == 3600
