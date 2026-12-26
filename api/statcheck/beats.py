@@ -286,14 +286,12 @@ def collect_morning_hrv(days: int) -> list[MorningHrvReading]:
             continue
         date = local.date().isoformat()
         if date in by_date and by_date[date].rmssd_ms is not None:
-            continue  # the first good recording of the day; a retake replaces one that was skipped
+            continue  # the first good recording of the day; a retake replaces one that was skipped, good or not
         _, rr = _fetch_rr_series(int(aid))
         if too_long:
             rr = [v for v, t in zip(rr, itertools.accumulate(rr)) if t <= MORNING_HRV_LONG_USED_SECONDS]
             mean_hr = 60 * len(rr) / sum(rr)
         rmssd, analysed, pct, reason = compute_morning_rmssd(rr)
-        if date in by_date and rmssd is None:
-            continue
         by_date[date] = MorningHrvReading(
             date=date,
             activity_id=aid,

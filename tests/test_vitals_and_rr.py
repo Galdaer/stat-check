@@ -405,7 +405,7 @@ class TestMorningHrv:
         assert r.last_7_days_count == 2 and r.weekly_sufficient is False
         assert r.ln_rmssd_7d_mean is None  # not reported below 3 readings
 
-    @pytest.mark.parametrize("order,used", [("bg", "g"), ("gb", "g"), ("bb", "b"), ("gg", "g")])
+    @pytest.mark.parametrize("order,used", [("bg", 1), ("gb", 0), ("bb", 1), ("gg", 0)])
     def test_a_retake_replaces_a_recording_that_was_skipped(self, monkeypatch, order, used):
         from datetime import datetime as dt, timedelta as td, timezone as tz
         from zoneinfo import ZoneInfo
@@ -415,8 +415,8 @@ class TestMorningHrv:
         monkeypatch.setattr(api.beats, "_rr_activity_summaries", lambda days: acts)
         monkeypatch.setattr(api.beats, "_fetch_rr_series", lambda aid: (str(aid), beats[order[aid]]))
         [reading] = api.get_health_morning_hrv(days=30).readings
-        assert (reading.rmssd_ms is not None) == (used == "g")
-        assert reading.activity_id == str(order.index(used))
+        assert (reading.rmssd_ms is not None) == (order[used] == "g")
+        assert reading.activity_id == str(used)  # after two bad ones, the newest says why
 
     def test_a_recording_left_running_counts_on_its_first_five_minutes(self, monkeypatch):
         from datetime import datetime as dt, timedelta as td, timezone as tz
