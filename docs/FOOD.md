@@ -33,18 +33,30 @@ docker compose --profile food up -d --build food-api
 ```
 
 It answers on `127.0.0.1:8016` with `Authorization: Bearer <FOOD_API_TOKEN>`.
-Load USDA's generic foods once with
-`docker exec stat-check-food python nutrition_fdc_import.py <the zip files>`,
-from https://fdc.nal.usda.gov/download-datasets.
+
+Load USDA's generic foods once. Download the Foundation, SR Legacy and FNDDS
+files as JSON from https://fdc.nal.usda.gov/download-datasets, put the zip files
+in a folder named `usda` here, and run:
+
+```bash
+docker compose --profile food run --rm -v "$PWD/usda:/usda:ro" food-api sh -c 'python nutrition_fdc_import.py /usda/*.zip'
+```
 
 ## Comparing food with sleep, HRV and the rest
 
 Each complete day's totals are saved beside the watch data, in whichever
 database `DATABASE_BACKEND` names. To use them in Stat Check, add this to
-`.env` and restart `health-api`:
+`.env`:
 
 ```
 HEALTH_API_EXTENSION=food_metrics
+```
+
+and start the API again, built from this copy, because the last release doesn't
+have it yet:
+
+```bash
+docker compose up -d --build health-api
 ```
 
 They show up as metrics such as `nutrition_sodium_mg` and
