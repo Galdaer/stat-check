@@ -2,7 +2,8 @@
 
 A second service that logs meals with full vitamins and minerals from USDA
 FoodData Central, and suggests what to eat from what you're short of. It isn't
-in a release yet, and the phone app that goes with it hasn't been moved here.
+in a release yet. The phone app that uses it is separate and isn't in this
+repository.
 
 Everything outside it is optional: Tandoor (recipes, meal plan, pantry),
 Kroger (prices), a USDA key (packaged foods), the watch database
