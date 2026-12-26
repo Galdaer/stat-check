@@ -41,7 +41,7 @@ def _number(value: Any, what: str) -> float:
 def _text(value: Any, limit: int, what: str) -> str:
     text = str(value or "").strip()
     if len(text) > limit:
-        raise ValueError(f"{what} is over Tandoor's {limit} characters: '{text[:40]}...'")
+        raise ValueError(f"{what} is over {limit} characters: '{text[:40]}...'")
     return text
 
 
@@ -61,7 +61,7 @@ def _get(client, path: str, what: str) -> dict:
         return client.request("GET", path)
     except TandoorError as e:
         if e.status_code == 404:
-            raise LookupError(f"Tandoor has no {what}") from e
+            raise LookupError(f"There is no {what}") from e
         raise
 
 
@@ -71,8 +71,8 @@ def _meal_type(types: list[dict], name: Any) -> dict:
     for t in types:
         if _same(t["name"], name):
             return t
-    known = ", ".join(t["name"] for t in types) or "none; add them in Tandoor"
-    raise ValueError(f"'{name}' is not one of Tandoor's meals ({known})")
+    known = ", ".join(t["name"] for t in types) or "none"
+    raise ValueError(f"'{name}' is not one of the meals ({known})")
 
 
 def meal_types(client) -> list[str]:

@@ -46,6 +46,7 @@ from nutrition_mcp import build_mcp
 from nutrition_oidc import build_auth, is_oauth_path
 from nutrition_retention import RETENTION_URL
 from nutrition_service import LOCAL_TZ, NutritionService
+from recipe_book import Book, BookError
 from tandoor_client import Client as TandoorClient
 from tandoor_client import TandoorError
 
@@ -128,11 +129,10 @@ class LiveKroger:
         return k.prices(term) if k else []
 
 
-def _tandoor_now() -> TandoorClient:
+def _tandoor_now() -> Any:
+    """Tandoor once it's connected, and the built-in recipe book until then."""
     token = _keys.get("tandoor")["token"]
-    if not token:
-        raise RuntimeError("Tandoor isn't connected")
-    return TandoorClient(token)
+    return TandoorClient(token) if token else Book(_store)
 
 
 def _try_claude(fields: dict[str, str]) -> None:
@@ -169,7 +169,7 @@ _service = NutritionService(
     _store, _fdc, influx_write=write_lines,
     influx_delete=lambda days: delete_days(days, LOCAL_TZ),
     retention_fetch=fetch_retention,
-    # Tandoor is optional: without a token the Tandoor tools say so.
+    # Tandoor is optional: without a token the built-in recipe book answers.
     tandoor=_tandoor_now, kroger=LiveKroger(), scale=scale_rows,
     burned=lambda since: burn_rows(since, LOCAL_TZ),
     announce=butler if HA_URL and HA_TOKEN and HA_SAY_SCRIPT else None,
@@ -240,7 +240,7 @@ def run(fn, *args, **kwargs) -> Any:
     except FdcError as e:
         raise HTTPException(status_code=e.status_code, detail=str(e))
     except TandoorError as e:
-        raise HTTPException(status_code=502, detail=f"Tandoor: {e}")
+        raise HTTPException(status_code=502, detail=str(e) if isinstance(e, BookError) else f"Tandoor: {e}")
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e))
 

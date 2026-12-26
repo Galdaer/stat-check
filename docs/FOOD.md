@@ -7,8 +7,12 @@ in a release yet, and the phone app that goes with it hasn't been moved here.
 Everything outside it is optional: Tandoor (recipes, meal plan, pantry),
 Kroger (prices), a USDA key (packaged foods), InfluxDB (watch and scale data)
 and Claude. A new install starts with no diet, no targets of its own and
-nothing connected. Until the built-in recipes, plan and pantry are written,
-those three pages need Tandoor.
+nothing connected.
+
+Without Tandoor, it keeps its own recipes, meal plan and pantry. Recipes can be
+added by hand or from a web page that lists its recipe for search engines, as
+most recipe sites do. Connect Tandoor and it is used instead; the two are kept
+apart, and nothing is copied between them yet.
 
 ## Try it
 

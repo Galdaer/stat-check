@@ -20,6 +20,7 @@ from fastmcp.utilities.types import Image
 
 from nutrition_fdc import FdcError
 from nutrition_service import NutritionService
+from recipe_book import BookError
 from tandoor_client import TandoorError
 
 INSTRUCTIONS = """\
@@ -40,7 +41,9 @@ adding a second copy, and change only what they asked for. Pictures:
 tandoor_get_picture shows one, tandoor_set_picture puts one on. A photo
 attached to the chat can't be sent through these tools: they add that one on
 the recipe's edit page in Tandoor.
-Every Tandoor recipe should carry USDA nutrients: right after adding one,
+If Tandoor isn't connected, the same tools use this service's own recipes, meal
+plan and pantry. The ids are still called tandoor_id.
+Every recipe should carry USDA nutrients: right after adding one,
 match its ingredients to USDA foods and save them with add_recipe and its
 tandoor_id, which writes all tracked nutrients per serving into Tandoor.
 tandoor_find_recipes(missing_nutrients=true) lists the ones still without.
@@ -100,7 +103,7 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
         except FdcError as e:
             raise ToolError(f"FoodData Central: {e}") from e
         except TandoorError as e:
-            raise ToolError(f"Tandoor: {e}") from e
+            raise ToolError(str(e) if isinstance(e, BookError) else f"Tandoor: {e}") from e
         except RuntimeError as e:
             raise ToolError(str(e)) from e
 

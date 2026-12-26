@@ -172,7 +172,7 @@ def test_pantry_dishes_only_show_when_nothing_is_missing():
     assert _build(recipes=[idea], pantry=[_pantry("Rice")])["cook"] == []
     assert _build(recipes=[idea], pantry=None)["cook"] == []
     [c] = _build(recipes=[idea], pantry=[_pantry("Rice"), _pantry("eggs")])["cook"]
-    assert c["steps"] == ["Cook."] and c["uses"] == ["rice: 1/2 cup", "eggs: 2"] and "not one of your Tandoor" in c["notes"][0]
+    assert c["steps"] == ["Cook."] and c["uses"] == ["rice: 1/2 cup", "eggs: 2"] and "not one of your recipes" in c["notes"][0]
 
 
 def test_every_pantry_dish_passes_the_diet():

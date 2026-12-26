@@ -93,7 +93,7 @@ LABEL_KEYS = {"energy_kcal", "fat_g", "sat_fat_g", "sodium_mg", "carbs_g", "fibe
 READINGS_S = 30  # one page asks for the scale and the watch several times; a new weigh-in should show at once
 TANDOOR_CACHE_S = 600  # reading every recipe takes a request each
 PICTURE_SIDE, CHAT_PICTURE_SIDE = 1200, 800  # pixels: saved in Tandoor, shown in chat
-NUTRIENTS_NEXT = ("This Tandoor recipe has no USDA nutrients yet: match its ingredients to USDA "
+NUTRIENTS_NEXT = ("This recipe has no USDA nutrients yet: match its ingredients to USDA "
                   "foods in grams and save them with add_recipe and this tandoor_id.")
 
 
@@ -383,7 +383,7 @@ class NutritionService:
     def _to_match(self, tandoor_id: int) -> dict:
         recipe = next((o for o in self._originals() if int(o["id"]) == int(tandoor_id)), None)
         if recipe is None:
-            raise LookupError("That recipe isn't in Tandoor.")
+            raise LookupError("That recipe isn't in your recipes.")
         if self.store.recipes_for_tandoor([int(tandoor_id)]).get(int(tandoor_id)):
             raise ValueError(f"{recipe['name']} has its nutrients already")
         return recipe
@@ -452,6 +452,7 @@ class NutritionService:
         from tandoor_client import import_url
 
         result = import_url(self._tandoor(), url)
+        self.forget_tandoor()
         return self._link(result, link_recipe_id)
 
     def tandoor_add(self, recipe: dict, allow_duplicate: bool = False,
@@ -462,6 +463,7 @@ class NutritionService:
         if not (recipe or {}).get("name"):
             raise ValueError("the recipe needs a name")
         result = create(self._tandoor(), recipe, allow_duplicate=allow_duplicate)
+        self.forget_tandoor()
         if image_url or copy_picture_from:
             result = {**result, **self._first_picture(result, image_url, copy_picture_from)}
         return self._link(result, link_recipe_id)

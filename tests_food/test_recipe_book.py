@@ -1,0 +1,129 @@
+"""Recipes, the meal plan and the pantry without Tandoor."""
+import io
+import json
+
+import pytest
+from test_nutrition_api import MemoryStore, FakeFdc
+
+import nutrition_service
+import recipe_book as rb
+import recipe_page
+import tandoor_picture as pictures
+
+SOUP = {"name": "Leek soup", "servings": 4, "ingredients": [{"food": "leeks", "amount": 2}, {"food": "olive oil", "amount": 1, "unit": "tbsp"}, "salt to taste"],
+        "steps": ["Soften the leeks in the olive oil.", "Add the salt and simmer."]}
+
+
+@pytest.fixture
+def home():
+    store = MemoryStore()
+    book = rb.Book(store)
+    return nutrition_service.NutritionService(store, FakeFdc(), tandoor=lambda: book)
+
+
+def _day(n):
+    return (nutrition_service.today() + nutrition_service.timedelta(days=n)).isoformat()
+
+
+def test_a_recipe_is_kept_found_and_edited(home):
+    assert home.unmatched() == []  # read before there was anything
+    made = home.tandoor_add(SOUP)
+    assert [r["name"] for r in home.unmatched()] == ["Leek soup"]
+    assert made["created"] and made["id"] >= rb.FIRST_ID
+    assert not home.tandoor_add(SOUP)["created"]  # the same name again
+    assert [r["name"] for r in home.tandoor_find("LEEK")] == ["Leek soup"] and home.tandoor_find("beef") == []
+    got = home.tandoor_get(made["id"])
+    assert got["servings"] == 4 and [i["food"] for i in got["ingredients"]] == ["leeks", "olive oil", "salt to taste"]
+    assert len(got["steps"]) == 2 and len(set(got["step_ids"])) == 2
+    leeks = got["ingredients"][0]["ingredient_id"]
+    out = home.tandoor_edit(made["id"], servings=6, ingredients=[{"ingredient_id": leeks, "amount": 3}], add_keywords=["winter"])
+    assert "lost" not in out
+    now = home.tandoor_get(made["id"])
+    assert [i["food"] for i in now["ingredients"]] == ["leeks", "olive oil", "salt to taste"] and now["steps"] == got["steps"]
+    assert (now["servings"], now["ingredients"][0]["amount"], now["ingredients"][0]["ingredient_id"]) == (6, 3, leeks) and "winter" in now["keywords"]
+    oil = now["ingredients"][1]["ingredient_id"]
+    home.tandoor_edit(made["id"], ingredients=[{"ingredient_id": oil, "remove": True}])
+    assert [i["food"] for i in home.tandoor_get(made["id"])["ingredients"]] == ["leeks", "salt to taste"]
+    with pytest.raises((LookupError, rb.TandoorError)):
+        home.tandoor_get(5)
+
+
+def test_the_plan(home):
+    soup = home.tandoor_add(SOUP)["id"]
+    [meal] = home.plan_meals([{"date": _day(1), "meal": "dinner", "tandoor_id": soup, "servings": 2}])
+    assert meal["result"] == "added" and meal["name"] == "Leek soup" and meal["time"] == "18:00"
+    assert home.plan_meals([{"date": _day(1), "meal": "Dinner", "tandoor_id": soup}])[0]["result"] == "unchanged"
+    moved = home.change_planned_meal(meal["plan_id"], day=_day(2), meal="Lunch")
+    assert (moved["date"], moved["meal"], moved["servings"]) == (_day(2), "Lunch", 2)
+    assert [m["name"] for m in home.meal_plan(None, 7)["meals"]] == ["Leek soup"]
+    with pytest.raises(LookupError):
+        home.plan_meals([{"date": _day(1), "meal": "Dinner", "tandoor_id": 77}])
+    with pytest.raises(ValueError, match="Breakfast, Lunch, Snack, Dinner"):
+        home.plan_meals([{"date": _day(1), "meal": "Brunch", "title": "Eggs"}])
+    assert home.remove_planned_meal(meal["plan_id"])["removed"] and not home.remove_planned_meal(meal["plan_id"])["removed"]
+
+
+def test_the_pantry(home):
+    assert home.pantry() == {**home.pantry(), "items": [], "locations": ["Fridge", "Freezer", "Pantry"]}
+    [rice] = home.stock_pantry([{"food": "rice", "amount": 2, "unit": "lb", "location": "pantry"}])
+    assert rice["result"] == "added" and home.stock_pantry([{"food": "Rice", "amount": 2, "unit": "lb", "location": "Pantry"}])[0]["result"] == "unchanged"
+    home.stock_pantry([{"food": "milk", "amount": 1, "location": "Garage fridge", "use_by": _day(1)}])
+    assert [i["food"] for i in home.pantry()["items"]] == ["milk", "rice"] and "Garage fridge" in home.pantry()["locations"]
+    home.update_pantry([{"entry_id": rice["entry_id"], "amount": 0}])
+    assert [i["food"] for i in home.pantry()["items"]] == ["milk"]
+    with pytest.raises(LookupError):
+        home.update_pantry([{"entry_id": 9, "amount": 1}])
+
+
+def test_a_picture_is_shown_and_replaced(home):
+    from PIL import Image
+
+    def jpeg(color):
+        out = io.BytesIO()
+        Image.new("RGB", (40, 30), color).save(out, "JPEG")
+        return out.getvalue()
+    book, soup = home.tandoor(), home.tandoor_add(SOUP)["id"]
+    seen = []
+    for color in ("red", "blue"):
+        book.request("PUT", f"recipe/{soup}/image/", files={"image": ("x.jpg", jpeg(color), "image/jpeg")})
+        address = book.request("GET", f"recipe/{soup}/")["image"]
+        assert book.image(address)[1] == "image/jpeg"
+        seen.append(address)
+    assert seen[0] != seen[1] and len(home.store.book_rows("picture")) == 1
+    assert book.image("/media/other.jpg") is None
+
+
+PAGE = """<html><script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage"},{"@type":["Recipe"],
+"name":"Oat &amp; seed bars","recipeYield":["8","8 bars"],"prepTime":"PT15M","cookTime":"PT1H5M","image":[{"url":"https://example.com/a.jpg"}],
+"recipeIngredient":["1 \u00bd cups (150 g) rolled oats, toasted","2-3 tbsp honey","1 egg","2 cloves garlic","Pinch of salt","3 large eggs"],
+"recipeInstructions":[{"@type":"HowToSection","itemListElement":[{"@type":"HowToStep","text":"Mix the <b>oats</b>."},{"@type":"HowToStep","text":"Bake."}]}]}]}</script></html>"""
+
+
+def test_a_web_page_is_read():
+    got = recipe_page.read(PAGE, "https://example.com/bars")
+    assert (got["name"], got["servings"], got["working_time"], got["waiting_time"]) == ("Oat & seed bars", 8, 15, 65)
+    assert [s["instruction"] for s in got["steps"]] == ["Mix the oats.", "Bake."]
+    rows = [(i["amount"], (i["unit"] or {}).get("name"), i["food"]["name"], i["note"]) for i in got["steps"][0]["ingredients"]]
+    assert rows == [(1.5, "cups", "rolled oats", "(150 g), toasted"), (2, "tbsp", "honey", "2-3"), (1, None, "egg", ""), (2, "cloves", "garlic", ""),
+                    (0, None, "Pinch of salt", ""), (3, None, "large eggs", "")]
+    for page in ("<p>No recipe</p>", '<script type="application/ld+json">{oops</script>', '<script type="application/ld+json">{"@type":"Recipe","name":"x"}</script>'):
+        assert recipe_page.read(page, "u") is None
+
+
+def test_adding_from_an_address(home, monkeypatch):
+    def fetch(url, page=False):
+        if not page:
+            raise ValueError("no picture")
+        return PAGE.encode()
+    monkeypatch.setattr(pictures, "fetch", fetch)
+    got = home.tandoor_import_url("https://example.com/bars")
+    assert got["created"] and got["name"] == "Oat & seed bars" and got["image"] is False
+    assert not home.tandoor_import_url("https://example.com/bars/")["created"]
+    monkeypatch.setattr(pictures, "fetch", lambda url, page=False: b"<p>hi</p>")
+    with pytest.raises(rb.BookError, match="by hand"):
+        home.tandoor_import_url("https://example.com/other")
+
+
+def test_everything_kept_is_plain_json(home):
+    home.tandoor_add(SOUP)
+    assert json.loads(json.dumps(home.store.book_rows("recipe")))

@@ -253,6 +253,16 @@ SELECT 'diet', CASE WHEN EXISTS (SELECT 1 FROM intake_log) OR EXISTS (SELECT 1 F
 ON CONFLICT (key) DO NOTHING;
 
 -- key is the food's plain name, so the plan doesn't add what is there.
+-- The built-in recipes, meal plan and pantry (recipe_book.py), used while
+-- Tandoor isn't connected. Ids start far above Tandoor's.
+CREATE SEQUENCE IF NOT EXISTS book_seq START 1000000000 MAXVALUE 2147483647;
+CREATE TABLE IF NOT EXISTS book (
+    id    integer PRIMARY KEY DEFAULT nextval('book_seq'),
+    kind  text NOT NULL CHECK (kind IN ('recipe', 'picture', 'property-type', 'meal', 'place', 'stock')),
+    data  jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS book_kind_idx ON book(kind);
+
 CREATE TABLE IF NOT EXISTS shopping_list (
     id          serial PRIMARY KEY,
     key         text NOT NULL,
@@ -912,6 +922,33 @@ class PostgresStore:
             return True
         return bool(self._all(f"""UPDATE shopping_list SET {', '.join(sets)}
                                    WHERE id = %s AND removed_at IS NULL RETURNING id""", (*params, item_id)))
+
+    # the built-in recipe book ---------------------------------------------
+    def book_id(self) -> int:
+        return int(self._all("SELECT nextval('book_seq') AS id")[0]["id"])
+
+    def book_rows(self, kind: str) -> list[dict]:
+        return [{**r["data"], "id": r["id"]} for r in self._all("SELECT id, data FROM book WHERE kind = %s ORDER BY id", (kind,))]
+
+    def book_row(self, kind: str, row_id: int) -> Optional[dict]:
+        row = self._one("SELECT id, data FROM book WHERE kind = %s AND id = %s", (kind, row_id))
+        return {**row["data"], "id": row["id"]} if row else None
+
+    def book_add(self, kind: str, data: dict) -> dict:
+        from psycopg.types.json import Jsonb
+
+        kept = {k: v for k, v in data.items() if k != "id"}
+        return {**kept, "id": self._all("INSERT INTO book (kind, data) VALUES (%s, %s) RETURNING id", (kind, Jsonb(kept)))[0]["id"]}
+
+    def book_put(self, kind: str, row_id: int, data: dict) -> dict:
+        from psycopg.types.json import Jsonb
+
+        kept = {k: v for k, v in data.items() if k != "id"}
+        self._all("UPDATE book SET data = %s WHERE kind = %s AND id = %s RETURNING id", (Jsonb(kept), kind, row_id))
+        return {**kept, "id": row_id}
+
+    def book_drop(self, kind: str, row_id: int) -> None:
+        self._all("DELETE FROM book WHERE kind = %s AND id = %s RETURNING id", (kind, row_id))
 
     def saved_keys(self) -> dict[str, bytes]:
         return {r["name"]: bytes(r["sealed"]) for r in self._all("SELECT name, sealed FROM saved_keys")}

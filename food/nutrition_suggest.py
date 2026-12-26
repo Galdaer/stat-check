@@ -469,7 +469,7 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
                  avoid=verdict["avoid"], notes=rather_not(verdict["avoid"]))
         if r.get("steps"):
             c.update(steps=r["steps"], uses=r["measures"], later=True)  # their own recipes come first
-            c["notes"].append("A simple dish made up from your pantry, not one of your Tandoor recipes")
+            c["notes"].append("A simple dish made up from your pantry, not one of your recipes")
         if not r["amounts"]:
             c["notes"].append("Nutrients not worked out yet")
         if have:

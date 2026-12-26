@@ -1,0 +1,111 @@
+"""Reads a recipe off a web page, from the schema.org data most recipe sites
+put in it for search engines. Nothing is guessed from the page's own text.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+from typing import Any, Iterator, Optional
+
+from nutrition_match import VOLUME, WEIGHT
+
+SIGNS = {"½": "1/2", "¼": "1/4", "¾": "3/4", "⅓": "1/3", "⅔": "2/3", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8"}
+UNITS = {*WEIGHT, *VOLUME, "clove", "can", "jar", "slice", "pinch", "dash", "stick", "bunch", "sprig", "stalk", "head", "package",
+         "handful", "fillet", "piece"}
+SCRIPT = re.compile(r"<script[^>]*application/ld\+json[^>]*>(.*?)</script>", re.S | re.I)
+LINE = re.compile(r"(?P<n>\d+\s+\d+/\d+|\d+/\d+|\d*\.\d+|\d+)(?P<to>\s*(?:-|–|to)\s*[\d/.]+(?:\s+\d+/\d+)?)?\s*(?P<rest>.*)", re.S)
+
+
+def _things(x: Any) -> Iterator[dict]:
+    if isinstance(x, list):
+        for i in x:
+            yield from _things(i)
+    elif isinstance(x, dict):
+        yield x
+        yield from _things(x.get("@graph"))
+        yield from _things(x.get("mainEntity"))
+
+
+def _is(x: dict, kind: str) -> bool:
+    t = x.get("@type")
+    return kind in t if isinstance(t, list) else t == kind
+
+
+def _plain(x: Any) -> str:
+    text = re.sub(r"</?(?:a|b|i|em|strong|span|sup|sub)\b[^>]*>", "", html.unescape(str(x or "")))
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", text)).split())
+
+
+def _minutes(x: Any) -> int:
+    m = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:[\d.]+S)?)?", str(x or ""))
+    return int(m[1] or 0) * 1440 + int(m[2] or 0) * 60 + int(m[3] or 0) if m else 0
+
+
+def _steps(x: Any) -> list[str]:
+    if isinstance(x, str):
+        return [p for p in (_plain(line) for line in re.split(r"\n+|</(?:p|li)>|<br\s*/?>", x)) if p]
+    if isinstance(x, list):
+        return [s for i in x for s in _steps(i)]
+    if isinstance(x, dict):
+        return _steps(x["itemListElement"]) if x.get("itemListElement") else [s for s in [_plain(x.get("text") or x.get("name"))] if s]
+    return []
+
+
+def _picture(x: Any) -> Optional[str]:
+    if isinstance(x, list):
+        return next((u for u in map(_picture, x) if u), None)
+    if isinstance(x, dict):
+        x = x.get("url") or x.get("contentUrl")
+    return x if isinstance(x, str) and x.startswith(("http://", "https://")) else None
+
+
+def _number(text: str) -> float:
+    return sum(float(a) / (float(b) or 1) for a, _, b in (p.partition("/") for p in text.split()) for b in [b or "1"])
+
+
+def ingredient(text: str, order: int) -> dict:
+    """ "1 ½ cups (180 g) oats, soaked" -> 1.5, "cups", "oats", "(180 g), soaked". """
+    text = _plain(text)
+    for sign, plain in SIGNS.items():
+        text = text.replace(sign, " " + plain)
+    text = " ".join(text.split())
+    out: dict = {"amount": 0, "no_amount": True, "unit": None, "order": order}
+    notes = []
+    if m := LINE.fullmatch(text):
+        rest = m["rest"].strip()
+        word = re.match(r"([A-Za-z]+)\.?(?=\s|$)", rest)
+        stem = word[1].casefold() if word else ""
+        if word and (stem in UNITS or stem.removesuffix("s") in UNITS) and rest[word.end():].strip():
+            out["unit"], rest = {"name": word[1]}, rest[word.end():].strip()
+        out.update(amount=round(_number(m["n"]), 4), no_amount=False)
+        if m["to"]:
+            notes.append(f"{m['n']}{m['to']}".replace(" ", ""))
+        text = rest
+    notes += re.findall(r"\([^()]*\)", text)
+    name, _, after = re.sub(r"\([^()]*\)", " ", text).partition(",")
+    food = " ".join(name.split()).removeprefix("of ") or text
+    return {**out, "food": {"name": food[:128]}, "note": ", ".join(x for x in (*notes, " ".join(after.split())) if x)[:256]}
+
+
+def read(page: str, url: str) -> Optional[dict]:
+    """A draft in Tandoor's shape, or None if the page has no recipe data."""
+    for block in SCRIPT.findall(page[:5_000_000]):
+        try:
+            data = json.loads(block.strip(), strict=False)
+        except ValueError:
+            continue
+        for r in _things(data):
+            if not _is(r, "Recipe") or not r.get("recipeIngredient") or not _plain(r.get("name")):
+                continue
+            served = re.search(r"\d+", " ".join(map(str, r["recipeYield"])) if isinstance(r.get("recipeYield"), list) else str(r.get("recipeYield") or ""))
+            lines = r["recipeIngredient"] if isinstance(r["recipeIngredient"], list) else [r["recipeIngredient"]]
+            steps = _steps(r.get("recipeInstructions")) or [""]
+            prep, cook = _minutes(r.get("prepTime")), _minutes(r.get("cookTime"))
+            return {"name": _plain(r["name"])[:128], "description": _plain(r.get("description"))[:512], "source_url": url,
+                    "servings": max(1, int(served[0])) if served else 1, "working_time": prep or _minutes(r.get("totalTime")), "waiting_time": cook,
+                    "keywords": [], "image_url": _picture(r.get("image")),
+                    "steps": [{"instruction": s, "order": n, "ingredients": [ingredient(x, i) for i, x in enumerate(lines) if _plain(x)] if n == 0 else []}
+                              for n, s in enumerate(steps)]}
+    return None

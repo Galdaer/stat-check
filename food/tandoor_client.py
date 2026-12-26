@@ -109,7 +109,7 @@ def find(client, query, favorites=False):
     else:
         books = favorite_book_ids(client)
         if not books:
-            raise TandoorError('No recipe book with "favorite" in its name exists in Tandoor.')
+            raise TandoorError('There is no recipe book with "favorite" in its name.')
         rows, seen = [], set()
         for book in books:
             for r in client.list("recipe/", {**params, "books": book}):

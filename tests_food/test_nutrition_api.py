@@ -525,6 +525,31 @@ class MemoryStore:
         return [r for r in rows
                 if include_finished or (not r["finished"] and r["portions_logged"] < r["portions"])]
 
+    # The built-in recipe book, through JSON as the database keeps it.
+    def book_id(self):
+        self.book_next = getattr(self, "book_next", 999_999_999) + 1
+        return self.book_next
+
+    def _book(self):
+        self.__dict__.setdefault("book", {})
+        return self.book
+
+    def book_rows(self, kind):
+        return [{**json.loads(d), "id": i} for (k, i), d in sorted(self._book().items()) if k == kind]
+
+    def book_row(self, kind, row_id):
+        return next((r for r in self.book_rows(kind) if r["id"] == row_id), None)
+
+    def book_put(self, kind, row_id, data):
+        self._book()[(kind, row_id)] = json.dumps({k: v for k, v in data.items() if k != "id"})
+        return self.book_row(kind, row_id)
+
+    def book_add(self, kind, data):
+        return self.book_put(kind, self.book_id(), data)
+
+    def book_drop(self, kind, row_id):
+        self._book().pop((kind, row_id), None)
+
     def recipe_lines(self):
         return [i for r in self.recipes.values() for i in r["ingredients"] if i.get("original_text")]
 

@@ -61,8 +61,9 @@ def _tls() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=certifi.where())
 
 
-def _one(url: str, until: float) -> tuple[Optional[str], bytes]:
+def _one(url: str, until: float, page: bool = False) -> tuple[Optional[str], bytes]:
     """One request: (where it redirects to, or None, and the body)."""
+    what = "page" if page else "picture"
     try:
         parts = urlsplit(url)
         port = parts.port or (443 if parts.scheme == "https" else 80)
@@ -70,46 +71,47 @@ def _one(url: str, until: float) -> tuple[Optional[str], bytes]:
     except (ValueError, UnicodeError):
         raise ValueError("That isn't a web address") from None
     if parts.scheme not in ("http", "https") or not host or parts.username is not None:
-        raise ValueError("The picture's address must start with http:// or https://")
+        raise ValueError(f"The {what}'s address must start with http:// or https://")
     if port not in PORTS:
-        raise ValueError("The picture's address uses an unusual port")
+        raise ValueError(f"The {what}'s address uses an unusual port")
     target = quote(parts.path or "/", safe="/%:=&~+!$,;'@()*") + (
         "?" + quote(parts.query, safe="/%:=&?~+!$,;'@()*[]") if parts.query else "")
     conn = _Connection(host, port, public_address(host), _tls() if parts.scheme == "https" else None)
     try:
         conn.request("GET", target, headers={
             "Host": host if port in (80, 443) else f"{host}:{port}", "User-Agent": USER_AGENT,
-            "Accept": "image/jpeg,image/png,image/webp,image/gif", "Connection": "close"})
+            "Accept": "text/html,application/xhtml+xml" if page else "image/jpeg,image/png,image/webp,image/gif", "Connection": "close"})
         r = conn.getresponse()
         if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
             return urljoin(url, r.headers["Location"]), b""
         if r.status != 200:
-            raise ValueError(f"{host} answered {r.status}, so there's no picture from there. "
-                             "Try the picture's address on another site")
-        if r.headers.get_content_type() in ("text/html", "application/xhtml+xml"):
+            raise ValueError(f"{host} answered {r.status}, so there's no {what} from there. "
+                             f"Try the {what}'s address on another site")
+        if not page and r.headers.get_content_type() in ("text/html", "application/xhtml+xml"):
             raise ValueError("That address is a web page; give the address of the picture itself")
         size, body = 0, []
         if (r.length or 0) > MAX_BYTES:
-            raise ValueError(f"The picture is too large (over {MAX_BYTES // 1_000_000} MB)")
+            raise ValueError(f"The {what} is too large (over {MAX_BYTES // 1_000_000} MB)")
         while chunk := r.read(65_536):
             size += len(chunk)
             if size > MAX_BYTES:
-                raise ValueError(f"The picture is too large (over {MAX_BYTES // 1_000_000} MB)")
+                raise ValueError(f"The {what} is too large (over {MAX_BYTES // 1_000_000} MB)")
             if time.monotonic() > until:
                 raise ValueError(f"{host} is too slow")
             body.append(chunk)
         return None, b"".join(body)
     except (OSError, http.client.HTTPException) as e:
-        raise ValueError(f"{host} didn't send a picture ({type(e).__name__})") from None
+        raise ValueError(f"{host} didn't send a {what} ({type(e).__name__})") from None
     finally:
         conn.close()
 
 
-def fetch(url: str) -> bytes:
-    """The bytes at a public web address. ValueError says why not."""
+def fetch(url: str, page: bool = False) -> bytes:
+    """The bytes at a public web address: a picture, or with page a web page.
+    ValueError says why not."""
     url, until = (url or "").strip(), time.monotonic() + TOTAL_S
     for _ in range(MAX_REDIRECTS + 1):
-        on, body = _one(url, until)
+        on, body = _one(url, until, page)
         if on is None:
             return body
         url = on
