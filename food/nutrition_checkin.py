@@ -1,7 +1,7 @@
 """The morning check-in: how tired, stressed and sore they feel, and their stomach.
 
 Each is 1 (best) to 5 (worst) and any can be left out. It never changes a
-target. Copied to InfluxDB as MorningCheckin, so it can be set beside sleep and
+target. Copied beside the watch data as MorningCheckin, so it can be set beside sleep and
 HRV once there are a few weeks of it.
 """
 
@@ -24,8 +24,8 @@ def clean(answers: dict[str, Any]) -> dict[str, Optional[int]]:
     return out
 
 
-def line(day: date, answers: dict[str, Optional[int]], stamp_ns: int) -> str:
-    return f"{MEASUREMENT} {','.join(f'{k}={float(v)}' for k, v in answers.items() if v is not None)} {stamp_ns}"
+def fields(answers: dict[str, Optional[int]]) -> dict[str, float]:
+    return {k: float(v) for k, v in answers.items() if v is not None}
 
 
 def recent(store: Any, today: date, days: int) -> dict:

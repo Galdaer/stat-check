@@ -82,14 +82,14 @@ def test_correcting_a_label_or_stopping_leaves_past_days_alone(svc, monkeypatch)
         svc.take_supplements([one])
 
 
-def test_influx_gets_the_total(svc):  # noqa: F811
+def test_the_daily_total_has_them(svc):  # noqa: F811
     lines = []
-    svc.influx_write = lines.extend
+    svc.totals_write = lines.extend
     svc.log_intake(DAY, "lunch", food_id=1002, grams=100)
     svc.store.mark_day(date(2026, 12, 22), True)
     lines.clear()
     svc.take_supplements([add(svc, b12_ug=500)])
-    assert "b12_ug=50" in lines[-1]
+    assert lines[-1][2]["b12_ug"] == 500
 
 
 @pytest.mark.parametrize("given", [{}, {"protein_g": 20}, {"nope": 1}, {"zinc_mg": -1}, {"vit_d_ug": 1e9}, {"zinc_mg": float("nan")}])

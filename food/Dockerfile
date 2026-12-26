@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf 
 COPY food/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY food/*.py api/weight_goal.py ./
+COPY food/*.py api/db.py api/weight_goal.py ./
 
 RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin app && mkdir /data && chown app /data
 USER app

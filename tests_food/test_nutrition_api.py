@@ -1,6 +1,6 @@
 """Unit tests for nutrition-api: FDC parsing, batch/portion math, coverage,
-reference-intake flags, the InfluxDB line, the bearer-token check, and the
-service flow against an in-memory store (no Postgres, FDC or InfluxDB)."""
+reference-intake flags, the daily totals, the bearer-token check, and the
+service flow against an in-memory store (no Postgres, FDC or watch data)."""
 
 import asyncio
 import json
@@ -23,7 +23,7 @@ if str(SERVICE_DIR) not in sys.path:
 import nutrition_auth as auth  # noqa: E402
 import nutrition_core as core  # noqa: E402
 import nutrition_dri as dri  # noqa: E402
-import nutrition_influx as influx  # noqa: E402
+import nutrition_totals as day_totals  # noqa: E402
 import nutrition_oidc as oidc  # noqa: E402
 from nutrition_fdc import FdcError  # noqa: E402
 from nutrition_service import NutritionService  # noqa: E402
@@ -180,24 +180,41 @@ class TestReferenceIntakes:
         assert set(dri.NUTRIENTS) <= set(core.NUTRIENT_KEYS)
 
 
-class TestInfluxLine:
+class TestDailyTotals:
     def test_local_midnight_and_all_fields(self):
         t = core.food_totals({"energy_kcal": 100.0, "iron_mg": 2.0}, 150)
-        line = influx.build_line(date(2026, 12, 20), t, entries=1, tz="America/New_York")
-        measurement, fields, ts = line.split(" ")
-        assert measurement == "NutritionDaily"
-        assert int(ts) == int(datetime(2026, 12, 20, tzinfo=ZoneInfo("America/New_York"))
+        ts, tags, parsed = day_totals.build_point(date(2026, 12, 20), t, entries=1, tz="America/New_York")
+        assert tags == {}
+        assert ts == int(datetime(2026, 12, 20, tzinfo=ZoneInfo("America/New_York"))
                               .timestamp()) * 10**9
-        parsed = dict(f.split("=") for f in fields.split(","))
-        assert parsed["energy_kcal"] == "150" and parsed["iron_mg"] == "3"
-        assert parsed["vit_c_mg"] == "0" and parsed["vit_c_mg_coverage"] == "0"
+        assert all(type(v) is float for v in parsed.values())
+        assert parsed["energy_kcal"] == 150 and parsed["iron_mg"] == 3
+        assert parsed["vit_c_mg"] == 0 and parsed["vit_c_mg_coverage"] == 0
         assert len(parsed) == 2 + 2 * len(core.NUTRIENT_KEYS)
 
-    def test_delete_query_targets_local_midnight(self):
-        q = influx.delete_query([date(2026, 12, 21), date(2026, 7, 4)], "America/New_York")
+    def test_a_delete_targets_local_midnight(self, monkeypatch):
+        gone = []
+        monkeypatch.setenv("INFLUXDB_URL", "http://influx")
+        monkeypatch.setattr(day_totals.db, "delete_point", lambda *a: gone.append(a))
+        day_totals.delete_days([date(2026, 12, 21), date(2026, 7, 4)], "America/New_York")
         # EDT in July (UTC-4), EST in December (UTC-5).
-        assert q == ('DELETE FROM "NutritionDaily" WHERE time = \'2026-07-04T04:00:00Z\' '
-                     "OR time = '2026-12-21T05:00:00Z'")
+        assert gone == [("NutritionDaily", int(datetime.fromisoformat(t).timestamp()) * 10**9, {})
+                        for t in ("2026-07-04T04:00:00+00:00", "2026-12-21T05:00:00+00:00")]
+
+    def test_with_no_watch_database_nothing_is_asked(self, monkeypatch):
+        def never(*_a, **_k):
+            raise AssertionError("asked")
+        monkeypatch.delenv("INFLUXDB_URL", raising=False)
+        for name in ("delete_point", "write_points", "select_rows"):
+            monkeypatch.setattr(day_totals.db, name, never)
+        day_totals.write([(1, {}, {"grams": 1.0})])
+        day_totals.delete_days([date(2026, 12, 21)], "UTC")
+        assert day_totals.scale_rows(date(2026, 1, 1)) == [] == day_totals.burn_rows(date(2026, 1, 1), "UTC")
+
+    def test_stat_check_knows_every_nutrient(self):
+        import food_metrics
+
+        assert set(food_metrics.FOOD_FIELDS) == {*core.NUTRIENT_KEYS, "caffeine_mg", "alcohol_g"}
 
 
 class TestAuth:
@@ -781,8 +798,8 @@ class MemoryStore:
 @pytest.fixture
 def svc():
     lines, deleted = [], []
-    service = NutritionService(MemoryStore(), FakeFdc(), influx_write=lines.extend,
-                               influx_delete=deleted.extend, tz="America/New_York")
+    service = NutritionService(MemoryStore(), FakeFdc(), totals_write=lines.extend,
+                               totals_delete=deleted.extend, tz="America/New_York")
     service.written = lines  # type: ignore[attr-defined]
     service.deleted = deleted  # type: ignore[attr-defined]
     return service
@@ -829,7 +846,7 @@ class TestServiceFlow:
         assert svc.get_day("2026-12-20")["entries"] == []
         # The emptied day is deleted, not written as a day of zero intake.
         assert date(2026, 12, 20) in svc.deleted
-        assert not any(line.startswith("NutritionDaily grams=0,") for line in svc.written)
+        assert not any(fields["grams"] == 0 for _, _, fields in svc.written)
 
     def test_day_and_period(self, svc):
         batch = self._butter_chicken(svc)
@@ -861,7 +878,7 @@ class TestServiceFlow:
     def test_influx_failure_does_not_lose_the_entry(self, svc):
         def broken(_lines):
             raise RuntimeError("influx down")
-        svc.influx_write = broken
+        svc.totals_write = broken
         batch = self._butter_chicken(svc)
         entry = svc.log_intake("2026-12-20", batch_id=batch["batch_id"], portions=1)
         assert entry["influx_written"] is False

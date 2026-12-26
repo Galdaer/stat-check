@@ -2,7 +2,7 @@
 Central, for Claude (MCP at /mcp) and the LAN (REST under /api).
 
 - Postgres (nutrition db on food-db) holds foods, recipes, batches, log.
-- Daily totals are written to InfluxDB GarminStats as NutritionDaily.
+- Daily totals are written beside the watch data as NutritionDaily (nutrition_totals.py).
 - /api needs `Authorization: Bearer <token>` matching NUTRITION_API_TOKEN.
   With no token configured, it answers 503: the service fails closed.
 - /mcp: with NUTRITION_OIDC_CLIENT_ID set, Claude signs in through an OpenID Connect provider
@@ -39,7 +39,7 @@ import nutrition_quests as questing
 from nutrition_auth import BearerTokenMiddleware
 from nutrition_db import PostgresStore
 from nutrition_fdc import FdcClient, FdcError
-from nutrition_influx import burn_rows, delete_days, scale_rows, write_lines
+import nutrition_totals as day_totals
 from nutrition_keys import Keys
 from nutrition_kroger import Kroger, fill_cart
 from nutrition_mcp import build_mcp
@@ -91,11 +91,11 @@ def _wake_claude(fields: Optional[dict[str, str]] = None) -> str:
     return nutrition_butler.call_trigger(fields["address"], fields["token"])
 
 
-def _checkin_to_influx(day: date, line: Optional[str]) -> None:
-    # Taken out first: InfluxDB would keep an answer that was cleared.
-    delete_days([day], LOCAL_TZ, nutrition_checkin.MEASUREMENT)
-    if line:
-        write_lines([line])
+def _copy_checkin(day: date, fields: Optional[dict[str, float]]) -> None:
+    # Taken out first: a cleared answer would be kept otherwise.
+    day_totals.delete_days([day], LOCAL_TZ, nutrition_checkin.MEASUREMENT)
+    if fields:
+        day_totals.write([(day_totals.day_timestamp_ns(day, LOCAL_TZ), {}, fields)], nutrition_checkin.MEASUREMENT)
 
 
 class LiveKroger:
@@ -166,14 +166,14 @@ def butler(message: str) -> None:
 
 
 _service = NutritionService(
-    _store, _fdc, influx_write=write_lines,
-    influx_delete=lambda days: delete_days(days, LOCAL_TZ),
+    _store, _fdc, totals_write=day_totals.write,
+    totals_delete=lambda days: day_totals.delete_days(days, LOCAL_TZ),
     retention_fetch=fetch_retention,
     # Tandoor is optional: without a token the built-in recipe book answers.
-    tandoor=_tandoor_now, kroger=LiveKroger(), scale=scale_rows,
-    burned=lambda since: burn_rows(since, LOCAL_TZ),
+    tandoor=_tandoor_now, kroger=LiveKroger(), scale=day_totals.scale_rows,
+    burned=lambda since: day_totals.burn_rows(since, LOCAL_TZ),
     announce=butler if HA_URL and HA_TOKEN and HA_SAY_SCRIPT else None,
-    wake=_wake_claude, awake=lambda: _keys.ready("claude"), logo_key=lambda: _keys.get("logos")["key"], checkin_write=_checkin_to_influx,
+    wake=_wake_claude, awake=lambda: _keys.ready("claude"), logo_key=lambda: _keys.get("logos")["key"], checkin_write=_copy_checkin,
 )
 if os.environ.get("KROGER_CART_URL") and os.environ.get("KROGER_CART_KEY"):
     _service.cart = lambda items, modality: fill_cart(os.environ["KROGER_CART_URL"], os.environ["KROGER_CART_KEY"], items, modality)

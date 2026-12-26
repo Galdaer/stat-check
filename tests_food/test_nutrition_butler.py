@@ -8,7 +8,6 @@ import pytest
 import test_nutrition_api as base
 from test_nutrition_api import svc  # noqa: F401
 import nutrition_butler as butler
-import nutrition_influx
 import nutrition_keys
 
 GOOD = "https://api.anthropic.com/v1/claude_code/routines/trig_01ABCdef/fire"
@@ -140,11 +139,11 @@ class TestChat:
 class TestCheckin:
     def test_saved_changed_and_cleared(self, svc):  # noqa: F811
         wrote = []
-        svc.checkin_write = lambda day, line: wrote.append(line)
+        svc.checkin_write = lambda day, fields: wrote.append(fields)
         assert svc.checkins()["today"] is None
         got = svc.set_checkin({"tired": 2, "stomach": 5})["today"]
         assert (got["tired"], got["stress"], got["stomach"]) == (2, None, 5)
-        assert wrote[-1].startswith("MorningCheckin tired=2.0,stomach=5.0 ")
+        assert wrote[-1] == {"tired": 2.0, "stomach": 5.0}
         assert svc.set_checkin({"tired": 1})["today"]["stomach"] is None
         assert svc.set_checkin({})["today"] is None and wrote[-1] is None
 
@@ -153,11 +152,8 @@ class TestCheckin:
         with pytest.raises(ValueError):
             svc.set_checkin({"tired": v})
 
-    def test_influx_down_still_saves(self, svc):  # noqa: F811
+    def test_watch_database_down_still_saves(self, svc):  # noqa: F811
         def down(*a):
             raise OSError
         svc.checkin_write = down
         assert svc.set_checkin({"sore": 3})["today"]["sore"] == 3
-
-    def test_only_its_own_measurement_is_cleared(self):
-        assert 'FROM "MorningCheckin"' in nutrition_influx.delete_query([date(2026, 12, 22)], "America/New_York", "MorningCheckin")

@@ -359,14 +359,15 @@ class _PostgresBackend:
         """Runs one statement on a fresh autocommit connection and returns
         its rows. For a query, a missing table or column means no data has
         been written there yet, which InfluxDB reports as an empty result
-        too. For a write it's an error: nothing would have been stored."""
+        too, and that there is nothing to delete. For a write it's an error:
+        nothing would have been stored."""
         psycopg = self.psycopg
         try:
             with self._connect() as conn:
                 cur = conn.execute(query, params)
                 return cur.fetchall() if cur.description else []
         except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn) as e:
-            if action != "query":
+            if action not in ("query", "delete"):
                 raise DatabaseError(action, e)
             return []
         except psycopg.Error as e:

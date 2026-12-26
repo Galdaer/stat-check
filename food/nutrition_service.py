@@ -1,6 +1,6 @@
 """What nutrition-api does, shared by the REST routes and the MCP tools.
 
-NutritionService takes its storage, FDC client and InfluxDB writer as
+NutritionService takes its storage, FDC client and totals writer as
 arguments, so tests run it against an in-memory store and fakes.
 
 Every write returns exactly what it recorded, so a wrong amount shows up in
@@ -126,8 +126,8 @@ def label_fields(values: dict[str, float]) -> list[dict]:
 
 class NutritionService:
     def __init__(self, store: Any, fdc: Any,
-                 influx_write: Optional[Callable[[list[str]], None]] = None,
-                 influx_delete: Optional[Callable[[list[date]], None]] = None,
+                 totals_write: Optional[Callable[[list[tuple[int, dict, dict]]], None]] = None,
+                 totals_delete: Optional[Callable[[list[date]], None]] = None,
                  tz: str = LOCAL_TZ,
                  retention_fetch: Optional[Callable[[], str]] = None,
                  tandoor: Optional[Callable[[], Any]] = None, kroger: Any = None,
@@ -139,8 +139,8 @@ class NutritionService:
                  checkin_write: Optional[Callable[[date, Optional[str]], None]] = None):
         self.store = store
         self.fdc = fdc
-        self.influx_write = influx_write
-        self.influx_delete = influx_delete
+        self.totals_write = totals_write
+        self.totals_delete = totals_delete
         self.tz = tz
         self.retention_fetch = retention_fetch
         self.tandoor = tandoor  # returns a tandoor_client.Client; None = not set up
@@ -152,7 +152,7 @@ class NutritionService:
         self.announce = announce  # says a sentence through Butler; None = not set up
         self.logo_key = logo_key  # Logo.dev, or empty for the restaurants' own icons
         self.wake, self.awake = wake, awake  # starts a Claude run for a note from the app, and whether that's set up
-        self.checkin_write = checkin_write  # puts a day's check-in in InfluxDB, or takes it out; None = not set up
+        self.checkin_write = checkin_write  # copies a day's check-in beside the watch data, or takes it out; None = not set up
         self._relatives: Optional[Relatives] = None  # built the first time a food has a gap
         self._alike: dict[int, tuple[int, list[dict]]] = {}  # food -> (its gaps, the USDA foods like it)
         self._cards: dict[bool, tuple[float, list[dict]]] = {}  # for a fresh day or today: (good until, what they could eat)
@@ -1178,12 +1178,10 @@ class NutritionService:
         else:
             self.store.drop_checkin(d)
         if self.checkin_write is not None:
-            from nutrition_influx import day_timestamp_ns
-
             try:
-                self.checkin_write(d, checkin.line(d, got, day_timestamp_ns(d, self.tz)) if some else None)
+                self.checkin_write(d, checkin.fields(got) if some else None)
             except Exception as e:  # noqa: BLE001 - the answers are saved either way
-                log.warning("check-in not copied to InfluxDB: %s", type(e).__name__)
+                log.warning("check-in not copied beside the watch data: %s", type(e).__name__)
         return self.checkins(1)
 
     def _needs(self, tandoor_ids: set[int]) -> dict[int, list[dict]]:
@@ -2259,7 +2257,7 @@ class NutritionService:
                     "is there, mark them with finish_day.",
         }
 
-    # influx -------------------------------------------------------------
+    # totals -------------------------------------------------------------
     def sync_days(self, days: list[date]) -> bool:
         """Rewrite these days' NutritionDaily points. Only complete days are
         there (see day_counts): a day with nothing or only some of its food
@@ -2267,27 +2265,27 @@ class NutritionService:
         logged and reported, never raised: the log entry is already saved."""
         self._cards = {k: (0.0, v[1]) for k, v in self._cards.items()}  # read again, but usable meanwhile
         self.check_quests()
-        if self.influx_write is None:
+        if self.totals_write is None:
             return False
-        from nutrition_influx import build_line
+        from nutrition_totals import build_point
 
         try:
-            lines, empty = [], []
+            points, empty = [], []
             for d in sorted(set(days)):
                 totals, entries = self._day_totals(d, d)
                 if entries.get(d) and self._counted(d, d).get(d):
                     totals[d].add(Totals(amounts=pills.total(self._taken(d, d).get(d, []))))
                     had = self._stimulants(d, d)[0][d]
-                    lines.append(build_line(d, totals[d], len(entries[d]), self.tz,
-                                            {k: had[k] for k in ("caffeine_mg", "alcohol_g")}))
+                    points.append(build_point(d, totals[d], len(entries[d]), self.tz,
+                                              {k: had[k] for k in ("caffeine_mg", "alcohol_g")}))
                 else:
                     empty.append(d)
-            self.influx_write(lines)
-            if empty and self.influx_delete is not None:
-                self.influx_delete(empty)
+            self.totals_write(points)
+            if empty and self.totals_delete is not None:
+                self.totals_delete(empty)
             return True
         except Exception as e:  # noqa: BLE001 - reported to the caller, not raised
-            log.warning("InfluxDB sync failed: %s", e)
+            log.warning("daily totals not saved beside the watch data: %s", e)
             return False
 
     def sync_range(self, start: str, end: str) -> dict:

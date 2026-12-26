@@ -174,7 +174,7 @@ CREATE TABLE IF NOT EXISTS weight_goal (
     trains      boolean NOT NULL,
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
--- Weights typed into the app. The scale's own are in InfluxDB (FitDaysStats).
+-- Weights typed into the app. The scale's own are with the watch data (FitDaysStats).
 CREATE TABLE IF NOT EXISTS weigh_ins (
     id          bigserial PRIMARY KEY,
     day         date NOT NULL,

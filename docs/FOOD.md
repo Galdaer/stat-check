@@ -5,7 +5,7 @@ FoodData Central, and suggests what to eat from what you're short of. It isn't
 in a release yet, and the phone app that goes with it hasn't been moved here.
 
 Everything outside it is optional: Tandoor (recipes, meal plan, pantry),
-Kroger (prices), a USDA key (packaged foods), InfluxDB (watch and scale data)
+Kroger (prices), a USDA key (packaged foods), the watch database
 and Claude. A new install starts with no diet, no targets of its own and
 nothing connected.
 
@@ -35,6 +35,41 @@ It answers on `127.0.0.1:8016` with `Authorization: Bearer <FOOD_API_TOKEN>`.
 Load USDA's generic foods once with
 `docker exec stat-check-food python nutrition_fdc_import.py <the zip files>`,
 from https://fdc.nal.usda.gov/download-datasets.
+
+## Comparing food with sleep, HRV and the rest
+
+Each complete day's totals are saved beside the watch data, in whichever
+database `DATABASE_BACKEND` names. To use them in Stat Check, add this to
+`.env` and restart `health-api`:
+
+```
+HEALTH_API_EXTENSION=food_metrics
+```
+
+They show up as metrics such as `nutrition_sodium_mg` and
+`nutrition_caffeine_mg`. With an extension module of your own, merge in the
+three dictionaries from `api/food_metrics.py`.
+
+## One PostgreSQL for everything
+
+If garmin-grafana already keeps your watch data in PostgreSQL, the food
+service can keep its own tables in that same database, so there's no second
+one to run or back up. Set these to the values already in `.env`:
+
+```
+FOOD_DB_HOST=<POSTGRES_HOST>
+FOOD_DB_NAME=<POSTGRES_DATABASE>
+FOOD_DB_USER=<POSTGRES_USER>
+FOOD_DB_PASSWORD=<POSTGRES_PASSWORD>
+```
+
+and start it without its own database:
+
+```bash
+docker compose --profile food up -d --build --no-deps food-api
+```
+
+Choose this before you log anything: nothing is moved between databases.
 
 ## Rules it keeps
 

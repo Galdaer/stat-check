@@ -72,7 +72,23 @@ services:
       food-db:
         condition: service_healthy
     environment:
-      NUTRITION_DB_HOST: food-db
+      # Where it keeps its own data. See docs/FOOD.md to use one PostgreSQL for everything.
+      NUTRITION_DB_HOST: ${FOOD_DB_HOST:-food-db}
+      NUTRITION_DB_PORT: ${FOOD_DB_PORT:-5432}
+      NUTRITION_DB_NAME: ${FOOD_DB_NAME:-nutrition}
+      NUTRITION_DB_USER: ${FOOD_DB_USER:-nutrition}
+      # Where the watch data is: daily food totals are saved beside it.
+      DATABASE_BACKEND: ${DATABASE_BACKEND:-influxdb}
+      INFLUXDB_URL: ${INFLUXDB_URL:-}
+      INFLUXDB_DB: ${INFLUXDB_DB:-GarminStats}
+      INFLUXDB_USER: ${INFLUXDB_USER:-}
+      INFLUXDB_PASSWORD: ${INFLUXDB_PASSWORD:-}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_USER: ${POSTGRES_USER:-garmin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DATABASE: ${POSTGRES_DATABASE:-garmin_stats}
+      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-prefer}
       NUTRITION_DB_PASSWORD: ${FOOD_DB_PASSWORD:-}
       NUTRITION_API_TOKEN: ${FOOD_API_TOKEN:-}
       NUTRITION_SECRET_KEY: ${FOOD_SECRET_KEY:-}

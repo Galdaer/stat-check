@@ -3,13 +3,13 @@ tests/test_weight_goal.py."""
 import os
 import random
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../food"))
 import nutrition_body  # noqa: E402
-import nutrition_influx  # noqa: E402
+import nutrition_totals  # noqa: E402
 import nutrition_service  # noqa: E402
 import nutrition_suggest as suggest  # noqa: E402
 from nutrition_core import Totals  # noqa: E402
@@ -39,16 +39,16 @@ def worn(total, active, n=28):
     return [{"day": ago(i), "kcal": total + (i % 3 - 1) * 90, "active": active} for i in range(1, n + 1)]
 
 
-def test_burn_rows_use_the_local_day(monkeypatch):
-    monkeypatch.setattr(nutrition_influx, "INFLUXDB_URL", "http://influx")
-    class Reply:
-        def raise_for_status(self):
-            pass
+def stored(monkeypatch, *rows):
+    monkeypatch.setenv("INFLUXDB_URL", "http://influx")
+    monkeypatch.setattr(nutrition_totals.db, "select_rows", lambda _m, columns, **_k: [
+        {"time_ns": int(datetime.fromisoformat(t).timestamp()) * 10**9, **dict.fromkeys(columns), **row} for t, row in rows])
 
-        def json(self):
-            return {"results": [{"series": [{"values": [["2026-12-21T05:00:00Z", 97, 2050], ["2026-12-20T05:00:00Z", None, 2050]]}]}]}
-    monkeypatch.setattr(nutrition_influx.requests, "get", lambda *a, **k: Reply())
-    assert nutrition_influx.burn_rows(ago(29), "America/New_York") == [{"day": date(2026, 12, 21), "kcal": 2147.0, "active": 97.0}]
+
+def test_burn_rows_use_the_local_day(monkeypatch):
+    stored(monkeypatch, ("2026-12-21T05:00:00+00:00", {"activeKilocalories": 97, "bmrKilocalories": 2050}),
+           ("2026-12-20T05:00:00+00:00", {"bmrKilocalories": 2050}))
+    assert nutrition_totals.burn_rows(ago(29), "America/New_York") == [{"day": date(2026, 12, 21), "kcal": 2147.0, "active": 97.0}]
 
 
 class TestService:
@@ -137,18 +137,11 @@ def test_a_log_with_food_missing_never_sets_the_target():
     assert not ok["log_short"] and ok["burn_from"] == "your food and weight"
 
 
-def test_scale_rows_reads_influx(monkeypatch):
-    monkeypatch.setattr(nutrition_influx, "INFLUXDB_URL", "http://influx")
-    class Reply:
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            return {"results": [{"series": [{"values": [["2026-07-17T09:15:00Z", 170.2, 22.4],
-                                                        ["2026-07-18T01:00:00Z", None, None]]}]}]}
-    monkeypatch.setattr(nutrition_influx.requests, "get", lambda *a, **k: Reply())
-    assert nutrition_influx.scale_rows(date(2026, 7, 1)) == [
-        {"day": date(2026, 7, 17), "time": "09:15", "weight_lb": 170.2, "bmi": None, "body": {"body_fat_pct": 22.4}}]
+def test_scale_rows_keep_the_scales_own_clock(monkeypatch):
+    stored(monkeypatch, ("2026-07-17T09:15:00+00:00", {"weight_lb": 170.2, "body_fat_pct": 22.4}), ("2026-07-18T01:00:00+00:00", {}))
+    [got] = nutrition_totals.scale_rows(date(2026, 7, 1))
+    assert (got["day"], got["time"], got["weight_lb"], got["bmi"]) == (date(2026, 7, 17), "09:15", 170.2, None)
+    assert got["body"]["body_fat_pct"] == 22.4
 
 
 def reading(day, lb, fat, muscle):
