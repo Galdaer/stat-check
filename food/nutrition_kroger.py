@@ -83,7 +83,7 @@ def clears(product: dict, diet: Mapping[str, str]) -> bool:
 
 
 def amounts(product: dict) -> dict[str, float]:
-    """Per labelled serving. A nutrient without a number is left out."""
+    """Per labeled serving. A nutrient without a number is left out."""
     out = {}
     for n in ((product.get("nutritionInformation") or [{}])[0].get("nutrients") or []):
         key, unit = NUTRIENTS.get(n.get("code"), (None, None))

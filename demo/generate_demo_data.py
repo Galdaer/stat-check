@@ -36,7 +36,7 @@ def line(measurement, fields, when):
 
 
 def journal_line(behavior, category, status, value, day):
-    """garmin-grafana's LifestyleJournal: one point per behaviour per logged
+    """garmin-grafana's LifestyleJournal: one point per behavior per logged
     day, at UTC midnight of that date, status 1 = yes."""
     tags = f"{TAGS},behavior={behavior.replace(' ', chr(92) + ' ')},category={category}"
     when = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)

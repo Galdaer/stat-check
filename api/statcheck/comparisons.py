@@ -208,17 +208,17 @@ def get_health_active_rest_comparison(
 
 
 # Lifestyle-journal effects: garmin-grafana stores the Garmin Connect
-# lifestyle journal (alcohol, caffeine, fasting, custom behaviours) in
-# LifestyleJournal, one point per behaviour per logged day, tagged with the
-# behaviour's name, at UTC midnight of the logged date (hence its place in
+# lifestyle journal (alcohol, caffeine, fasting, custom behaviors) in
+# LifestyleJournal, one point per behavior per logged day, tagged with the
+# behavior's name, at UTC midnight of the logged date (hence its place in
 # UTC_MIDNIGHT_MEASUREMENTS). status is 1 for "yes" and 0 otherwise; value
-# is the summed amount (drinks, cups) when the behaviour has one. A day with
+# is the summed amount (drinks, cups) when the behavior has one. A day with
 # no point was not logged at all, which is not the same as "no", so it is
 # left out of both groups.
 #
 # Same statistical shape as /health-active-rest-comparison (two groups of
-# days, outcome shifted by lag_days, judged against the "no" group), but run once per behaviour and per outcome, and a
-# behaviour without enough days in either group is reported as such instead
+# days, outcome shifted by lag_days, judged against the "no" group), but run once per behavior and per outcome, and a
+# behavior without enough days in either group is reported as such instead
 # of failing the whole request.
 LIFESTYLE_MIN_DAYS_PER_GROUP = ACTIVE_REST_MIN_DAYS_PER_GROUP
 # Below this many days in either group a result is returned but marked
@@ -306,16 +306,16 @@ def get_health_lifestyle_effects(
     """Window: last `days` (default 90). Baseline: the outcome's mean after
     days logged "no". n: `yes_day_count` / `no_day_count` per outcome.
 
-    For each behaviour in the Garmin Connect lifestyle journal (alcohol,
+    For each behavior in the Garmin Connect lifestyle journal (alcohol,
     morning caffeine, fasting, ...), compares an outcome after days logged
     "yes" against days logged "no", e.g. "does alcohol lower my HRV the
     next night?". Unlogged days count in neither group. A difference counts
     as real only when it reaches the Smallest Worthwhile Change of the "no"
-    days and stays significant after correcting for how many behaviours and
+    days and stays significant after correcting for how many behaviors and
     outcomes were compared; otherwise it's "inconclusive", or
     "no_meaningful_difference" when a difference that big is ruled out.
     difference_ci95_low..high (yes minus no) isn't corrected, so it can
-    exclude zero on an inconclusive result. Behaviours with fewer than LIFESTYLE_MIN_DAYS_PER_GROUP days in a
+    exclude zero on an inconclusive result. Behaviors with fewer than LIFESTYLE_MIN_DAYS_PER_GROUP days in a
     group are listed with analyzable=false and a note, not a number. This is
     a correlation in your own data, not proof of cause."""
     since = timedelta(days=days)
@@ -324,7 +324,7 @@ def get_health_lifestyle_effects(
         raise HTTPException(
             status_code=404,
             detail=(
-                f"No lifestyle journal entries in the last {days} days. Log behaviours in Garmin Connect "
+                f"No lifestyle journal entries in the last {days} days. Log behaviors in Garmin Connect "
                 "and keep 'lifestyle' in garmin-grafana's FETCH_SELECTION (it is there by default)."
             ),
         )
@@ -345,7 +345,7 @@ def get_health_lifestyle_effects(
         status_by_day = dict(db.daily_mean("LifestyleJournal", "status", days, 0, "UTC", tags))
         if not status_by_day:
             # InfluxDB's tag listing can ignore the time filter, so a
-            # behaviour last logged before the window still shows up here.
+            # behavior last logged before the window still shows up here.
             continue
         yes = [d for d, v in status_by_day.items() if v >= 0.5]
         no = [d for d, v in status_by_day.items() if v < 0.5]

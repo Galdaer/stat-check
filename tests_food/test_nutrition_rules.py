@@ -67,7 +67,7 @@ def test_a_preference_notes_and_never_hides():
 def test_words_for_the_apps():
     w = diet.wording({"gluten": "strict", "dairy": "strict"})
     assert w["rule"] == "No gluten or dairy." and w["contains"] == "has gluten or dairy"
-    assert w["on_sale"] == ("At Kroger. Labelled gluten free, with no gluten or dairy in Kroger's ingredient and "
+    assert w["on_sale"] == ("At Kroger. Labeled gluten free, with no gluten or dairy in Kroger's ingredient and "
                             "allergen lists. Read the package too, since recipes change.")
     assert w["label"] == "Read the package for gluten and dairy. This lookup can't rule them out."
     assert diet.wording({"egg": "strict"})["on_sale"].startswith("At Kroger. With no egg in Kroger's")

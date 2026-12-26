@@ -1,6 +1,6 @@
 """Weights and drinks in words, in the units someone chose.
 
-Everything is stored and sent in pounds, inches and millilitres. This is only
+Everything is stored and sent in pounds, inches and milliliters. This is only
 for sentences; the apps convert the numbers they show themselves."""
 
 UNITS = ("us", "metric")

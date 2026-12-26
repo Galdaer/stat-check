@@ -47,7 +47,7 @@ DEFAULTS: dict[str, Any] = {"water_goal_ml": None, "sex": None, "status": None, 
                             # install, both strict for one from before the setting. So a
                             # missing row is a fault, and a fault mustn't mean "off".
                             "diet": {"gluten": "strict", "dairy": "strict"}}
-# A drink is measured in millilitres. A powder logged as a drink isn't one.
+# A drink is measured in milliliters. A powder logged as a drink isn't one.
 VOLUME = re.compile(r"\b(?:fl\.? ?oz|fluid ounces?|ml|millilit\w+|lit(?:er|re)s?|cups?|cans?|bottles?|glass(?:es)?|"
                     r"mugs?|pints?|pouch(?:es)?|cartons?)\b", re.I)
 DRY = re.compile(r"\b(?:powder(?:ed)?|scoops?|mix|dry|instant)\b", re.I)

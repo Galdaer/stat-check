@@ -5,7 +5,7 @@ a new user. RULES holds every rule. "strict" only ever clears what it knows:
   "no"       has it (or usually does: soy sauce has wheat)
   "check"    depends on the product, so the label decides (broth, tamari)
   "ok"       a plain food without it
-  "unknown"  not recognised, which callers must treat as "no"
+  "unknown"  not recognized, which callers must treat as "no"
 "prefer" never leaves anything out; it only says so.
 A recipe's own "gluten-free" tag is never used: a tagged recipe can still
 list rustic bread. This reads names, not packages; it can't rule out
@@ -235,7 +235,7 @@ def wording(diet: Mapping[str, str]) -> dict[str, str]:
     strict = at(diet, "strict")
     names = said(strict)
     listed = f"with no {names} in Kroger's ingredient and allergen lists" if strict else ""
-    claim = "Labelled gluten free, " if "gluten" in strict else ""
+    claim = "Labeled gluten free, " if "gluten" in strict else ""
     checks = (claim + listed if claim else listed.capitalize().replace("kroger", "Kroger")) + ". " if strict else ""
     return {"rule": f"No {names}." if strict else "", "contains": f"has {names}" if strict else "",
             "on_sale": f"At Kroger. {checks}Read the package too, since recipes change.",

@@ -205,7 +205,7 @@ def _rr_activity_summaries(days: int) -> list[tuple[str, datetime, int, float]]:
 BEAT_ALPHA, BEAT_C1, BEAT_C2 = 5.2, 0.13, 0.17
 BEAT_WINDOW, BEAT_MEDIAN_WINDOW = 91, 11
 # Not theirs: with many wrong beats the limits stretch to fit them, so a beat
-# this far from its neighbours always counts as wrong.
+# this far from its neighbors always counts as wrong.
 BEAT_IMPOSSIBLE = 0.35
 
 
@@ -406,17 +406,17 @@ RR_ARTIFACT_MAX_RUN = 10  # longer runs are bad signal, not isolated artifacts
 def correct_rr_artifacts(rr: list[float]) -> tuple[list[float], list[bool], int]:
     """Returns (corrected series, per-beat corrected flags, longest run of
     consecutive corrections). The median is taken over the ORIGINAL values,
-    so one corrected beat never shifts the median used for its neighbours."""
+    so one corrected beat never shifts the median used for its neighbors."""
     n = len(rr)
     half = RR_ARTIFACT_WINDOW_BEATS // 2
     corrected = list(rr)
     flags = [False] * n
     longest_run = run = 0
     for i in range(n):
-        neighbours = rr[max(0, i - half):i] + rr[i + 1:min(n, i + half + 1)]
-        if not neighbours:
+        neighbors = rr[max(0, i - half):i] + rr[i + 1:min(n, i + half + 1)]
+        if not neighbors:
             continue
-        med = statistics.median(neighbours)
+        med = statistics.median(neighbors)
         if med > 0 and abs(rr[i] - med) / med > RR_ARTIFACT_THRESHOLD:
             corrected[i] = med
             flags[i] = True

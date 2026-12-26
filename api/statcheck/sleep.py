@@ -216,7 +216,7 @@ def get_health_circadian_rhythm(
     # hour), keyed by the full hour timestamp (for the pooled IS/IV series)
     # AND separately by (date, hour-of-day) for RA's per-day M10/L5.
     # Hours are summed in UTC, where none repeats or goes missing when the
-    # clocks change, and then labelled with the local day and hour.
+    # clocks change, and then labeled with the local day and hour.
     local_tz = ZoneInfo(data.LOCAL_TZ)
     hourly_by_timestamp: dict[datetime, float] = {}
     for dt, steps in step_points:

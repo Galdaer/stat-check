@@ -322,7 +322,7 @@ def get_health_drift():
     the 60 DAYS BEFORE THAT (baseline_start..baseline_end, non-overlapping).
     shift_sd = (7-day mean - baseline mean) / baseline daily SD. A signal
     has drifted when |shift_sd| >= 0.5 and its 95% confidence interval
-    (shift_sd_ci95_low..high) excludes zero, labelled worse/better by each
+    (shift_sd_ci95_low..high) excludes zero, labeled worse/better by each
     signal's own direction (RHR and respiration up = worse; HRV, sleep and
     steps down = worse). "inconclusive" = the days can't settle it, which is
     neither drift nor its absence. Steps (a running daily total) use the 7

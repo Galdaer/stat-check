@@ -1300,7 +1300,7 @@ TODAY = date(2026, 3, 2)
 
 class TandoorServer(tc.Client):
     """The parts of Tandoor 2.7.9 these tools use, in memory. It copies the
-    behaviour that bites, read from Tandoor's source: an unknown recipe id is
+    behavior that bites, read from Tandoor's source: an unknown recipe id is
     dropped without an error, an inventory entry needs a unit, a location
     needs a household, entries at 0 are hidden, an update of a meal plan
     needs servings, and decimals come back as strings."""

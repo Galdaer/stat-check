@@ -86,7 +86,7 @@ def _t95(df: int) -> float:
 
 def slope(days: list[tuple[date, float]]) -> tuple[float, float]:
     """Pounds a day by least squares, and the half-width of its 95% range.
-    Neighbouring days are alike, so the range is widened for that."""
+    Neighboring days are alike, so the range is widened for that."""
     x = [float((d - days[0][0]).days) for d, _ in days]
     y = [lb for _, lb in days]
     mx, my = fmean(x), fmean(y)

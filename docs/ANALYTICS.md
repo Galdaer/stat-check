@@ -21,7 +21,7 @@ Full request and response schemas are in the live OpenAPI docs at
   same goes for the share of the day spent at rest (`restStressPercentage`:
   higher is calmer, and near 100% just after midnight) and the day's lowest
   Body Battery.
-- **HRV on a log scale.** Overnight HRV is analysed as ln(HRV), as in most
+- **HRV on a log scale.** Overnight HRV is analyzed as ln(HRV), as in most
   sport-science HRV work (Plews et al. 2013).
 - **Robust outliers.** Outliers use the modified z-score (median and MAD,
   Iglewicz & Hoaglin 1993), with |z| > 3.5 as the cut-off.
@@ -152,7 +152,7 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
 | `POST /health-weight-goal` | Daily calories and protein to gain, maintain or lose, with likely ranges. Stores nothing |
 | `GET /health-threshold-count` | On how many days a metric met your own threshold (e.g. "resting HR at most 55") |
 | `GET /health-active-rest-comparison` | An outcome (e.g. sleep score) on more-active vs less-active days, with an optional next-day lag |
-| `GET /health-lifestyle-effects` | For each Garmin Connect lifestyle-journal behaviour (alcohol, caffeine, fasting, ...), next-night sleep score, HRV and resting HR after "yes" days vs "no" days. Unlogged days count in neither group; thin groups are reported as not analyzable or low-confidence, and results are corrected for how many behaviours you log |
+| `GET /health-lifestyle-effects` | For each Garmin Connect lifestyle-journal behavior (alcohol, caffeine, fasting, ...), next-night sleep score, HRV and resting HR after "yes" days vs "no" days. Unlogged days count in neither group; thin groups are reported as not analyzable or low-confidence, and results are corrected for how many behaviors you log |
 | `GET /health-heart-rate-recovery` | Heart rate drop 60 seconds after peak effort in a recorded activity, or over the shorter window captured if the recording ends sooner |
 | `GET /health-was-active-recently` | Whether a recorded activity overlaps the last N minutes (useful for home-automation rules) |
 | `GET /health-data-summary` | Markdown document: daily table, trend and outlier summary, methodology notes |

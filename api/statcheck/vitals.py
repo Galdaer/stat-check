@@ -26,7 +26,7 @@ class HeartVitalsRequest(BaseModel):
 # Pressure Guideline (Aug 2025). The category is whichever of
 # systolic/diastolic falls into the HIGHER category - e.g. 128/85 is Stage 1
 # (from diastolic, since 128 alone would only be Elevated).
-# >180 and/or >120 is labelled "Severe Hypertension", the 2025 guideline's
+# >180 and/or >120 is labeled "Severe Hypertension", the 2025 guideline's
 # term (it replaced "hypertensive urgency"; this code called it
 # "Hypertensive Crisis" before that). Without symptoms or organ damage
 # the guideline treats it as an outpatient issue, with timely evaluation and

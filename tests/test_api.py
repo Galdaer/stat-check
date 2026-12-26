@@ -550,7 +550,7 @@ class TestLifestyleEffects:
         assert o.low_confidence is False
 
     def test_many_behaviours_are_corrected_for_luck(self, monkeypatch):
-        # Ten journals of 20 behaviours that have no effect at all.
+        # Ten journals of 20 behaviors that have no effect at all.
         uncorrected = reported = 0
         for seed in range(10):
             rng = random.Random(seed)

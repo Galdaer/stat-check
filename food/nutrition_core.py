@@ -25,7 +25,7 @@ from typing import Any, Iterable, Optional
 # fdc.nal.usda.gov (2026-12-19). Foundation Foods stopped reporting energy as
 # id 1008 in Oct 2020 and report Atwater energy instead: 2048 (specific
 # factors, preferred) and 2047 (general factors), per FDC's Foundation Foods
-# documentation. ALA: 1404 is the n-3 isomer where analysed; 1270 (all 18:3,
+# documentation. ALA: 1404 is the n-3 isomer where analyzed; 1270 (all 18:3,
 # nearly all ALA in food) is the fallback most SR Legacy foods carry.
 NUTRIENTS: list[tuple[str, str, str, tuple[int, ...], tuple[str, ...]]] = [
     ("energy_kcal", "Energy", "kcal", (1008, 2048, 2047), ("208", "958", "957")),

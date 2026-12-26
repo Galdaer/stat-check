@@ -143,7 +143,7 @@ def _resolve_data_summary_days(days: int, start: Optional[str]) -> int:
 
 DATA_SUMMARY_HEADING = (
     "# Health Data Summary\n\n"
-    "_Consumer wearable data from Garmin, summarised against the wearer's own history. Not a medical record._\n\n"
+    "_Consumer wearable data from Garmin, summarized against the wearer's own history. Not a medical record._\n\n"
 )
 
 
