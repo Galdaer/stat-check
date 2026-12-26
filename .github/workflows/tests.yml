@@ -27,6 +27,18 @@ jobs:
       - run: pip install -r api/requirements.txt pytest httpx2
       - run: python -m pytest -q tests_http
 
+  # Food and nutrition, with nothing outside it connected.
+  food:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r food/requirements.txt pytest
+      - run: python -m pytest -q tests_food
+      - run: docker build -f food/Dockerfile .
+
   # The same demo data in both databases must give the same answers.
   databases:
     runs-on: ubuntu-latest

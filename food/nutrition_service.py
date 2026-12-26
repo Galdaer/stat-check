@@ -1,0 +1,2348 @@
+"""What nutrition-api does, shared by the REST routes and the MCP tools.
+
+NutritionService takes its storage, FDC client and InfluxDB writer as
+arguments, so tests run it against an in-memory store and fakes.
+
+Every write returns exactly what it recorded, so a wrong amount shows up in
+the reply. Writes touch only nutrition records and, through the Tandoor
+methods, their Tandoor (recipes and their pictures, nutrients, meal plan,
+pantry); Garmin/FitDays data is never written here.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Callable, Optional
+from zoneinfo import ZoneInfo
+
+import nutrition_butler as butler
+import nutrition_checkin as checkin
+import nutrition_fill as filling
+from nutrition_alike import Relatives
+import nutrition_home as home
+import nutrition_logos as logos
+import nutrition_quests as questing
+import nutrition_supplements as pills
+from nutrition_barcode import look_up
+from nutrition_diet import RULES, ask_label
+from nutrition_diet import recipe as diet_check
+from nutrition_body import body
+from nutrition_barcode import normalize as normalize_barcode
+from nutrition_core import (
+    NUTRIENT_KEYS,
+    NUTRIENT_LABELS,
+    NUTRIENT_UNITS,
+    Totals,
+    batch_ingredients,
+    food_totals,
+    parse_fdc_food,
+    per_100g_from_serving,
+    portion_totals,
+    rank_foods,
+    search_words,
+)
+from nutrition_dri import CDRR, MIN_COVERAGE, NUTRIENTS, Reference, reference
+import nutrition_stimulants as stimulant
+import nutrition_units as units
+from nutrition_fdc import FdcError
+import weight_goal as goals
+from nutrition_log import RECENT_DAYS, day_counts, odd_amount, recent
+from nutrition_sugar import with_added_sugar
+from nutrition_retention import (
+    FOOD_GROUPS,
+    cooked_foods,
+    effective_codes,
+    parse_retention_text,
+)
+from nutrition_ideas import FOOD_IDS, IDEAS
+from nutrition_places import PLACES
+import nutrition_charts as charts
+import nutrition_match as matching
+import nutrition_planner as planner
+from nutrition_reserve import holds
+from nutrition_suggest import CONDIMENT, SNACKS, _label, build, labels, never_match, on_hand, same_food
+from tandoor_client import TandoorError
+from tandoor_client import find as tandoor_find
+from tandoor_client import get as tandoor_get
+from nutrition_voice import (
+    left_phrase,
+    logged_speech,
+    meal_for_hour,
+    pick_batch,
+    portions_phrase,
+    today_speech,
+)
+
+log = logging.getLogger("nutrition-api")
+
+LOCAL_TZ = os.environ.get("NUTRITION_TZ") or os.environ.get("HEALTH_METRICS_TZ") or "UTC"
+MAX_PERIOD_DAYS = 92
+ML_PER_OZ = home.ML_PER_OZ
+# A planned meal that is only a title, like "3 boiled eggs".
+EGGS = re.compile(r"(\d{1,2}) (?:large )?(?:hard[- ]?)?(?:boiled )?eggs?", re.I)
+BOILED_EGG, EGG_G = 173424, 50
+IDEAS_WAIT_S = 1.5  # for a quest's food ideas, the first time only
+LABEL_KEYS = {"energy_kcal", "fat_g", "sat_fat_g", "sodium_mg", "carbs_g", "fiber_g", "sugars_g", "added_sugars_g",
+              "protein_g"}
+READINGS_S = 30  # one page asks for the scale and the watch several times; a new weigh-in should show at once
+TANDOOR_CACHE_S = 600  # reading every recipe takes a request each
+PICTURE_SIDE, CHAT_PICTURE_SIDE = 1200, 800  # pixels: saved in Tandoor, shown in chat
+NUTRIENTS_NEXT = ("This Tandoor recipe has no USDA nutrients yet: match its ingredients to USDA "
+                  "foods in grams and save them with add_recipe and this tandoor_id.")
+
+
+def today() -> date:
+    return datetime.now(ZoneInfo(LOCAL_TZ)).date()
+
+
+def parse_day(value: Optional[str]) -> date:
+    if not value:
+        return today()
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"'{value}' is not a date; use YYYY-MM-DD") from None
+
+
+def _hit(food_id: int, food: dict) -> dict:
+    return {"food_id": food_id, "description": food["description"],
+            "data_type": food["data_type"], "brand": food.get("brand"),
+            "tracked_nutrients_reported": len(food["nutrients"])}
+
+
+def label_fields(values: dict[str, float]) -> list[dict]:
+    """What to ask for from a package: the usual lines, plus any other
+    nutrient already known. value None means the label doesn't list it."""
+    return [{"key": k, "label": "Calories" if k == "energy_kcal" else NUTRIENT_LABELS[k],
+             "unit": "" if k == "energy_kcal" else NUTRIENT_UNITS[k], "value": values.get(k)}
+            for k in NUTRIENT_KEYS if k in LABEL_KEYS or k in values]
+
+
+class NutritionService:
+    def __init__(self, store: Any, fdc: Any,
+                 influx_write: Optional[Callable[[list[str]], None]] = None,
+                 influx_delete: Optional[Callable[[list[date]], None]] = None,
+                 tz: str = LOCAL_TZ,
+                 retention_fetch: Optional[Callable[[], str]] = None,
+                 tandoor: Optional[Callable[[], Any]] = None, kroger: Any = None,
+                 scale: Optional[Callable[[date], list[dict]]] = None,
+                 burned: Optional[Callable[[date], list[dict]]] = None,
+                 announce: Optional[Callable[[str], None]] = None,
+                 wake: Optional[Callable[[], str]] = None, awake: Callable[[], bool] = lambda: False,
+                 logo_key: Callable[[], str] = lambda: "",
+                 checkin_write: Optional[Callable[[date, Optional[str]], None]] = None):
+        self.store = store
+        self.fdc = fdc
+        self.influx_write = influx_write
+        self.influx_delete = influx_delete
+        self.tz = tz
+        self.retention_fetch = retention_fetch
+        self.tandoor = tandoor  # returns a tandoor_client.Client; None = not set up
+        self.cart: Optional[Callable[[list[dict], str], None]] = None  # adds to their real Kroger cart; None = not set up
+        self._carting = threading.Lock()
+        self.kroger = kroger  # a nutrition_kroger.Kroger; None = not set up
+        self.burned = burned  # the watch's calories by day since a day; None = not set up
+        self.scale = scale  # the FitDays scale's weigh-ins since a day; None = not set up
+        self.announce = announce  # says a sentence through Butler; None = not set up
+        self.logo_key = logo_key  # Logo.dev, or empty for the restaurants' own icons
+        self.wake, self.awake = wake, awake  # starts a Claude run for a note from the app, and whether that's set up
+        self.checkin_write = checkin_write  # puts a day's check-in in InfluxDB, or takes it out; None = not set up
+        self._relatives: Optional[Relatives] = None  # built the first time a food has a gap
+        self._alike: dict[int, tuple[int, list[dict]]] = {}  # food -> (its gaps, the USDA foods like it)
+        self._cards: dict[bool, tuple[float, list[dict]]] = {}  # for a fresh day or today: (good until, what they could eat)
+        self._reading: dict[bool, threading.Thread] = {}
+        self._matcher: Optional[matching.Matcher] = None
+        self._diet_edits = 0  # so ideas begun before a change of diet aren't kept
+        self._checking = False  # quests are being brought up to date
+        self._scale_cache: Optional[tuple[float, list[dict]]] = None  # (good until, rows)
+        self._scale_ok = True
+        self._burn_cache: tuple[float, list[dict]] = (0.0, [])  # (good until, rows)
+        self._filled: Optional[date] = None  # the day supplements were last filled in
+        self._tandoor_cache: Optional[tuple[float, list[dict]]] = None
+        self._tandoor_lock = threading.Lock()  # one reading of the recipes at a time
+        self._tandoor_edits = 0  # so a reading begun before a change isn't kept
+        self._photos: dict[str, tuple[bytes, str]] = {}
+
+    # cooking losses -------------------------------------------------------
+    def load_retention(self, force: bool = False) -> dict:
+        """Fill the retention table from USDA's file, once. Safe to call at
+        every start: it does nothing when the table already has rows."""
+        have = self.store.retention_count()
+        if have and not force:
+            return {"loaded": False, "methods": have}
+        if self.retention_fetch is None:
+            raise RuntimeError("no retention source configured")
+        rows = parse_retention_text(self.retention_fetch())
+        self.store.load_retention(rows)
+        return {"loaded": True, "methods": self.store.retention_count()}
+
+    def find_cooking_methods(self, query: str = "") -> dict:
+        if not self.store.retention_count():
+            return {"methods": [], "note": "The USDA cooking-loss table isn't loaded yet; "
+                    "nutrition-api loads it at start. Log without a cooking method for now."}
+        rows = self.store.search_retention(query or "")
+        return {"methods": [
+            {"retention_code": r["code"], "description": r["description"],
+             "food_group": FOOD_GROUPS.get(r["food_group"], r["food_group"])}
+            for r in rows
+        ]}
+
+    def _retention_table(self, codes: Any) -> dict[str, dict]:
+        """Rows for the given codes; raises on a code the table doesn't have."""
+        wanted = sorted({str(c) for c in codes if c})
+        if not wanted:
+            return {}
+        table = self.store.get_retention(wanted)
+        unknown = [c for c in wanted if c not in table]
+        if unknown:
+            raise ValueError(f"unknown cooking method code(s): {', '.join(unknown)}; "
+                             "use find_cooking_methods")
+        return table
+
+    def _cooking_summary(self, codes: dict[int, str], foods: dict[int, dict],
+                         table: dict[str, dict]) -> list[dict]:
+        return [
+            {"food_id": fid, "food": foods.get(fid, {}).get("description", "?"),
+             "retention_code": code, "method": table[code]["description"]}
+            for fid, code in codes.items() if code in table
+        ]
+
+    @staticmethod
+    def _losses(raw: Totals, cooked: Totals) -> dict[str, str]:
+        out = {}
+        for k in NUTRIENT_KEYS:
+            r, c = raw.amounts.get(k, 0.0), cooked.amounts.get(k, 0.0)
+            if r > 0 and (r - c) / r >= 0.01:
+                out[k] = f"{round(100 * (r - c) / r)}% lost"
+        return out
+
+    # foods ------------------------------------------------------------
+    def search_foods(self, query: str, data_types: Optional[list[str]] = None,
+                     limit: int = 10) -> dict:
+        query = (query or "").strip()
+        if not query:
+            raise ValueError("query is empty")
+        own = [
+            {"food_id": f["id"], "description": f["description"], "data_type": "Custom"}
+            for f in self.store.search_custom_foods(query, limit=5)
+        ]
+        # Saved foods (the imported generic library plus anything looked up
+        # before) answer first; FDC is only asked for Branded or on a miss.
+        words = search_words(query)
+        local = [
+            _hit(f["id"], f)
+            for f in rank_foods(self.store.search_fdc_foods(words, data_types), words)[:limit]
+        ]
+        if local and "Branded" not in (data_types or []):
+            return {"own_foods": own, "fdc_foods": local}
+        try:
+            hits = self.fdc.search(query, data_types=data_types, page_size=limit)
+        except FdcError as e:
+            if not local and not own:
+                raise
+            return {"own_foods": own, "fdc_foods": local,
+                    "note": f"{e}. Showing saved foods only; newer or packaged "
+                            "products may be missing."}
+        fdc = [_hit(p["fdc_id"], p) for p in map(parse_fdc_food, hits)]
+        seen = {f["food_id"] for f in fdc}
+        fdc += [f for f in local if f["food_id"] not in seen]
+        return {"own_foods": own, "fdc_foods": fdc[:limit]}
+
+    def _foods(self, ids: list[int]) -> dict[int, dict]:
+        """Stored foods, with added sugar worked out where USDA lists only the
+        total, and what a label leaves out estimated from a similar food."""
+        foods = with_added_sugar(self.store.get_foods(ids))
+        out = {}
+        for i, f in foods.items():
+            for like in self._like(f) if filling.gaps(f) else ():
+                f = filling.fill(f, like)
+            out[i] = f
+        return out
+
+    def _like(self, food: dict) -> list[dict]:
+        """What fills this food's gaps, in order: the USDA food like it, the one
+        that fills that one's gaps, then what its other relatives agree on."""
+        fid, n = int(food["id"]), len(filling.gaps(food))
+        if fid not in self._alike or self._alike[fid][0] != n:
+            by_hand = filling.stand_in(food)
+            like = self.store.get_foods([by_hand]).get(by_hand) if by_hand else filling.similar(
+                food, lambda words: rank_foods(self.store.search_fdc_foods(words), words)
+            ) if filling.is_product(food) else None
+            more = filling.stand_in(like) if like else None
+            found = [x for x in (like, self.store.get_foods([more]).get(more) if more else None) if x]
+            left = food
+            for x in found:
+                left = filling.fill(left, x)
+            if filling.gaps(left) and not filling.altered(food):
+                if self._relatives is None:
+                    self._relatives = Relatives(self.store.generic_foods(filling.GENERIC))
+                got, name = self._relatives.guess(food, filling.gaps(left), filling.is_product(food))
+                if got:
+                    found.append({"description": name, "nutrients": got})
+            self._alike[fid] = (n, found)
+        return self._alike[fid][1]
+
+    def ensure_foods(self, food_ids: list[int]) -> dict[int, dict]:
+        """Food rows for these ids, fetching and caching FDC foods not yet
+        stored. A missing custom food (negative id) is an error."""
+        ids = sorted({int(i) for i in food_ids})
+        have = self._foods(ids)
+        for food_id in ids:
+            if food_id in have:
+                continue
+            if food_id <= 0:
+                raise LookupError(f"No food with id {food_id}")
+            parsed = parse_fdc_food(self.fdc.get_food(food_id))
+            self.store.upsert_fdc_food(parsed)
+        if len(have) < len(ids):
+            have = self._foods(ids)
+        return have
+
+    def get_food(self, food_id: int) -> dict:
+        food = self.ensure_foods([food_id])[int(food_id)]
+        return {
+            "food_id": food["id"],
+            "description": food["description"],
+            "data_type": food["data_type"],
+            "portions": food["portions"],
+            "per_100g": {
+                k: {"amount": round(v, 3), "unit": NUTRIENT_UNITS[k]}
+                for k, v in food["nutrients"].items()
+            },
+            "not_reported": [k for k in NUTRIENT_KEYS if k not in food["nutrients"]],
+        }
+
+    def add_custom_food(self, name: str, serving_description: str, serving_grams: float,
+                        nutrients_per_serving: dict[str, float]) -> dict:
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("name is empty")
+        per100 = per_100g_from_serving(nutrients_per_serving, float(serving_grams))
+        portions = [{"description": serving_description or "1 serving",
+                     "grams": float(serving_grams)}]
+        food_id = self.store.add_custom_food(name, per100, portions)
+        return {"food_id": food_id, "description": name, "serving": portions[0],
+                "nutrients_per_serving": nutrients_per_serving}
+
+    # recipes and batches ------------------------------------------------
+    def add_recipe(self, name: str, servings: float, ingredients: list[dict],
+                   source_url: Optional[str] = None, notes: Optional[str] = None,
+                   tandoor_id: Optional[int] = None) -> dict:
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("name is empty")
+        if not ingredients:
+            raise ValueError("a recipe needs at least one ingredient")
+        if float(servings) <= 0:
+            raise ValueError("servings must be greater than 0")
+        clean: list[dict[str, Any]] = []
+        for ing in ingredients:
+            grams = float(ing["grams"])
+            if grams <= 0:
+                raise ValueError(f"grams must be greater than 0 ({ing.get('original_text') or ing})")
+            clean.append({"food_id": int(ing["food_id"]), "grams": grams,
+                          "original_text": ing.get("original_text"),
+                          "retention_code": ing.get("retention_code") or None})
+        table = self._retention_table(i["retention_code"] for i in clean)
+        foods = self.ensure_foods([i["food_id"] for i in clean])
+        recipe_id = self.store.add_recipe(name, float(servings), source_url, notes, clean,
+                                          tandoor_id=int(tandoor_id) if tandoor_id else None)
+        codes = effective_codes([(i["food_id"], i["retention_code"]) for i in clean])
+        pairs = [(i["food_id"], i["grams"]) for i in clean]
+        raw = {fid: f["nutrients"] for fid, f in foods.items()}
+        per_serving = portion_totals(pairs, cooked_foods(raw, codes, table), float(servings))
+        return {
+            "recipe_id": recipe_id,
+            "name": name,
+            "servings": float(servings),
+            "tandoor_id": int(tandoor_id) if tandoor_id else None,
+            "ingredients": [
+                {**i, "description": foods[i["food_id"]]["description"]} for i in clean
+            ],
+            "cooking": self._cooking_summary(codes, foods, table),
+            "lost_to_cooking": self._losses(portion_totals(pairs, raw, float(servings)),
+                                            per_serving),
+            "per_serving_as_written": self._summary(per_serving),
+            **self._nutrients_to_tandoor(recipe_id),
+        }
+
+    # matching a Tandoor recipe's ingredients (nutrition_match) -----------
+    def unmatched(self) -> list[dict]:
+        """Tandoor recipes whose nutrients aren't worked out yet."""
+        rows = self._originals()
+        linked = self.store.recipes_for_tandoor([int(o["id"]) for o in rows])
+        return sorted(({"tandoor_id": int(o["id"]), "name": o["name"]} for o in rows if not linked.get(int(o["id"]))),
+                      key=lambda x: x["name"].casefold())
+
+    def _to_match(self, tandoor_id: int) -> dict:
+        recipe = next((o for o in self._originals() if int(o["id"]) == int(tandoor_id)), None)
+        if recipe is None:
+            raise LookupError("That recipe isn't in Tandoor.")
+        if self.store.recipes_for_tandoor([int(tandoor_id)]).get(int(tandoor_id)):
+            raise ValueError(f"{recipe['name']} has its nutrients already")
+        return recipe
+
+    def match_recipe(self, tandoor_id: int) -> dict:
+        """A best guess for every ingredient, to confirm. Saves nothing."""
+        recipe = self._to_match(tandoor_id)
+        if self._matcher is None:
+            self._matcher = matching.Matcher(self.store.generic_foods(("SR Legacy", "Foundation")))
+        texts = [matching.written(i) for i in recipe["ingredients"] if "header" not in i and (i.get("food") or "").strip()]
+        return {"tandoor_id": int(tandoor_id), "name": recipe["name"], "servings": recipe.get("servings"),
+                "lines": matching.match(texts, self._matcher, matching.learn(self.store.recipe_lines()), self.store.get_foods)}
+
+    def match_grams(self, text: str, food_id: int) -> dict:
+        """What a line weighs as another food."""
+        food = self.ensure_foods([food_id])[food_id]
+        got, _how = matching.grams(matching.read(text), food)
+        return {"food_id": food_id, "description": food["description"], "grams": None if got is None else round(got, 1)}
+
+    def save_match(self, tandoor_id: int, servings: float, lines: list[dict]) -> dict:
+        """What they confirmed becomes the recipe's nutrients, here and in Tandoor."""
+        recipe = self._to_match(tandoor_id)
+        got = self.add_recipe(recipe["name"], servings, [{"food_id": x["food_id"], "grams": x["grams"], "original_text": x["text"]} for x in lines],
+                              source_url=recipe.get("source_url"), tandoor_id=int(tandoor_id))
+        a = self._per_serving(self.store.get_recipe(got["recipe_id"])).amounts
+        return {"recipe_id": got["recipe_id"], "name": got["name"], "kcal": round(a.get("energy_kcal", 0)), "protein_g": round(a.get("protein_g", 0))}
+
+    def plan_and_shop(self, meals: list[dict]) -> dict:
+        """Saves a proposed week, then puts what it needs on the shopping list."""
+        out: dict[str, Any] = {"meals": self.plan_meals(meals), "added": [], "list_failed": False}
+        last = max(date.fromisoformat(m["date"]) for m in out["meals"])
+        try:
+            out["added"] = self.shop_for_plan(min(14, max(1, (last - today()).days + 1)))["added"]
+        except Exception as e:  # noqa: BLE001 - the plan is saved either way
+            log.warning("the plan was saved, but not its shopping: %s", type(e).__name__)
+            out["list_failed"] = True
+        return out
+
+    def find_recipes(self, query: str = "") -> list[dict]:
+        return self.store.find_recipes(query or "")
+
+    # Tandoor ---------------------------------------------------------------
+    def _tandoor(self) -> Any:
+        if self.tandoor is None:
+            raise RuntimeError("Tandoor isn't set up for nutrition-api (TANDOOR_API_TOKEN)")
+        return self.tandoor()
+
+    def tandoor_find(self, query: str, favorites: bool = False,
+                     missing_nutrients: bool = False) -> list[dict]:
+        from tandoor_client import find
+
+        hits = find(self._tandoor(), query, favorites)
+        linked = self.store.recipes_for_tandoor([int(h["id"]) for h in hits])
+        return [{**h, "nutrition_recipe_ids": linked.get(int(h["id"]), [])} for h in hits
+                if not (missing_nutrients and linked.get(int(h["id"])))]
+
+    def tandoor_get(self, tandoor_id: int) -> dict:
+        from tandoor_client import get
+
+        recipe = get(self._tandoor(), int(tandoor_id))
+        recipe["nutrition_recipe_ids"] = self.store.recipes_for_tandoor(
+            [int(tandoor_id)]).get(int(tandoor_id), [])
+        return recipe
+
+    def tandoor_import_url(self, url: str, link_recipe_id: Optional[int] = None) -> dict:
+        from tandoor_client import import_url
+
+        result = import_url(self._tandoor(), url)
+        return self._link(result, link_recipe_id)
+
+    def tandoor_add(self, recipe: dict, allow_duplicate: bool = False,
+                    link_recipe_id: Optional[int] = None, image_url: Optional[str] = None,
+                    copy_picture_from: Optional[int] = None) -> dict:
+        from tandoor_client import create
+
+        if not (recipe or {}).get("name"):
+            raise ValueError("the recipe needs a name")
+        result = create(self._tandoor(), recipe, allow_duplicate=allow_duplicate)
+        if image_url or copy_picture_from:
+            result = {**result, **self._first_picture(result, image_url, copy_picture_from)}
+        return self._link(result, link_recipe_id)
+
+    def _first_picture(self, result: dict, image_url: Optional[str], copy_from: Optional[int]) -> dict:
+        """The recipe is saved by now, so a picture that fails is reported."""
+        if not result["created"]:
+            return {"picture_error": "not set: this recipe was already there; use tandoor_set_picture"}
+        try:
+            return {"picture": self.tandoor_set_picture(int(result["id"]), image_url, copy_from)["picture"]}
+        except (ValueError, LookupError, TandoorError) as e:
+            return {"picture_error": f"{e}; the recipe is saved without one"}
+
+    def tandoor_edit(self, tandoor_id: int, **changes: Any) -> dict:
+        """Change a Tandoor recipe in place; see tandoor_edit.edit_recipe."""
+        from tandoor_edit import edit_recipe
+
+        out = edit_recipe(self._tandoor(), int(tandoor_id), **changes)
+        self.forget_tandoor()
+        recipe = self.tandoor_get(int(tandoor_id))
+        # The nutrients saved on it were worked out per serving from grams.
+        if out["changed"] and (recipe["nutrition_recipe_ids"] or recipe["nutrients_per_serving"]) and (
+                "servings" in out["was"] or self._food_changed(out["was"], changes.get("ingredients"))):
+            out["next_step"] = ("The nutrients on this recipe are from before this change. Save it again with "
+                                "add_recipe and this tandoor_id, with today's grams and servings; the newest wins.")
+        return {"tandoor_id": int(tandoor_id), **out, "recipe": recipe}
+
+    @staticmethod
+    def _food_changed(was: dict, entries: Optional[list]) -> bool:
+        changed = {i["ingredient_id"] for i in was.get("ingredients", []) if "header" not in i}
+        for e in entries or []:
+            e = {"food": e} if isinstance(e, str) else e
+            if e.get("ingredient_id") is None:
+                if "header" not in e:
+                    return True
+            elif int(e["ingredient_id"]) in changed and e.keys() & {"food", "amount", "unit", "remove"}:
+                return True
+        return False
+
+    def tandoor_set_picture(self, tandoor_id: int, image_url: Optional[str] = None,
+                            copy_from: Optional[int] = None) -> dict:
+        """Give a recipe a picture from a web address or another recipe. The
+        picture is in hand before Tandoor is asked to replace the old one."""
+        import tandoor_picture as pictures
+        from tandoor_client import upload_picture
+
+        if bool(image_url) == bool(copy_from):
+            raise ValueError("give either image_url or copy_from")
+        client = self._tandoor()
+        data = pictures.fetch(image_url) if image_url else self._picture(int(copy_from or 0))
+        upload_picture(client, int(tandoor_id), pictures.as_jpeg(data, PICTURE_SIDE))
+        self._photos.pop(f"recipe:t{int(tandoor_id)}", None)
+        return {"tandoor_id": int(tandoor_id), "picture": True}
+
+    def _picture(self, tandoor_id: int) -> bytes:
+        client = self._tandoor()
+        address = client.request("GET", f"recipe/{tandoor_id}/").get("image")
+        if not address:
+            raise LookupError(f"Recipe {tandoor_id} has no picture")
+        got = client.image(address)
+        if not got:
+            raise LookupError(f"Recipe {tandoor_id}'s picture can't be read from Tandoor")
+        return got[0]
+
+    def tandoor_picture(self, tandoor_id: int) -> bytes:
+        """A recipe's picture as a JPEG small enough for a chat."""
+        from tandoor_picture import as_jpeg
+
+        return as_jpeg(self._picture(int(tandoor_id)), CHAT_PICTURE_SIDE)
+
+    def link_tandoor(self, recipe_id: int, tandoor_id: Optional[int]) -> dict:
+        if not self.store.set_recipe_tandoor(int(recipe_id), int(tandoor_id) if tandoor_id else None):
+            raise LookupError(f"No recipe with id {recipe_id}")
+        return {"recipe_id": int(recipe_id), "tandoor_id": int(tandoor_id) if tandoor_id else None,
+                **self._nutrients_to_tandoor(int(recipe_id))}
+
+    def _link(self, result: dict, recipe_id: Optional[int]) -> dict:
+        if recipe_id:
+            linked = self.link_tandoor(int(recipe_id), int(result["id"]))
+            return {**result, "linked_recipe_id": int(recipe_id),
+                    "tandoor_nutrients": linked["tandoor_nutrients"]}
+        if not self.store.recipes_for_tandoor([int(result["id"])]):
+            return {**result, "next_step": NUTRIENTS_NEXT}
+        return result
+
+    def _write_nutrients(self, recipe: dict) -> dict:
+        """Put a recipe's nutrients per serving, after cooking losses, on its
+        Tandoor recipe. A nutrient none of its foods report is left out."""
+        from tandoor_nutrients import write_nutrients
+
+        per_serving = self._per_serving(recipe)
+        known = {k: per_serving.amounts[k] for k in NUTRIENT_KEYS if per_serving.coverage(k) > 0}
+        out = write_nutrients(self._tandoor(), int(recipe["tandoor_id"]), known)
+        incomplete = [k for k in known if per_serving.coverage(k) < MIN_COVERAGE]
+        if incomplete:
+            out["incomplete_data"] = incomplete
+        return out
+
+    def _per_serving(self, recipe: dict) -> Totals:
+        """One serving of a recipe as written, after cooking losses."""
+        ingredients = recipe["ingredients"]
+        foods = self.ensure_foods([int(i["food_id"]) for i in ingredients])
+        codes = effective_codes([(int(i["food_id"]), i.get("retention_code")) for i in ingredients])
+        return portion_totals(
+            [(int(i["food_id"]), float(i["grams"])) for i in ingredients],
+            cooked_foods({fid: f["nutrients"] for fid, f in foods.items()}, codes,
+                         self._retention_table(codes.values())),
+            float(recipe["servings"]))
+
+    def _nutrients_to_tandoor(self, recipe_id: int) -> dict:
+        """After a change to a linked recipe. The change itself is saved by
+        now, so a Tandoor problem is reported, not raised. Only the newest
+        recipe linked to a Tandoor recipe is written there."""
+        recipe = self.store.get_recipe(recipe_id)
+        if not recipe or not recipe.get("tandoor_id"):
+            return {}
+        tandoor_id = int(recipe["tandoor_id"])
+        newest = max(self.store.recipes_for_tandoor([tandoor_id])[tandoor_id])
+        if newest != int(recipe_id):
+            return {"tandoor_nutrients": {
+                "not_written": f"Tandoor shows the newer version, recipe {newest}"}}
+        try:
+            return {"tandoor_nutrients": self._write_nutrients(recipe)}
+        except (TandoorError, RuntimeError) as e:
+            log.warning("nutrients of recipe %s not written to Tandoor: %s", recipe_id, e)
+            return {"tandoor_nutrients": {"error": f"{e}; run tandoor_sync_nutrients later"}}
+
+    def tandoor_sync_nutrients(self, recipe_id: Optional[int] = None) -> list[dict]:
+        """Write nutrients to Tandoor for one linked recipe, or for all."""
+        self._tandoor()  # not set up: say so once, not per recipe
+        if recipe_id is None:
+            ids = [int(r["id"]) for r in self.store.linked_recipes()]
+        else:
+            recipe = self.store.get_recipe(int(recipe_id))
+            if recipe is None:
+                raise LookupError(f"No recipe with id {recipe_id}")
+            if not recipe.get("tandoor_id"):
+                raise ValueError(f"recipe {recipe_id} has no Tandoor recipe; use link_tandoor_recipe first")
+            ids = [int(recipe_id)]
+        return [{"recipe_id": i, **self._nutrients_to_tandoor(i)["tandoor_nutrients"]} for i in ids]
+
+    # Tandoor's meal plan and pantry ------------------------------------------
+    def meal_plan(self, start: Optional[str] = None, days: int = 7) -> dict:
+        from tandoor_plan import list_meals
+
+        if not 1 <= int(days) <= MAX_PERIOD_DAYS:
+            raise ValueError(f"days must be 1 to {MAX_PERIOD_DAYS}")
+        first = parse_day(start)
+        last = first + timedelta(days=int(days) - 1)
+        return {"start": first.isoformat(), "end": last.isoformat(),
+                "meals": list_meals(self._tandoor(), first, last)}
+
+    def plan_meals(self, meals: list[dict]) -> list[dict]:
+        from tandoor_plan import plan_meals
+
+        return plan_meals(self._tandoor(), meals)
+
+    def change_planned_meal(self, plan_id: int, **changes: Any) -> dict:
+        from tandoor_plan import change_meal
+
+        return change_meal(self._tandoor(), plan_id, **changes)
+
+    def remove_planned_meal(self, plan_id: int) -> dict:
+        from tandoor_plan import remove_meal
+
+        return remove_meal(self._tandoor(), plan_id)
+
+    def pantry(self, query: str = "", location: str = "", use_by_days: Optional[int] = None,
+               include_used_up: bool = False) -> dict:
+        from tandoor_plan import list_pantry
+
+        return list_pantry(self._tandoor(), today(), query, location, use_by_days, include_used_up)
+
+    def stock_pantry(self, items: list[dict]) -> list[dict]:
+        from tandoor_plan import stock_pantry
+
+        return stock_pantry(self._tandoor(), items, today())
+
+    def update_pantry(self, changes: list[dict]) -> list[dict]:
+        from tandoor_plan import update_pantry
+
+        return update_pantry(self._tandoor(), changes, today())
+
+    # suggestions -----------------------------------------------------------
+    def _originals(self) -> list[dict]:
+        """Every Tandoor recipe with its ingredients. Reading them takes
+        seconds, so nobody waits for it when there's a copy: an old one is
+        used once more while a new one is read behind it."""
+        kept = self._tandoor_cache
+        if kept is None:
+            with self._tandoor_lock:  # pages that load together share one reading
+                return self._tandoor_cache[1] if self._tandoor_cache else self._read_originals()
+        if time.monotonic() - kept[0] >= TANDOOR_CACHE_S and self._tandoor_lock.acquire(blocking=False):
+            threading.Thread(target=self._refresh_originals, name="tandoor-recipes", daemon=True).start()
+        return kept[1]
+
+    def _read_originals(self) -> list[dict]:
+        edits, client = self._tandoor_edits, self._tandoor()
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            originals = list(pool.map(lambda h: tandoor_get(client, int(h["id"])), tandoor_find(client, "")))
+        if edits == self._tandoor_edits:
+            self._tandoor_cache = (time.monotonic(), originals)
+        return originals
+
+    def _refresh_originals(self) -> None:
+        """Holds the lock its caller took."""
+        try:
+            self._read_originals()
+        except Exception as e:  # noqa: BLE001 - the copy stays, and the next page tries again
+            log.warning("Tandoor's recipes not refreshed: %s", type(e).__name__)
+        finally:
+            self._tandoor_lock.release()
+
+    def warm_up(self) -> None:
+        """Read the recipes before anyone asks."""
+        try:
+            self._originals()
+        except Exception as e:  # noqa: BLE001 - Tandoor is optional
+            log.info("Tandoor's recipes not read at start: %s", type(e).__name__)
+
+    def forget_tandoor(self) -> None:
+        """Read the recipes again, after a new token or recipe."""
+        self._tandoor_edits += 1
+        self._tandoor_cache = None
+
+    def _recipe_cards(self) -> list[dict]:
+        """Every Tandoor recipe as they'd cook it: a saved nutrition version
+        (their swaps, with nutrients) stands in for the Tandoor original, which
+        may still list the soy sauce they replaced."""
+        originals = self._originals()
+        out, linked = [], self.store.recipes_for_tandoor([int(o["id"]) for o in originals])
+        for o in originals:
+            mine = linked.get(int(o["id"]))
+            if mine:
+                out.append(self._own_recipe(max(mine)))
+            else:
+                out.append({"key": f"recipe:t{o['id']}", "name": o["name"], "amounts": None,
+                            "ingredients": [(i.get("food") or "", i.get("note") or "")
+                                            for i in o["ingredients"] if "header" not in i]})
+        return out
+
+    def _own_recipe(self, recipe_id: int) -> dict:
+        recipe = self.store.get_recipe(recipe_id)
+        return {"key": self._key(recipe), "name": recipe["name"], "ingredients": self._names(recipe["ingredients"]),
+                "amounts": self._per_serving(recipe).amounts}
+
+    @staticmethod
+    def _key(recipe: dict) -> str:
+        """One key for a dish and its leftovers, so hiding it hides both."""
+        return f"recipe:t{recipe['tandoor_id']}" if recipe.get("tandoor_id") else f"recipe:{recipe['id']}"
+
+    def _names(self, ingredients: list[dict]) -> list[tuple[str, str]]:
+        foods = self._foods([int(i["food_id"]) for i in ingredients])
+        return [(i.get("original_text") or foods.get(int(i["food_id"]), {}).get("description") or "",
+                 i.get("note") or "") for i in ingredients]
+
+    def _batch_names(self, ingredients: list[dict], adjustments: list[dict]) -> list[tuple[str, str]]:
+        """What went into one cooking. A changed amount keeps the recipe's own
+        wording, and what they left out (0 g) isn't in it."""
+        changed = {int(a["food_id"]): a for a in adjustments}
+        mine = {int(i["food_id"]) for i in ingredients}
+        return self._names(
+            [{**i, "note": ", ".join(n for n in (i.get("note"), changed.get(int(i["food_id"]), {}).get("note")) if n)}
+             for i in ingredients if changed.get(int(i["food_id"]), {"grams": 1})["grams"] > 0]
+            + [a for fid, a in changed.items() if fid not in mine and a["grams"] > 0])
+
+    def _still_planned(self, d: date, eaten: list[dict]) -> list[dict]:
+        """The day's planned meals that aren't logged yet, with what they
+        would add. amounts is None when that isn't known. Needs Tandoor."""
+        logged, out = list(eaten), []
+        week = self.meal_plan(d.isoformat(), home.PLAN_DAYS)["meals"]
+        for m, share in zip(week, self._portions(week)):
+            if m["date"] != d.isoformat():
+                continue
+            mine = self.store.recipes_for_tandoor([m["tandoor_id"]]) if m["tandoor_id"] else {}
+            own = self._own_recipe(max(mine[m["tandoor_id"]])) if mine else None
+            if home.take_logged(logged, m["meal"], [n for n in (m["name"], own and own["name"]) if n],
+                                not m["tandoor_id"]):
+                continue
+            amounts = share.get("amounts") or ({k: v * share["eat"] for k, v in own["amounts"].items()} if own else None)
+            if own is None and not m["tandoor_id"] and (eggs := EGGS.fullmatch(m["name"].strip())):
+                food = self._foods([BOILED_EGG]).get(BOILED_EGG)
+                amounts = food_totals(food["nutrients"], int(eggs[1]) * EGG_G).amounts if food else None
+            out.append({"meal": m["meal"], "name": m["name"], "key": own and own["key"], "amounts": amounts})
+        return out
+
+    def _planned_today(self, eaten: list[dict]) -> Optional[dict]:
+        """What today's meals still to come should add, for the apps' bars.
+        None when the plan can't be read: the log is shown without it."""
+        try:
+            left = self._still_planned(today(), eaten)
+        except Exception as e:  # noqa: BLE001
+            log.warning("today's plan couldn't be read: %s", e)
+            return None
+        total: dict[str, float] = {}
+        for m in left:
+            for k, v in (m["amounts"] or {}).items():
+                total[k] = total.get(k, 0.0) + v
+        return {"meals": [{"meal": m["meal"], "name": m["name"],
+                           "kcal": None if m["amounts"] is None else round(m["amounts"].get("energy_kcal", 0.0))} for m in left],
+                "amounts": {k: round(v, 2) for k, v in total.items() if k in NUTRIENT_UNITS}}
+
+    def _idea_cards(self) -> list[dict]:
+        foods = self._foods(FOOD_IDS)
+        out = []
+        for idea in IDEAS:
+            total = Totals()
+            for _name, food_id, grams, _say in idea["ingredients"]:
+                if food_id in foods:
+                    total.add(food_totals(foods[food_id]["nutrients"], grams))
+            known = all(i[1] is None or i[1] in foods for i in idea["ingredients"])
+            out.append({"key": f"recipe:idea-{idea['id']}", "name": idea["name"], "steps": idea["steps"],
+                        "ingredients": [(i[0], "") for i in idea["ingredients"]],
+                        "measures": [f"{i[0]}: {i[3]}" for i in idea["ingredients"]],
+                        "grams": [i[2] for i in idea["ingredients"]],
+                        "amounts": total.amounts if known else None})
+        return out
+
+    def photo(self, key: str) -> tuple[bytes, str]:
+        """The picture for a suggestion, from Tandoor, Kroger or a
+        restaurant we know. Only ever reads from those, whatever address their data holds."""
+        if key in self._photos:
+            return self._photos[key]
+        kind, _, ref = key.partition(":")
+        if kind == "recipe" and re.fullmatch(r"t\d{1,9}", ref):
+            image = self._tandoor().request("GET", f"recipe/{ref[1:]}/").get("image")
+            got = self._tandoor().image(image) if image else None
+        elif kind == "kroger" and self.kroger:
+            got = self.kroger.image(ref)
+        elif kind == "place":
+            # Kept in the database, so a new key shows without a restart.
+            got = logos.fetch(self.store, ref.partition(".")[0], self.logo_key())
+            if got:
+                return got
+        else:
+            got = None
+        if not got:
+            raise LookupError("No picture")
+        if len(self._photos) >= 150:
+            self._photos.pop(next(iter(self._photos)))
+        self._photos[key] = got
+        return got
+
+    def suggestions(self) -> dict:
+        out = self._suggestions()
+        for part in ("eat_now", "cook", "on_sale", "eat_out"):
+            for c in out.get(part) or []:
+                c.pop("amounts", None)
+        his = home.settings(self.store)
+        marks = self.store.logo_marks()
+        out["restaurants"] = {"chains": [{"name": n, "on": n not in his["places_off"], "logo": logos.key(n, marks)}
+                                         for n in sorted({p["place"] for p in PLACES} | set(charts.BY_CHAIN), key=str.casefold)],
+                              "charts": charts.listing(self.store, his["diet"], datetime.now(timezone.utc)),
+                              "own": his["own_places"],
+                              # Its free plan asks for a credit once anything is sold, so it's always given.
+                              "logos_from": "Logo.dev" if self.logo_key() else None}
+        return out
+
+    def _places(self, his: dict) -> list[dict]:
+        off = his["places_off"]
+        try:
+            read = charts.places(self.store, his["diet"], off, datetime.now(timezone.utc))
+        except Exception as e:  # the written ones still show
+            log.warning("restaurant charts: %s", type(e).__name__)
+            read = []
+        return [p for p in PLACES if p["place"] not in off] + read
+
+    def restaurant(self, chain: str) -> dict:
+        return charts.menu(self.store, chain, home.settings(self.store)["diet"], datetime.now(timezone.utc))
+
+    def bring_chart(self, data: bytes) -> dict:
+        return charts.bring(self.store, data, datetime.now(timezone.utc))
+
+    def refresh_charts(self) -> dict[str, str]:
+        return charts.refresh_due(self.store)
+
+    def add_own_place(self, order: dict) -> dict:
+        return home.add_own_place(self.store, order)
+
+    def drop_own_place(self, own_id: str) -> dict:
+        return home.drop_own_place(self.store, own_id)
+
+    def _suggestions(self, fresh: bool = False, sales: bool = True) -> dict:
+        """See nutrition_suggest. Tandoor being down only costs the parts
+        that need it. fresh: for a day with nothing eaten yet, so today's
+        sodium doesn't hide a dish from tomorrow."""
+        d = today()
+        # Read while the rest is gathered: it takes about 2 seconds.
+        plan: Future[list[dict]] = Future()
+        threading.Thread(target=self._read_plan, args=(plan,), daemon=True).start()
+        totals, entries = ({}, {}) if fresh else self._day_totals(d, d)
+        # A vitamin they took isn't something today is still short of.
+        if not fresh:
+            totals.setdefault(d, Totals()).add(Totals(amounts=pills.total(self._taken(d, d).get(d, []))))
+        eaten = entries.get(d, [])
+        batches = []
+        for b in self.store.list_batches(include_finished=False):
+            full = self.store.get_batch(int(b["id"]))
+            recipe = self.store.get_recipe(int(b["recipe_id"]))
+            batches.append({
+                "key": self._key(recipe), "batch_id": b["id"], "name": b["recipe_name"], "left": round(b["portions"] - b["portions_logged"], 2),
+                "frozen": home.in_freezer(b), "cooked_on": _as_date(b["cooked_on"]), "amounts": self.batch_portion(full).amounts,
+                "ingredients": self._batch_names(recipe["ingredients"], full.get("adjustments") or [])})
+        recipes = pantry = None
+        planned: list[dict] = []
+        saved: dict[str, dict] = {}
+        try:
+            recipes = self._recipe_cards()
+            pantry = self.pantry()["items"]
+            planned = [] if fresh else self._still_planned(d, eaten)
+            recipes = recipes + self._idea_cards()
+            saved = self._saved(d, plan, pantry, batches, recipes)
+        except (TandoorError, RuntimeError) as e:
+            log.warning("suggestions without Tandoor: %s", e)
+        foods = self._foods([s[0] for s in SNACKS.values()])
+        snacks = {k: food_totals(foods[fid]["nutrients"], grams).amounts
+                  for k, (fid, grams, _) in SNACKS.items() if fid in foods}
+        his = self.food_settings()
+        return build(d, totals.get(d, Totals()), bool(eaten), planned, batches, recipes, pantry, snacks,
+                     self._places(his),
+                     self.kroger.on_sale(his["diet"]) if self.kroger and sales else None, his["own_places"], self.store.suggestion_prefs(),
+                     never=his["never_eat"], traces_ok=his["traces_ok"],
+                     own={k: v[0] for k, v in self._own_targets().items()},
+                     goal=(self.store.weight_goal() or {}).get("kind"), diet=his["diet"], ref=self._reference(), saved=saved)
+
+    def _read_plan(self, into: "Future[list[dict]]") -> None:
+        try:
+            into.set_result(self.week()["meals"])
+        except Exception as e:  # noqa: BLE001
+            into.set_exception(e)
+
+    def _saved(self, d: date, plan: "Future[list[dict]]", pantry: list[dict], batches: list[dict], recipes: list[dict]) -> dict[str, dict]:
+        """What to leave for the coming week's meals (nutrition_reserve).
+        Suggestions still show without it."""
+        try:
+            meals = plan.result(timeout=30)
+            needs = self._needs({int(m["tandoor_id"]) for m in meals if m["tandoor_id"]})
+            return holds(d, meals, needs, pantry, SNACKS, batches, recipes)
+        except Exception as e:  # noqa: BLE001
+            log.warning("what the plan still needs couldn't be read: %s", type(e).__name__)
+            return {}
+
+    # drinks, targets, plan and shopping (nutrition_home) -------------------
+    def food_settings(self) -> dict:
+        """With who they are from the weight goal, if there is one: the two are
+        one set of details, whichever page they were typed on."""
+        goal = self.store.weight_goal() or {}
+        his = {**home.settings(self.store), **{k: goal[k] for k in self.ABOUT if goal.get(k) is not None}}
+        return {**his, "supplements_daily": bool(his["supplements_daily"]),
+                "targets_for": self._reference(his).name,
+                "diet_rules": [{"key": k, "name": r.name} for k, r in RULES.items()]}
+
+    ABOUT = ("sex", "birth_year", "height_in")
+
+    def _units(self) -> str:
+        return home.settings(self.store)["units"]
+
+    def _say_weight(self, lb: float) -> str:
+        return units.weight(lb, self._units())
+
+    NO_GOAL = "Calories for a weight goal aren't worked out for pregnancy or breastfeeding."
+
+    def _reference(self, his: Optional[dict] = None) -> Reference:
+        """The nutrient targets for someone of their age and sex. their: their settings, if already read."""
+        his = his or self.food_settings()
+        age = goals.age_on(today(), his["birth_year"]) if his["birth_year"] else None
+        return reference(his["sex"], age, his["status"])
+
+    def set_food_settings(self, changes: dict) -> dict:
+        about = {k: v for k, v in changes.items() if k in self.ABOUT}
+        goal = self.store.weight_goal()
+        if goal and changes.get("status"):
+            raise ValueError(self.NO_GOAL + " Remove your weight goal first.")
+        if goal and about:
+            if None in about.values():
+                raise ValueError("the weight goal needs your sex, birth year and height; remove the goal first")
+            goal = {**goal, **about}
+            days = goals.daily([(r["day"], r["lb"]) for r in self._weights()[0]])
+            goals.check(goal, goals.current(days, today()), today(), days[-1][1] if days else None, self._say_weight)
+        if changes.get("supplements_daily") is not None:
+            if not isinstance(changes["supplements_daily"], bool):
+                raise ValueError("supplements_daily is true or false")
+            self._fill_supplements()
+            self._filled = None
+            # The day it was turned on, so it never fills in days before that.
+            on = home.settings(self.store)["supplements_daily"] or today().isoformat()
+            changes = {**changes, "supplements_daily": on if changes["supplements_daily"] else None}
+        home.set_settings(self.store, changes)
+        if "diet" in changes or "never_eat" in changes:
+            self._diet_edits += 1  # nothing worked out under the old rules is used
+            self._cards = {}
+        if goal and about:
+            self.store.set_weight_goal(goal)
+        return self.food_settings()
+
+    # supplements --------------------------------------------------------
+    def _fill_supplements(self) -> None:
+        """With supplements_daily on, enters each one for every day since then
+        that says nothing about it. A day they unticked has an entry that was
+        taken back, so it stays unticked."""
+        on, d = home.settings(self.store)["supplements_daily"], today()
+        if not on or self._filled == d:
+            return
+        mine = [(s, max(_as_date(on), _as_date(s["since"]))) for s in self.store.supplements()]
+        if mine:
+            had, new = self.store.supplement_days(min(day for _, day in mine)), set()
+            for s, first in mine:
+                for n in range((d - first).days + 1):
+                    day = first + timedelta(days=n)
+                    if (s["id"], day) not in had:
+                        self.store.take_supplement(s["id"], day, pills.dose(s)[0], pills.day_amounts(s))
+                        new.add(day)
+            self._filled = d
+            if new:
+                self.sync_days(sorted(new))
+        self._filled = d
+
+    def _taken(self, start: date, end: date) -> dict[date, list[dict]]:
+        self._fill_supplements()
+        out: dict[date, list[dict]] = {}
+        for r in self.store.supplements_taken(start, end):
+            out.setdefault(_as_date(r["taken_on"]), []).append({
+                "entry_id": r["id"], "supplement_id": r["supplement_id"], "name": r["name"],
+                "servings": float(r["servings"]), "amounts": r["amounts"]})
+        return out
+
+    def supplements(self, day: Optional[str] = None) -> dict:
+        d = parse_day(day)
+        taken = self._taken(d, d).get(d, [])
+        return {"date": d.isoformat(), "daily": bool(home.settings(self.store)["supplements_daily"]),
+                "supplements": [{**s, "since": _iso(s["since"]), "dose": pills.dose(s)[1]} for s in self.store.supplements()],
+                "taken": taken, "choices": pills.CHOICES}
+
+    def save_supplement(self, name: str, serving: str, nutrients: dict, also: str = "",
+                        supplement_id: Optional[int] = None, take: Optional[float] = None,
+                        times: Optional[int] = None) -> dict:
+        """take and times: how many they take and how often a day. Left out,
+        they stay as they are, or one label serving for a new one."""
+        self._fill_supplements()  # days before a correction keep what they had
+        mine = self.store.supplements()
+        old: dict = next((s for s in mine if s["id"] == supplement_id), {})
+        if take is not None and not 0 < take <= 50 or times is not None and not 1 <= times <= 12:
+            raise ValueError("check how many you take, and how many times a day")
+        given = {**pills.clean(name, serving, nutrients, also), "take": take or old.get("take"),
+                 "times": times or old.get("times") or 1, "since": today()}
+        if any(s["name"].casefold() == given["name"].casefold() and s["id"] != supplement_id for s in mine):
+            raise ValueError(f"{given['name']} is on the list already")
+        saved = self.store.save_supplement(given, supplement_id)
+        if saved is None:
+            raise LookupError(f"No supplement with id {supplement_id}")
+        self._filled = None
+        self.store.redose_supplement(saved, today(), pills.dose(given)[0], pills.day_amounts(given))
+        self._fill_supplements()
+        self.sync_days([today()])
+        return {"id": saved, **given, "since": _iso(given["since"]), "dose": pills.dose(given)[1]}
+
+    def stop_supplement(self, supplement_id: int) -> dict:
+        self._fill_supplements()
+        if not self.store.stop_supplement(int(supplement_id)):
+            raise LookupError(f"No supplement with id {supplement_id}")
+        return {"id": int(supplement_id), "stopped": True}
+
+    def take_supplements(self, ids: list[int], day: Optional[str] = None) -> dict:
+        """The day's whole dose of each, once, however often it is ticked."""
+        d = parse_day(day)
+        if d > today():
+            raise ValueError("that day hasn't happened yet")
+        mine = {s["id"]: s for s in self.store.supplements()}
+        for i in ids:
+            if i not in mine:
+                raise LookupError(f"No supplement with id {i}")
+        for i in ids:
+            self.store.take_supplement(i, d, pills.dose(mine[i])[0], pills.day_amounts(mine[i]))
+        self.sync_days([d])
+        return self.supplements(d.isoformat())
+
+    def untake_supplement(self, entry_id: int) -> dict:
+        d = self.store.untake_supplement(int(entry_id))
+        if d is None:
+            raise LookupError(f"No supplement entry with id {entry_id}")
+        self.sync_days([_as_date(d)])
+        return self.supplements(_as_date(d).isoformat())
+
+    def _water_goal(self) -> dict:
+        """Their own number if they typed one, or worked out from who they are."""
+        his = self.food_settings()
+        days = goals.daily([(r["day"], r["lb"]) for r in self._weights()[0]])
+        # An old weight still beats a figure for everyone: 10 lb is 1.5 fl oz.
+        lb = goals.current(days, today()) or (days[-1][1] if days else None)
+        have = {"sex": his["sex"], "birth_year": his["birth_year"], "height": his["height_in"], "weight": lb}
+        missing = [k for k, v in have.items() if v is None]
+        worked, by = None, None
+        age = goals.age_on(today(), his["birth_year"]) if his["birth_year"] else None
+        # The equation's people weren't pregnant or breastfeeding, so those get the general figure.
+        expecting = his["status"] if his["sex"] == "female" else None
+        if not missing and age is not None and age >= 18 and not expecting:
+            worn, goal = self._watch(), self.store.weight_goal() or {}
+            rest = his["resting_kcal"] or goals.resting(lb, his["height_in"], age, his["sex"])
+            by = "watch" if worn["ready"] else "activity" if goal else "assumed"
+            activity = worn["usual"] / rest if worn["ready"] else goals.ACTIVITY[goal.get("activity", "low")]
+            worked = home.water_need_ml(his["sex"], age, lb * goals.KG, activity)
+        own = his["water_goal_ml"]
+        return {"goal_ml": own or worked or home.GENERAL_WATER_ML[expecting or his["sex"]],
+                "goal_from": "own" if own else "worked_out" if worked else "general",
+                "worked_out_ml": worked, "activity_from": by, "missing": missing, "adult": age is None or age >= 18,
+                "status": expecting}
+
+    def water(self, days: int = 7) -> dict:
+        return {**home.water(self.store, self._foods, today(), days), **self._water_goal(), "units": self._units(),
+                "stimulants": self.stimulants(days)}
+
+    def _stimulants(self, start: date, end: date) -> tuple[dict[date, dict], set[str]]:
+        """Caffeine and alcohol for each day, and what has some that can't be worked out."""
+        out: dict[date, dict[str, Any]] = {start + timedelta(days=i): {"caffeine_mg": 0.0, "alcohol_g": 0.0, "last": None} for i in range((end - start).days + 1)}
+        unsure: set[str] = set()
+        rows = self.store.intake_between(start, end)
+        foods = self._foods(sorted({int(r["food_id"]) for r in rows if r.get("food_id") is not None}))
+        pots: dict[int, float] = {}
+
+        def add(day: date, got: dict, at: Any) -> None:
+            out[day]["caffeine_mg"] += got["caffeine_mg"]
+            out[day]["alcohol_g"] += got["alcohol_g"]
+            when = at.astimezone(ZoneInfo(self.tz)) if isinstance(at, datetime) else None
+            # Logged on another day, the time says nothing about when it was drunk.
+            if when and when.date() == day and got["caffeine_mg"] >= 5:
+                out[day]["last"] = max(out[day]["last"] or when, when)
+        for r in rows:
+            day, at = _as_date(r["eaten_on"]), r.get("created_at")
+            if r.get("batch_id") is not None:
+                bid = int(r["batch_id"])
+                if bid not in pots:
+                    pots[bid] = self._pot_caffeine(bid)
+                # Alcohol mostly cooks off, and how much is anyone's guess.
+                add(day, {"caffeine_mg": pots[bid] * float(r["portions"]), "alcohol_g": 0.0}, at)
+            elif int(r["food_id"]) in foods:
+                food = foods[int(r["food_id"])]
+                got = stimulant.of(food["description"], food["nutrients"], float(r["grams"]))
+                if got["unsure"]:
+                    unsure.add(food["description"])
+                add(day, got, at)
+        for w in self.store.water_between(start, end):
+            if w["name"]:
+                add(w["drunk_on"], {**stimulant.of(w["name"], {}, float(w["ml"])), "alcohol_g": 0.0}, w.get("created_at"))
+        return out, unsure
+
+    def _pot_caffeine(self, batch_id: int) -> float:
+        """In one portion of something cooked, such as a mocha or chocolate dish."""
+        batch = self.store.get_batch(batch_id)
+        recipe = self.store.get_recipe(int(batch["recipe_id"])) if batch else None
+        if not batch or not recipe:
+            return 0.0
+        parts = batch_ingredients([(i["food_id"], i["grams"]) for i in recipe["ingredients"]], float(batch["scale"]), batch.get("adjustments") or [])
+        foods = self._foods([f for f, _ in parts])
+        return sum(stimulant.of(foods[f]["description"], foods[f]["nutrients"], g)["caffeine_mg"] for f, g in parts if f in foods) / float(batch["portions"])
+
+    def stimulants(self, days: int = 7) -> dict:
+        """Caffeine and alcohol by day, from the food log and drinks."""
+        if not 1 <= days <= 92:
+            raise ValueError("days must be 1 to 92")
+        d, his = today(), self.food_settings()
+        got, unsure = self._stimulants(d - timedelta(days=days - 1), d)
+        status = his["status"] if his["sex"] == "female" else None
+        adult = not his["birth_year"] or goals.age_on(d, his["birth_year"]) >= 18
+        return {"days": [{"date": k.isoformat(), "caffeine_mg": round(v["caffeine_mg"]), "alcohol_g": round(v["alcohol_g"], 1),
+                          "drinks": round(v["alcohol_g"] / stimulant.DRINK_G, 1), "last_caffeine": v["last"] and f"{v['last']:%H:%M}"}
+                         for k, v in got.items()],
+                "any": any(v["caffeine_mg"] >= 1 or v["alcohol_g"] >= 1 for v in got.values()), "unsure": sorted(unsure),
+                "most_caffeine_mg": stimulant.MOST_MG[status] if adult else None}
+
+    def add_water(self, key: str, ml: float, name: str = "", day: Optional[str] = None) -> dict:
+        out = home.add_water(self.store, today(), key, ml, name, parse_day(day) if day else None)
+        self.check_quests()
+        return out
+
+    def drop_water(self, water_id: int) -> dict:
+        return home.drop_water(self.store, int(water_id))
+
+    # notes to Claude ------------------------------------------------------
+    def butler_chat(self) -> dict:
+        return butler.chat(self.store, self.awake())
+
+    def _wake(self) -> str:
+        if self.wake is None or not self.awake():
+            raise ValueError("Claude isn't connected. Add its trigger in Settings.")
+        return self.wake()
+
+    def butler_send(self, key: str, text: str) -> dict:
+        return butler.send(self.store, self._wake, key, text)
+
+    def butler_again(self, note_id: int) -> dict:
+        return butler.again(self.store, self._wake, note_id)
+
+    def butler_drop(self, message_id: int) -> dict:
+        return butler.drop(self.store, message_id)
+
+    def app_notes(self) -> dict:
+        return butler.for_claude(self.store)
+
+    def reply_in_app(self, note_id: int, text: str) -> dict:
+        return butler.reply(self.store, note_id, text)
+
+    # the morning check-in -------------------------------------------------
+    def checkins(self, days: int = 14) -> dict:
+        return checkin.recent(self.store, today(), min(max(int(days), 1), 90))
+
+    def set_checkin(self, answers: dict) -> dict:
+        """Today's answers, all four at once; nothing answered takes the day out."""
+        got, d = checkin.clean(answers), today()
+        some = any(v is not None for v in got.values())
+        if some:
+            self.store.set_checkin(d, got)
+        else:
+            self.store.drop_checkin(d)
+        if self.checkin_write is not None:
+            from nutrition_influx import day_timestamp_ns
+
+            try:
+                self.checkin_write(d, checkin.line(d, got, day_timestamp_ns(d, self.tz)) if some else None)
+            except Exception as e:  # noqa: BLE001 - the answers are saved either way
+                log.warning("check-in not copied to InfluxDB: %s", type(e).__name__)
+        return self.checkins(1)
+
+    def _needs(self, tandoor_ids: set[int]) -> dict[int, list[dict]]:
+        """What each recipe takes. The Tandoor original has every ingredient;
+        their saved version has their swaps. An original that holds gluten or
+        dairy is left out when their version replaced it."""
+        out = {}
+        linked = self.store.recipes_for_tandoor(sorted(tandoor_ids)) if tandoor_ids else {}
+        for o in self._originals():
+            rid = int(o["id"])
+            if rid not in tandoor_ids:
+                continue
+            needs = home.ingredient_names(o)
+            if linked.get(rid):
+                saved = [n for n, _ in self._names(self.store.get_recipe(max(linked[rid]))["ingredients"])]
+                needs = home.with_swaps(needs, saved, self.food_settings()["diet"])
+            out[rid] = needs
+        return out
+
+    def _portions(self, meals: list[dict]) -> list[dict]:
+        ids = {int(m["tandoor_id"]) for m in meals if m["tandoor_id"]}
+        linked = self.store.recipes_for_tandoor(sorted(ids)) if ids else {}
+        makes = {t: float(self.store.get_recipe(max(r))["servings"]) for t, r in linked.items() if r}
+        originals = {int(o["id"]): float(o["servings"]) for o in self._originals()
+                     if int(o["id"]) in ids and o.get("servings")}
+        out = home.portions(meals, makes, originals)
+        pots: dict[int, dict] = {}
+        for b in self.store.list_batches(include_finished=False):  # newest first: the oldest is eaten first
+            pots[int(b["recipe_id"])] = b
+        again: set[int] = set()  # cooked anew from here on, so no longer from the fridge
+        for m, p in zip(meals, out):
+            tid = m["tandoor_id"]
+            pot = next((pots[int(r)] for r in linked.get(tid) or [] if int(r) in pots), None)
+            if p["cooks"]:
+                again.add(tid)
+            if pot is None or tid in again:
+                continue
+            batch, recipe = self.store.get_batch(int(pot["id"])), self.store.get_recipe(int(pot["recipe_id"]))
+            if batch and recipe:
+                each = self.batch_portion(batch).amounts
+                p["log"] = home.from_the_pot(m, p, float(recipe["servings"]), originals.get(tid), batch)
+                p["amounts"] = {k: v * p["log"] for k, v in each.items()}
+                p["portion_kcal"] = each.get("energy_kcal", 0.0)
+        return out
+
+    # quests ---------------------------------------------------------------
+    def _amounts(self, d: date) -> dict[str, float]:
+        """What the day has so far: food, supplements and drinks."""
+        totals, _ = self._day_totals(d, d)
+        t = totals.get(d, Totals())
+        t.add(Totals(amounts=pills.total(self._taken(d, d).get(d, []))))
+        out = dict(t.amounts)
+        out["water"] = sum(x["ml"] for x in home.water(self.store, self._foods, d, 1)["days"]) / ML_PER_OZ
+        return out
+
+    def _choose(self, d: date) -> list[dict]:
+        """The quests for a day, from the last full day in the three before it."""
+        before = d - timedelta(days=3)
+        counted = self._counted(before, d - timedelta(days=1))
+        full = max((k for k, yes in counted.items() if yes), default=None)
+        day = self.get_day(full.isoformat())["nutrients"] if full else None
+        goal = self.get_goal()
+        plan, kind = goal["plan"] or {}, (goal["goal"] or {}).get("kind")
+        recent = [q["key"] for q in self.store.quests(d - timedelta(days=2), d - timedelta(days=1)) if q["kind"] == "reach"]
+        return questing.choose(day, plan.get("calories"), kind == "gain", self._water_goal()["goal_ml"] / ML_PER_OZ, recent, self._units())
+
+    def _judge(self) -> list[dict]:
+        """Bring today's quests and the last few days' up to date. Returns the
+        ones just won."""
+        d = today()
+        start = d - timedelta(days=3)
+        rows = self.store.quests(start, d)
+        if not any(q["day"] == d for q in rows):
+            log_it = {"kind": "log", "key": "log", "title": "Log everything you eat", "goal": 1, "was": None,
+                      "floor": None, "points": questing.LOG}
+            self.store.add_quests(d, [log_it, *self._choose(d)])
+            rows = self.store.quests(start, d)
+        counted, marks = self._counted(start, d), self.store.day_marks(start, d)
+        amounts: dict[date, dict] = {}
+        fresh = []
+        for q in rows:
+            day = _as_date(q["day"])
+            if q["status"] == "won":
+                continue
+            if day not in amounts:
+                amounts[day] = self._amounts(day)
+            got = questing.won(q, amounts[day], counted.get(day, False), day < d or marks.get(day) is True)
+            status = {True: "won", False: "missed", None: "open"}[got]
+            if self.store.judge_quest(day, q["slot"], status) and status == "won":
+                fresh.append(q)
+        return fresh
+
+    def quests(self) -> dict:
+        """Today's quests, tomorrow's once today is finished, and what they
+        have earned."""
+        self.check_quests()
+        d = today()
+        amounts = self._amounts(d)
+        now = self.store.quests(d, d)
+        done = self._counted(d, d).get(d, False)
+        after = [{**q, "status": "open"} for q in self._choose(d + timedelta(days=1))] if done else []
+        cards = {fresh: self._ideas_for(group, fresh) for fresh, group in ((False, now), (True, after))}
+        sources = self._sources(d)
+
+        def show(q: dict, so_far: Optional[float], fresh: bool = False) -> dict:
+            return {k: q[k] for k in ("kind", "key", "title", "goal", "was", "points", "status")} | {
+                "so_far": None if so_far is None else round(so_far, 1),
+                "how": self._how(q, cards[fresh], sources) if q["status"] == "open" else None}
+
+        rewards = self.store.quest_rewards()
+        reward = next(({k: r[k] for k in ("id", "name", "cost")} for r in rewards if r["claimed_at"] is None), None)
+        spent = sum(r["cost"] for r in rewards if r["claimed_at"] is not None)
+        return {"date": d.isoformat(), "today": [show(q, amounts.get(q["key"], 0.0)) for q in now if q["kind"] != "log"],
+                "log": next(({"status": q["status"], "points": q["points"]} for q in now if q["kind"] == "log"), None),
+                "tomorrow": [show(q, None, True) for q in after],
+                "units": self._units(), "dog": self.food_settings()["dog_name"],
+                "claimed": [r["name"] for r in rewards if r["claimed_at"] is not None],
+                **({"announce": self.food_settings()["quest_announce"]} if self.announce else {}),
+                **questing.progress(self.store.quest_points(), reward, spent)}
+
+    def check_quests(self) -> None:
+        """Called after every change to the log. A quest going wrong never
+        stops food from being saved."""
+        if self._checking:  # filling in supplements syncs a day, which asks again
+            return
+        if "quests" in home.settings(self.store)["pages_off"]:
+            return
+        self._checking = True
+        try:
+            before = questing.level(self.store.quest_points())["level"]
+            fresh = self._judge()
+            if not fresh:
+                return
+            after = questing.level(self.store.quest_points())["level"]
+            real = [q["title"] for q in fresh if q["kind"] != "log"]
+            up = after if after > before else None
+            here = questing.APP_WINS.get()
+            if not (real or up):
+                pass
+            elif here is not None:
+                here.append({"titles": real, "level": up})
+            elif self.announce and self.food_settings()["quest_announce"]:
+                self.announce(questing.announcement(real, up))
+        except Exception:  # noqa: BLE001
+            log.exception("quests couldn't be checked")
+        finally:
+            self._checking = False
+
+    def _ideas_for(self, quests: list[dict], fresh: bool) -> list[dict]:
+        """Food they have or can make, that already passed their diet rules."""
+        if not any(q["kind"] in ("reach", "build") and q["status"] == "open" for q in quests):
+            return []
+        kept = self._cards.get(fresh)
+        if kept is None or time.monotonic() > kept[0]:
+            # Reading the pantry and every recipe takes seconds, so it's done
+            # on the side: what was known before is shown until it's back.
+            if fresh not in self._reading or not self._reading[fresh].is_alive():
+                self._reading[fresh] = threading.Thread(target=self._read_ideas, args=(fresh,), name="quest-ideas", daemon=True)
+                self._reading[fresh].start()
+            if kept is None:
+                self._reading[fresh].join(IDEAS_WAIT_S)
+        return self._cards.get(fresh, (0.0, []))[1]
+
+    def _read_ideas(self, fresh: bool) -> None:
+        edits = self._diet_edits
+        try:
+            got = self._suggestions(fresh, sales=False)
+        except Exception as e:  # noqa: BLE001 - quests stand without ideas
+            log.warning("no food ideas for quests: %s", e)
+            return
+        if edits != self._diet_edits:
+            return
+        self._cards[fresh] = (time.monotonic() + 600, [
+            c for part in ("eat_now", "cook") for c in got.get(part) or []
+            if c.get("amounts") and (part == "eat_now" or c.get("ready"))])
+
+    def _sources(self, d: date) -> list[dict]:
+        """What was eaten on the last few days, for saying where sugar came from."""
+        _, entries = self._day_totals(d - timedelta(days=2), d)
+        return [e for day in entries.values() for e in day]
+
+    @staticmethod
+    def _how(q: dict, cards: list[dict], sources: list[dict]) -> Optional[str]:
+        key = q["key"]
+        if q["kind"] in ("reach", "build"):
+            best = sorted(cards, key=lambda c: -c["amounts"].get(key, 0.0))[:2]
+            unit = "calories" if key == "energy_kcal" else NUTRIENT_UNITS[key].replace("ug", "mcg")
+            good = [f"{c['title']} ({questing.say(c['amounts'][key])} {unit})" for c in best
+                    if c["amounts"].get(key, 0.0) >= 0.05 * q["goal"]]
+            return "You have: " + ", or ".join(good) + "." if good else None
+        if q["kind"] == "limit":
+            most: dict[str, float] = {}
+            for e in sources:
+                what = re.sub(r"^[\d.]+ (?:g|portion\(s\) of) | \(batch \d+\)$", "", e["what"])
+                most[what] = most.get(what, 0.0) + e["amounts"].get(key, 0.0)
+            top = max(most, key=lambda k: most[k], default=None)
+            swap = "Swap some for water or something unsweetened" if key == "added_sugars_g" else "Go lighter on it or swap it"
+            keep = ", and keep eating enough: a low-calorie day doesn't count."
+            return f"Most of it lately was {top}. {swap}{keep}" if top and most[top] > 0 else "Keep eating enough: a low-calorie day doesn't count."
+        return None
+
+    def set_reward(self, name: str, cost: int) -> dict:
+        name = " ".join(name.split())
+        if not name:
+            raise ValueError("give the reward a name")
+        self.store.set_reward(name, int(cost))
+        return self.quests()
+
+    def claim_reward(self, reward_id: int) -> dict:
+        now = self.quests()
+        if not now["reward"] or now["reward"]["id"] != reward_id:
+            raise LookupError("that reward isn't open")
+        if not now["reward"]["ready"]:
+            raise ValueError("not enough points yet")
+        self.store.claim_reward(reward_id)
+        return self.quests()
+
+    def week(self, start: Optional[str] = None, days: int = home.PLAN_DAYS, amounts_too: bool = False) -> dict:
+        """The meal plan with what each meal gives and still needs. For the app.
+        amounts_too: with every nutrient of each meal, for the planner."""
+        d = today()
+        plan = self.meal_plan(start, days)
+        ids = {int(m["tandoor_id"]) for m in plan["meals"] if m["tandoor_id"]}
+        needs, linked = self._needs(ids), self.store.recipes_for_tandoor(sorted(ids)) if ids else {}
+        stock = self.pantry()
+        own = {t: self.store.get_recipe(max(r)) for t, r in linked.items() if r}
+        amounts = {t: self._per_serving(r).amounts for t, r in own.items()}
+        left: dict[int, float] = {}
+        oldest: dict[int, dict] = {}
+        batch: dict[int, int] = {}  # the oldest one with portions left, to eat first
+        named: dict[str, dict] = {}  # a meal that's only a title can still be something they cooked
+        for b in self.store.list_batches(include_finished=False):
+            rid = int(b["recipe_id"])
+            left[rid] = left.get(rid, 0) + b["portions"] - b["portions_logged"]
+            batch[rid] = int(b["id"])
+            oldest[rid] = b
+            named[b["recipe_name"].casefold()] = b
+        totals, entries = self._day_totals(d, d)
+        logged, meals, seen = list(entries.get(d, [])), [], set()
+        for m, share in zip(plan["meals"], self._portions(plan["meals"])):
+            tid = m["tandoor_id"]
+            recipe, got, mine = own.get(tid), amounts.get(tid), [int(r) for r in linked.get(tid) or []]
+            if tid is None and m["name"].casefold() in named:
+                recipe = self.store.get_recipe(int(named[m["name"].casefold()]["recipe_id"]))
+                got, mine = self._per_serving(recipe).amounts, [int(recipe["id"])]
+            cooked = sum(left.get(r, 0) for r in mine)
+            names = [n for n in (m["name"], recipe and recipe["name"]) if n]
+            have = on_hand([n["food"] for n in needs[tid]], stock["items"]) if tid in needs else None
+            b = oldest.get(next((r for r in mine if r in batch), 0))
+            # Servings in one portion of what's in the fridge: 12 muffins stored as 6 pairs are 2.
+            size = float(b["scale"]) * float(recipe["servings"]) / float(b["portions"]) if b and recipe else 1.0
+            entry = home.take_logged(logged, m["meal"], names, not tid) if m["date"] == d.isoformat() else None
+            adds = share.get("amounts") or (got and {k: v * share["eat"] for k, v in got.items()})
+            meals.append({**m, "entry": entry, "eat": share["eat"], "cooks": share["cooks"],
+                          "meal_kcal": adds and round(adds.get("energy_kcal", 0)),
+                          "meal_protein_g": adds and round(adds.get("protein_g", 0)),
+                          "log_portions": round(share.get("log", share["eat"] / size), 2),
+                          "portion_kcal": round(share["portion_kcal"]) if "portion_kcal" in share
+                          else got and round(got.get("energy_kcal", 0) * size),
+                          "kcal": got and round(got.get("energy_kcal", 0)),
+                          "protein_g": got and round(got.get("protein_g", 0)),
+                          "recipe_id": recipe and recipe["id"], "makes": recipe and recipe["servings"],
+                          "left": round(cooked, 2) or None,
+                          "batch_id": next((batch[r] for r in mine if r in batch), None),
+                          "again": tid in seen and not cooked,
+                          "missing": None if cooked or tid in seen or not have else labels(have["missing"]),
+                          "eaten": bool(entry) or (m["date"] == d.isoformat()
+                                                   and (m.get("note") or "").casefold().startswith("eaten"))})
+            if amounts_too:
+                meals[-1]["amounts"] = adds or {}
+            seen.add(tid)
+            seen.discard(None)
+        home.count_what_was_eaten(meals, logged)
+        return {"start": plan["start"], "end": plan["end"], "today": d.isoformat(), "meals": meals,
+                "eaten_kcal": round(totals.get(d, Totals()).amounts.get("energy_kcal", 0)),
+                "thaw": home.thaw(meals, needs, stock["items"], d,
+                                  {t for t in linked if sum(left.get(int(r), 0) for r in linked[t])},
+                                  self.store.food_settings().get("thaw_done")),
+                "meal_types": self._meal_types()}
+
+    def thaw(self) -> dict:
+        """What still needs to come out of the freezer, worded for a reminder."""
+        return {"items": [{**i, "text": home.thaw_text(i, today())} for i in self.week(days=home.THAW_DAYS + 1)["thaw"]]}
+
+    def thaw_done(self, entry_id: int, all_of_it: bool = False) -> dict:
+        """They moved what the next meal needs, or everything. Only "everything"
+        changes the pantry: a part has no known amount."""
+        item = next((i for i in self.thaw()["items"] if i["entry_id"] == entry_id), None)
+        if all_of_it:
+            self.update_pantry([{"entry_id": entry_id, "location": "Fridge"}])
+        elif item:
+            kept = {k: v for k, v in (self.store.food_settings().get("thaw_done") or {}).items() if v >= today().isoformat()}
+            self.store.set_food_setting("thaw_done", {**kept, str(entry_id): item["on"]})
+        return self.thaw()
+
+    def _meal_types(self) -> list[str]:
+        from tandoor_plan import meal_types
+
+        return meal_types(self._tandoor())
+
+    def dishes(self) -> list[dict]:
+        """Their Tandoor recipes, to put on the plan."""
+        rows = self._originals()
+        linked = self.store.recipes_for_tandoor([int(o["id"]) for o in rows])
+        never = never_match(self.food_settings()["never_eat"])
+        out = []
+        for o in rows:
+            ids = linked.get(int(o["id"]))
+            recipe = self.store.get_recipe(max(ids)) if ids else None
+            got = self._per_serving(recipe).amounts if recipe else {}
+            out.append({"tandoor_id": o["id"], "name": o["name"], "servings": o.get("servings"),
+                        "kcal": round(got["energy_kcal"]) if "energy_kcal" in got else None,
+                        "never": any(never(n["food"]) for n in home.ingredient_names(o))})
+        return sorted(out, key=lambda x: x["name"].casefold())
+
+    def cooked(self, key: str, recipe_id: int, portions: float, scale: float = 1.0,
+               cooked_on: Optional[str] = None) -> dict:
+        """Record a cooking from the app, once per key, and say which pantry
+        items it may have used, so they can lower them."""
+        day = parse_day(cooked_on)
+        if day > today():
+            raise ValueError("that day hasn't happened yet")
+        batch = self.record_batch(recipe_id, portions, day.isoformat(), scale, client_key=key)
+        used: list[dict] = []
+        try:
+            recipe = self.store.get_recipe(int(recipe_id))
+            needs = [n for n, _ in self._names(recipe["ingredients"])]
+            if recipe.get("tandoor_id"):
+                needs += [n["food"] for n in self._needs({int(recipe["tandoor_id"])}).get(int(recipe["tandoor_id"]), [])]
+            used = [p for p in self.pantry()["items"] if any(same_food(p["food"], n) for n in needs)]
+        except (TandoorError, RuntimeError) as e:  # the batch is saved either way
+            log.warning("cooked without the pantry: %s", type(e).__name__)
+        return {"batch_id": batch["batch_id"], "recipe": batch["recipe"], "portions": batch["portions"],
+                "cooked_on": batch["cooked_on"], "used": used}
+
+    def shopping(self) -> dict:
+        his = self.food_settings()
+        never = never_match(his["never_eat"])
+        items = [home.show_item(r, never, his["diet"]) for r in self.store.shopping()]
+        priced = [i["product"]["cost"] for i in items if not i["got"] and i["product"] and i["product"].get("cost")]
+        return {"items": items, "label": ask_label(his["diet"]), "total": round(sum(priced), 2) if priced else None, "priced": len(priced),
+                "to_buy": sum(not i["got"] for i in items), "prices": bool(self.kroger and self.kroger.ready),
+                "cart": self.cart is not None}
+
+    def _to_buy(self, key: str, name: str, amount: str, meals: str) -> Optional[int]:
+        """A new line on the list, with the Kroger product they picked last time."""
+        before = self.store.last_product(key)
+        new = self.store.add_shopping(key, name, amount, meals)
+        if new is not None and before:
+            self.store.change_shopping(new, product={**{k: v for k, v in before.items() if k != "carted"}, "again": True})
+        return new
+
+    def add_shopping(self, items: list[dict]) -> dict:
+        added = []
+        for i in items:
+            name = " ".join(str(i.get("name") or "").split())[:120]
+            if not name:
+                raise ValueError("an item needs a name")
+            amount = " ".join(str(i.get("amount") or "").split())[:120]
+            if self._to_buy(home.food_key(name), name, amount, "") is not None:
+                added.append(name)
+        return {"added": added, **self.shopping()}
+
+    def plan_ideas(self, days: int = 7, meals: Optional[list[str]] = None, use: Optional[list[str]] = None,
+                   seed: int = 0, start: Optional[str] = None) -> dict:
+        """A week put together from their own recipes (nutrition_planner), from
+        tomorrow unless start says otherwise. Nothing is saved."""
+        first = parse_day(start) if start else today() + timedelta(days=1)
+        if first < today():
+            raise ValueError("start with today or a later day")
+        types = {t.casefold(): t for t in self._meal_types()}
+        wanted = [types[m.casefold()] for m in meals or ["Lunch", "Dinner"] if m.casefold() in types]
+        if not wanted:
+            raise ValueError(f"meals can be: {', '.join(types.values())}")
+        his, ref = self.food_settings(), self._reference()
+        diet, never = his["diet"], never_match(his["never_eat"])
+        asked = [" ".join(u.split())[:60] for u in use or [] if u.strip()][:8]
+        prefs = {p["key"]: p["pref"] for p in self.store.suggestion_prefs()}
+        week, stock = self.week(first.isoformat(), days, amounts_too=True)["meals"], self.pantry()["items"]
+        spoken: dict[int, float] = {}
+        for m in self.week()["meals"]:
+            if m.get("batch_id") and not m["eaten"]:
+                spoken[m["batch_id"]] = spoken.get(m["batch_id"], 0.0) + float(m["log_portions"] or 1)
+        pots: dict[int, tuple[int, Optional[date], int]] = {}
+        for b in self.store.list_batches(include_finished=False):
+            frozen = home.in_freezer(b)
+            fridge = b["portions"] - b["portions_logged"] - frozen - spoken.get(int(b["id"]), 0.0)
+            frozen, fridge = frozen + min(fridge, 0.0), max(fridge, 0.0)  # planned meals take the fridge's first
+            until = _as_date(b["cooked_on"]) + timedelta(days=planner.KEEP_DAYS)
+            cold, ice = int(fridge + 0.01) if until >= first else 0, int(max(frozen, 0.0) + 0.01)
+            if cold or ice:
+                pots[int(b["recipe_id"])] = (cold, until, ice)
+        originals = self._originals()
+        linked = self.store.recipes_for_tandoor([int(o["id"]) for o in originals])
+        dishes, no_numbers, off_diet = [], [], 0
+        for o in originals:
+            ids = linked.get(int(o["id"]))
+            key = f"recipe:t{o['id']}"
+            if prefs.get(key) == "hidden":
+                continue
+            if not ids:
+                no_numbers.append(o["name"])
+                continue
+            recipe = self.store.get_recipe(max(ids))
+            names = self._names(recipe["ingredients"])
+            verdict = diet_check(names, diet)
+            if verdict["verdict"] in ("no", "unknown") or any(never(n) for n, _ in names) or never(recipe["name"]):
+                off_diet += 1
+                continue
+            amounts = self._per_serving(recipe).amounts
+            kinds = planner.kinds(o.get("keywords") or [], amounts, bool(CONDIMENT.search(recipe["name"])))
+            if not kinds:
+                continue
+            have = on_hand([n for n, _ in names], stock)
+            pot = pots.get(max(ids))
+            dishes.append(planner.Dish(
+                int(o["id"]), o["name"], amounts, float(recipe["servings"]), kinds, [n for n, _ in names],
+                {home.food_key(n): labels([n])[0].split(",")[0] for n in have["missing"]}, [p["food"] for p in have["use_soon"]],
+                {u for u in asked if any(same_food(u, n) or same_food(n, u) or home.food_key(u) in home.food_key(n).split() for n, _ in names)},
+                prefs.get(key) == "favorite", pot[0] if pot else 0, pot[1] if pot else None,
+                labels(verdict["check"]), pot[2] if pot else 0))
+        taken = {(m["date"], m["meal"].casefold()) for m in week}
+        order = [t for t in types.values() if t in wanted]
+        slots = [(d, t) for d in (first + timedelta(days=i) for i in range(days)) for t in order
+                 if (d.isoformat(), t.casefold()) not in taken]
+        fixed: dict[date, tuple[dict[str, float], list[str]]] = {}
+        for m in week:
+            add, names_ = fixed.setdefault(date.fromisoformat(m["date"]), ({}, []))
+            if m["meal"] not in names_:
+                names_.append(m["meal"])
+            for k, v in m["amounts"].items():
+                add[k] = add.get(k, 0.0) + v
+        own = {k: v[0] for k, v in self._own_targets().items()}
+        targets = {k: t for k in NUTRIENTS if k in NUTRIENT_KEYS and k not in ("sodium_mg", "carbs_g", "energy_kcal")
+                   and (t := own.get(k) or ref.targets.get(k))}
+        kcal = (self.get_goal().get("plan") or {}).get("calories") or ref.targets.get("energy_kcal")
+        out = planner.propose(planner.Planner(dishes, slots, fixed, targets, kcal, CDRR["sodium_mg"], asked, seed), _label)
+        return {**out, "start": first.isoformat(), "days_asked": days, "meal_types": list(types.values()), "kept": len(taken),
+                "recipes": len(dishes), "no_numbers": sorted(no_numbers, key=str.casefold), "off_diet": off_diet, "seed": seed}
+
+    def shop_for_plan(self, days: int = home.PLAN_DAYS) -> dict:
+        """Add what the coming meals need and the pantry doesn't have. What
+        they bought or took off in the last days isn't put back."""
+        meals = [m for m in self.week(None, days)["meals"] if not m["eaten"]]
+        needs = self._needs({int(m["tandoor_id"]) for m in meals if m["tandoor_id"]})
+        buy, have = home.needed(meals, needs, self.pantry()["items"], {m["tandoor_id"] for m in meals if m["left"]})
+        recent = self.store.recently_off_shopping(home.SETTLED_DAYS)
+        if self.food_settings()["low_sodium"]:
+            buy = [{**b, "name": home.less_salt(b["name"])} for b in buy]
+        added = [b["name"] for b in buy if b["key"] not in recent
+                 and self._to_buy(b["key"], b["name"], b["amount"][:200], b["meals"][:200]) is not None]
+        return {"added": added, "in_pantry": have, "skipped": [b["name"] for b in buy if b["key"] in recent],
+                "no_recipe": sorted({m["name"] for m in meals if not m["tandoor_id"] and m["name"]}), **self.shopping()}
+
+    def change_shopping(self, item_id: int, got: Optional[bool] = None, removed: bool = False,
+                        product: Optional[dict] = None) -> dict:
+        if not self.store.change_shopping(int(item_id), got, removed, product):
+            raise LookupError("That isn't on the list any more.")
+        return self.shopping()
+
+    def cart_shopping(self, wanted: list[dict], modality: str) -> dict:
+        """Adds the products they picked for these items to their Kroger cart.
+        What's in it from here already isn't added again."""
+        if self.cart is None:
+            raise RuntimeError("The Kroger cart isn't connected.")
+        with self._carting:
+            rows = {int(r["id"]): r for r in self.store.shopping() if r["got_at"] is None}
+            going = []
+            for w in {int(w["id"]): w for w in wanted}.values():
+                row = rows.get(int(w["id"]))
+                if row is None:
+                    raise ValueError("Your list has changed. Check it and try again.")
+                if not row.get("product"):
+                    raise ValueError(f"Pick a Kroger product for {row['name']} first.")
+                if not row["product"].get("carted"):
+                    going.append((row, int(w["quantity"])))
+            if going:
+                count: dict[str, int] = {}
+                for row, n in going:
+                    count[row["product"]["upc"]] = count.get(row["product"]["upc"], 0) + n
+                self.cart([{"upc": u, "quantity": n} for u, n in count.items()], modality)
+                for row, n in going:
+                    self.store.change_shopping(int(row["id"]), product={**row["product"], "carted": n})
+        return {**self.shopping(), "added": [row["name"] for row, _ in going]}
+
+    def clear_shopping(self) -> dict:
+        """Take what's ticked off the list."""
+        for row in self.store.shopping():
+            if row["got_at"] is not None:
+                self.store.change_shopping(row["id"], removed=True)
+        return self.shopping()
+
+    def shopping_prices(self, q: str) -> dict:
+        if not self.kroger or not self.kroger.ready:
+            raise RuntimeError("Kroger isn't connected.")
+        never = never_match(self.food_settings()["never_eat"])
+        return {"q": q, "products": [p for p in self.kroger.prices(q) if not never(p["name"])]}
+
+    def set_suggestion_pref(self, key: str, name: str, pref: Optional[str]) -> dict:
+        """pref: "hidden", "favorite" or None to clear it."""
+        if pref not in (None, "hidden", "favorite"):
+            raise ValueError("pref must be hidden, favorite or null")
+        self.store.set_suggestion_pref(key, name, pref)
+        return {"key": key, "pref": pref}
+
+    def set_recipe_cooking(self, recipe_id: int, cooking: list[dict]) -> dict:
+        """Set or clear the cooking method of a recipe's ingredients. Applies
+        to batches recorded from now on; recorded batches keep theirs."""
+        recipe = self.store.get_recipe(int(recipe_id))
+        if recipe is None:
+            raise LookupError(f"No recipe with id {recipe_id}")
+        in_recipe = {int(i["food_id"]) for i in recipe["ingredients"]}
+        self._retention_table(c.get("retention_code") for c in cooking)
+        for c in cooking:
+            fid = int(c["food_id"])
+            if fid not in in_recipe:
+                raise ValueError(f"food {fid} is not an ingredient of this recipe")
+            self.store.set_ingredient_retention(int(recipe_id), fid, c.get("retention_code") or None)
+        recipe = self.store.get_recipe(int(recipe_id))
+        assert recipe is not None
+        table = self._retention_table(i.get("retention_code") for i in recipe["ingredients"])
+        foods = self._foods([int(i["food_id"]) for i in recipe["ingredients"]])
+        return {"recipe_id": int(recipe_id), "name": recipe["name"], "ingredients": [
+            {"food_id": i["food_id"], "grams": i["grams"],
+             "food": foods.get(int(i["food_id"]), {}).get("description", "?"),
+             "retention_code": i.get("retention_code"),
+             "method": table[i["retention_code"]]["description"] if i.get("retention_code") else None}
+            for i in recipe["ingredients"]
+        ], "note": "Applies to batches recorded from now on.",
+            **self._nutrients_to_tandoor(int(recipe_id))}
+
+    def record_batch(self, recipe_id: int, portions: float, cooked_on: Optional[str] = None,
+                     scale: float = 1.0, adjustments: Optional[list[dict]] = None,
+                     notes: Optional[str] = None, cooking: Optional[list[dict]] = None,
+                     client_key: Optional[str] = None) -> dict:
+        recipe = self.store.get_recipe(int(recipe_id))
+        if recipe is None:
+            raise LookupError(f"No recipe with id {recipe_id}")
+        adjustments = [
+            {"food_id": int(a["food_id"]), "grams": float(a["grams"]),
+             **({"note": a["note"]} if a.get("note") else {})}
+            for a in (adjustments or [])
+        ]
+        ingredients = batch_ingredients(
+            [(i["food_id"], i["grams"]) for i in recipe["ingredients"]],
+            float(scale), adjustments,
+        )
+        foods = self.ensure_foods([f for f, _ in ingredients])
+        in_batch = {f for f, _ in ingredients}
+        codes = {fid: code for fid, code in effective_codes(
+            [(i["food_id"], i.get("retention_code")) for i in recipe["ingredients"]],
+            cooking).items() if fid in in_batch}
+        table = self._retention_table(codes.values())
+        raw = {fid: f["nutrients"] for fid, f in foods.items()}
+        per_portion = portion_totals(ingredients, cooked_foods(raw, codes, table), float(portions))
+        raw_portion = portion_totals(ingredients, raw, float(portions))
+        day = parse_day(cooked_on)
+        batch_id = self.store.add_batch(int(recipe_id), day, float(scale), float(portions),
+                                        adjustments, notes, retention=codes, client_key=client_key)
+        return {
+            "batch_id": batch_id,
+            "recipe": recipe["name"],
+            "cooked_on": day.isoformat(),
+            "scale": float(scale),
+            "portions": float(portions),
+            "adjustments": adjustments,
+            "cooking": self._cooking_summary(codes, foods, table),
+            "lost_to_cooking": self._losses(raw_portion, per_portion),
+            "grams_per_portion": round(per_portion.grams, 1),
+            "per_portion": self._summary(per_portion),
+        }
+
+    def batch_portion(self, batch: dict) -> Totals:
+        recipe = self.store.get_recipe(int(batch["recipe_id"]))
+        if recipe is None:
+            raise LookupError(f"Recipe {batch['recipe_id']} is gone")
+        ingredients = batch_ingredients(
+            [(i["food_id"], i["grams"]) for i in recipe["ingredients"]],
+            float(batch["scale"]), batch.get("adjustments") or [],
+        )
+        foods = self._foods([f for f, _ in ingredients])
+        codes = {int(k): v for k, v in (batch.get("retention") or {}).items() if v}
+        table = self.store.get_retention(sorted(set(codes.values()))) if codes else {}
+        raw = {fid: f["nutrients"] for fid, f in foods.items()}
+        return portion_totals(ingredients, cooked_foods(raw, codes, table),
+                              float(batch["portions"]))
+
+    def list_batches(self, include_finished: bool = False) -> list[dict]:
+        out = []
+        for b in self.store.list_batches(include_finished=include_finished):
+            out.append({
+                "batch_id": b["id"],
+                "recipe": b["recipe_name"],
+                "cooked_on": _iso(b["cooked_on"]),
+                "portions": b["portions"],
+                "portions_left": round(b["portions"] - b["portions_logged"], 2),
+                "finished": b["finished"],
+                "frozen": round(home.in_freezer(b), 2),
+            })
+        return out
+
+    def freeze_batch(self, batch_id: int, portions: float) -> dict:
+        """How many of a batch's portions are in the freezer now; 0 for none."""
+        batch = next((b for b in self.store.list_batches() if int(b["id"]) == int(batch_id)), None)
+        if batch is None:
+            raise LookupError(f"No leftovers with id {batch_id}")
+        left = round(batch["portions"] - batch["portions_logged"], 2)
+        if not 0 <= float(portions) <= left:
+            raise ValueError(f"there are {left:g} portions left, so frozen should be from 0 to {left:g}")
+        self.store.set_batch_frozen(int(batch_id), float(portions))
+        return {"batch_id": int(batch_id), "frozen": float(portions), "portions_left": left}
+
+    def finish_batch(self, batch_id: int, finished: bool = True) -> dict:
+        if self.store.get_batch(int(batch_id)) is None:
+            raise LookupError(f"No batch with id {batch_id}")
+        self.store.set_batch_finished(int(batch_id), finished)
+        return {"batch_id": int(batch_id), "finished": finished}
+
+    # intake -------------------------------------------------------------
+    def log_intake(self, eaten_on: Optional[str] = None, meal: Optional[str] = None,
+                   batch_id: Optional[int] = None, portions: Optional[float] = None,
+                   food_id: Optional[int] = None, grams: Optional[float] = None,
+                   servings: Optional[float] = None, note: Optional[str] = None,
+                   retention_code: Optional[str] = None, confirmed: bool = False,
+                   client_key: Optional[str] = None) -> dict:
+        """An amount that looks wrong isn't saved: the answer is then
+        {"logged": False, "question"}, and confirmed=True saves it as it is."""
+        day = parse_day(eaten_on)
+        if (batch_id is None) == (food_id is None):
+            raise ValueError("give either batch_id (with portions) or food_id (with grams or servings)")
+        if batch_id is not None:
+            if not portions or float(portions) <= 0:
+                raise ValueError("portions must be greater than 0")
+            batch = self.store.get_batch(int(batch_id))
+            if batch is None:
+                raise LookupError(f"No batch with id {batch_id}")
+            totals = self.batch_portion(batch).scaled(float(portions))
+            question = None if confirmed else self._odd(
+                ("recipe", int(batch["recipe_id"])), batch["recipe_name"], "portions", float(portions), totals,
+                batch["portions"] - batch["portions_logged"])
+            if question:
+                return {"logged": False, "question": question}
+            entry_id = self.store.add_intake(day, meal, int(batch_id), None, float(portions),
+                                             None, note, client_key=client_key)
+            what = {"batch_id": int(batch_id), "recipe": batch["recipe_name"],
+                    "portions": float(portions),
+                    "portions_left": round(batch["portions"] - batch["portions_logged"]
+                                           - float(portions), 2)}
+        else:
+            food = self.ensure_foods([int(food_id)])[int(food_id)]  # type: ignore[arg-type]
+            if grams is None and servings is not None:
+                if not food["portions"]:
+                    raise ValueError("this food has no serving size; give grams")
+                grams = float(servings) * float(food["portions"][0]["grams"])
+            if not grams or float(grams) <= 0:
+                raise ValueError("grams must be greater than 0")
+            table = self._retention_table([retention_code])
+            code = retention_code or None
+            nutrients = cooked_foods({int(food["id"]): food["nutrients"]},
+                                     {int(food["id"]): code} if code else {}, table)[int(food["id"])]
+            totals = food_totals(nutrients, float(grams))
+            question = None if confirmed else self._odd(
+                ("food", int(food["id"])), food["description"], "g", float(grams), totals)
+            if question:
+                return {"logged": False, "question": question}
+            entry_id = self.store.add_intake(day, meal, None, int(food["id"]), None,
+                                             float(grams), note, retention_code=code, client_key=client_key)
+            what = {"food_id": food["id"], "food": food["description"],
+                    "grams": round(float(grams), 1)}
+            if code:
+                what["cooking"] = table[code]["description"]
+        influx = self.sync_days([day])
+        return {"logged": True, "entry_id": entry_id, "eaten_on": day.isoformat(), "meal": meal, **what,
+                "this_entry": self._summary(totals), "influx_written": influx}
+
+    def _helpings(self) -> list[dict]:
+        """Everything logged lately, oldest first, with what it takes to log
+        it again."""
+        end = today()
+        rows = self.store.intake_between(end - timedelta(days=RECENT_DAYS), end)
+        _, entries = self._day_totals(end - timedelta(days=RECENT_DAYS), end)
+        amounts = {e["entry_id"]: e["amounts"] for day in entries.values() for e in day}
+        foods = self._foods(sorted({int(r["food_id"]) for r in rows if r.get("food_id") is not None}))
+        batches: dict[int, dict] = {}
+        open_now: dict[int, dict] = {}
+        for b in self.store.list_batches():  # newest first
+            open_now.setdefault(int(b["recipe_id"]), b)
+        out = []
+        for r in rows:
+            got = amounts.get(r["id"], {})
+            more = {"day": _iso(r["eaten_on"]), "meal": r.get("meal"), "kcal": got.get("energy_kcal", 0.0),
+                    "protein_g": got.get("protein_g", 0.0)}
+            if r.get("batch_id") is not None:
+                bid = int(r["batch_id"])
+                if bid not in batches:
+                    batches[bid] = self.store.get_batch(bid)
+                rid, portions = int(batches[bid]["recipe_id"]), float(r["portions"])
+                now = open_now.get(rid)
+                enough = now is not None and now["portions"] - now["portions_logged"] >= portions - 0.01
+                out.append({**more, "ref": ("recipe", rid), "name": batches[bid]["recipe_name"], "amount": portions,
+                            "item": {"batch_id": now["id"], "portions": portions} if now and enough else None})
+            else:
+                fid, grams = int(r["food_id"]), float(r["grams"])
+                food = foods.get(fid)
+                item: dict = {"food_id": fid, "grams": grams}
+                if r.get("retention_code"):
+                    item["retention_code"] = r["retention_code"]
+                if food and food["portions"]:
+                    item["serving"] = food["portions"][0]
+                out.append({**more, "ref": ("food", fid), "name": food["description"] if food else "?",
+                            "amount": grams, "item": item if food else None})
+        return out
+
+    def _odd(self, ref: tuple, name: str, unit: str, amount: float, totals: Totals,
+             left: Optional[float] = None) -> Optional[str]:
+        lately = self._helpings()
+        return odd_amount(name, unit, amount, totals.amounts.get("energy_kcal", 0.0),
+                          [h["amount"] for h in lately if h["ref"] == ref],
+                          max((h["kcal"] for h in lately), default=0.0), left)
+
+    def recent(self) -> dict:
+        return recent(self._helpings())
+
+    def log_items(self, key: str, items: list[dict], eaten_on: Optional[str] = None,
+                  meal: Optional[str] = None, confirmed: bool = False) -> dict:
+        """Log one or more foods as the phone sends them. key is the phone's
+        own id for this tap: the same key again changes nothing."""
+        day = parse_day(eaten_on)
+        if day > today():
+            raise ValueError("that day hasn't happened yet")
+        meal = meal or meal_for_hour(datetime.now(ZoneInfo(self.tz)).hour)
+        done = [self.store.intake_by_key(f"{key}:{i}") for i in range(len(items))]
+        fields = ("batch_id", "portions", "food_id", "grams", "retention_code")
+        want = [{k: i.get(k) for k in fields if i.get(k) is not None} for i in items]
+        if not confirmed and not any(done):
+            # Ask about all of them before saving any.
+            asked = [q for q in (self._question(**w) for w in want) if q]
+            if asked:
+                return {"logged": False, "question": " ".join(asked)}
+        ids = [had if had is not None else
+               self.log_intake(day.isoformat(), meal, confirmed=True, client_key=f"{key}:{n}", **w)["entry_id"]
+               for n, (had, w) in enumerate(zip(done, want))]
+        return {"logged": True, "entry_ids": ids, "eaten_on": day.isoformat(), "meal": meal}
+
+    def _question(self, batch_id: Optional[int] = None, portions: Optional[float] = None,
+                  food_id: Optional[int] = None, grams: Optional[float] = None,
+                  retention_code: Optional[str] = None) -> Optional[str]:
+        if batch_id is not None and portions:
+            batch = self.store.get_batch(int(batch_id))
+            if batch is None:
+                raise LookupError(f"No batch with id {batch_id}")
+            return self._odd(("recipe", int(batch["recipe_id"])), batch["recipe_name"], "portions", float(portions),
+                             self.batch_portion(batch).scaled(float(portions)),
+                             batch["portions"] - batch["portions_logged"])
+        if food_id is not None and grams:
+            food = self.ensure_foods([int(food_id)])[int(food_id)]
+            return self._odd(("food", int(food_id)), food["description"], "g", float(grams),
+                             food_totals(food["nutrients"], float(grams)))
+        raise ValueError("each food needs an amount")
+
+    # days ---------------------------------------------------------------
+    def mark_day(self, day: str, finished: Optional[bool]) -> dict:
+        d = parse_day(day)
+        if d > today():
+            raise ValueError("that day hasn't happened yet")
+        self.store.mark_day(d, finished)
+        return {"date": d.isoformat(), "finished": finished, "counts": self._counted(d, d).get(d, False),
+                "influx_written": self.sync_days([d])}
+
+    def _counted(self, start: date, end: date) -> dict[date, bool]:
+        """Whether each day with food logged counts toward averages."""
+        meals: dict[date, list] = {}
+        for r in self.store.intake_between(start, end):
+            meals.setdefault(_as_date(r["eaten_on"]), []).append(r.get("meal"))
+        marks = self.store.day_marks(start, end)
+        return {d: day_counts(m, marks.get(d)) for d, m in meals.items()}
+
+    # weight goal --------------------------------------------------------
+    def _weights(self) -> tuple[list[dict], bool]:
+        """Every weigh-in of the last year, typed and from the scale, and
+        whether the scale's could be read. They are kept 10 minutes."""
+        since = today() - timedelta(days=365)
+        rows = [{"id": r["id"], "day": _as_date(r["day"]), "lb": float(r["weight_lb"])}
+                for r in self.store.weigh_ins(since)]
+        if self.scale is not None:
+            if self._scale_cache is None or time.monotonic() > self._scale_cache[0]:
+                try:
+                    self._scale_cache, self._scale_ok = (time.monotonic() + READINGS_S, self.scale(since)), True
+                except Exception as e:  # noqa: BLE001 - the typed weights still work
+                    log.warning("scale weights unavailable: %s", type(e).__name__)
+                    # Asked again in a minute, not on every request.
+                    old = self._scale_cache[1] if self._scale_cache else []
+                    self._scale_cache, self._scale_ok = (time.monotonic() + 60, old), False
+            rows += [{"id": None, "day": r["day"], "lb": r["weight_lb"]}
+                     for r in (self._scale_cache[1] if self._scale_cache else [])]
+        return sorted(rows, key=lambda r: r["day"]), self._scale_ok
+
+    def _watch(self) -> dict:
+        """What the watch says they burn. Kept 10 minutes, or 1 after a failure."""
+        if self.burned is not None and time.monotonic() > self._burn_cache[0]:
+            try:
+                self._burn_cache = (time.monotonic() + READINGS_S, self.burned(today() - timedelta(days=goals.WATCH_DAYS + 1)))
+            except Exception as e:  # noqa: BLE001 - the equation still works
+                log.warning("watch calories unavailable: %s", type(e).__name__)
+                self._burn_cache = (time.monotonic() + 60, self._burn_cache[1])
+        return goals.watch(self._burn_cache[1], today())
+
+    def get_goal(self) -> dict:
+        goal, d, worn, his = self.store.weight_goal(), today(), self._watch(), self.food_settings()
+        rows, scale_ok = self._weights()
+        days = goals.daily([(r["day"], r["lb"]) for r in rows])
+        plan = None
+        if goal is not None:
+            start = d - timedelta(days=goals.WINDOW)
+            totals, _ = self._day_totals(start, d)
+            counted = self._counted(start, d)
+            plan = goals.plan(goal, days, {k: t.amounts.get("energy_kcal", 0.0) for k, t in totals.items()
+                                           if counted.get(k)}, d, his["resting_kcal"], worn)
+            if plan.get("protein_g") is not None:
+                plan["protein_g"] = max(plan["protein_g"], self._reference().targets.get("protein_g", 0.0))
+        return {
+            "goal": goal, "plan": plan, "height_in": his["height_in"] or self._height(),
+            "sex": his["sex"], "birth_year": his["birth_year"],
+            "units": his["units"], "weight_note": his["weight_note"], "body": body(self._scale_cache[1], his["units"]) if self._scale_cache else None,
+            "watch": worn, "scale_read": scale_ok, "rates": goals.RATES,
+            "days": [{"date": k.isoformat(), "lb": round(v, 1)} for k, v in days],
+            "typed": [{"id": r["id"], "date": r["day"].isoformat(), "lb": r["lb"]}
+                      for r in reversed(rows) if r["id"] is not None][:10],
+        }
+
+    def _height(self) -> Optional[float]:
+        """What the scale was told: its BMI and weight give the height."""
+        for r in reversed(self._scale_cache[1] if self._scale_cache else []):
+            if r.get("bmi"):
+                return round((r["weight_lb"] * goals.KG / r["bmi"]) ** 0.5 / 0.0254)
+        return None
+
+    def set_goal(self, goal: Optional[dict]) -> dict:
+        if goal is not None:
+            if goal["sex"] == "female" and home.settings(self.store)["status"]:
+                raise ValueError(self.NO_GOAL)
+            days = goals.daily([(r["day"], r["lb"]) for r in self._weights()[0]])
+            goals.check(goal, goals.current(days, today()), today(), days[-1][1] if days else None, self._say_weight)
+        # Kept as their details too, so they're still known without a goal.
+        about = goal or self.store.weight_goal()
+        if about:
+            home.set_settings(self.store, {k: about[k] for k in self.ABOUT})
+        self.store.set_weight_goal(goal)
+        return self.get_goal()
+
+    def log_weight(self, weight_lb: float, day: Optional[str] = None, confirmed: bool = False,
+                   client_key: Optional[str] = None) -> dict:
+        d = parse_day(day)
+        if d > today():
+            raise ValueError("that day hasn't happened yet")
+        if not 60 <= weight_lb <= 700:
+            raise ValueError(f"Weight should be from {self._say_weight(60)} to {self._say_weight(700)}.")
+        others = self._weights()[0]
+        if others and not confirmed:
+            last = min(others, key=lambda r: abs((r["day"] - d).days))
+            # Months apart, more of a difference is believable.
+            if abs(weight_lb - last["lb"]) > (0.08 if abs((last["day"] - d).days) <= 60 else 0.2) * last["lb"]:
+                return {"saved": False, "question": f"{self._say_weight(weight_lb)}? You were {self._say_weight(last['lb'])} on "
+                                                    f"{last['day']:%b} {last['day'].day}."}
+        return {"saved": True, "id": self.store.add_weigh_in(d, float(weight_lb), client_key),
+                "date": d.isoformat(), "weight_lb": weight_lb}
+
+    def undo_weight(self, entry_id: int) -> dict:
+        if not self.store.delete_weigh_in(int(entry_id)):
+            raise LookupError(f"No weight with id {entry_id}")
+        return {"removed": int(entry_id)}
+
+    # barcodes -----------------------------------------------------------
+    def barcode(self, code: str) -> dict:
+        code = normalize_barcode(code)
+        known = self.store.barcode_food(code)
+        if known is not None:
+            food = self._serving(known)
+            return {"code": code, "status": "saved", "food": food, "fields": label_fields(food["per_serving"])}
+        diet = self.food_settings()["diet"]
+        draft, answered = look_up(code, diet, self.fdc.by_barcode)
+        if draft:
+            return {"code": code, "status": "found", "draft": draft, "label": ask_label(diet),
+                    "fields": label_fields(draft["nutrients_per_serving"])}
+        return {"code": code, "status": "not_found" if answered else "unavailable", "fields": label_fields({})}
+
+    def save_barcode(self, code: str, name: str, serving_description: str, serving_grams: float,
+                     nutrients_per_serving: dict[str, float]) -> dict:
+        """Save what they checked against the package. Saving again makes a new
+        food, so what they already logged keeps the numbers it had."""
+        code = normalize_barcode(code)
+        food = self.add_custom_food(name, serving_description, serving_grams, nutrients_per_serving)
+        self.store.set_barcode(code, food["food_id"])
+        saved = self._serving(food["food_id"])
+        return {"code": code, "status": "saved", "food": saved, "fields": label_fields(saved["per_serving"])}
+
+    def _serving(self, food_id: int) -> dict:
+        food = self._foods([food_id])[food_id]
+        serving = food["portions"][0] if food["portions"] else {"description": "100 g", "grams": 100.0}
+        per = {k: float(f"{v * serving['grams'] / 100:.4g}") for k, v in food["nutrients"].items()}
+        return {"food_id": food_id, "name": food["description"], "serving": serving, "per_serving": per}
+
+    def undo_intake(self, entry_id: int) -> dict:
+        row = self.store.delete_intake(int(entry_id))
+        if row is None:
+            raise LookupError(f"No active log entry with id {entry_id}")
+        day = _as_date(row["eaten_on"])
+        influx = self.sync_days([day])
+        return {"entry_id": int(entry_id), "eaten_on": day.isoformat(), "undone": True,
+                "influx_written": influx}
+
+    def _day_totals(self, start: date, end: date) -> tuple[dict[date, Totals], dict[date, list]]:
+        rows = self.store.intake_between(start, end)
+        batch_cache: dict[int, tuple[dict, Totals]] = {}
+        food_ids = [r["food_id"] for r in rows if r.get("food_id") is not None]
+        foods = self._foods(food_ids) if food_ids else {}
+        codes = sorted({r["retention_code"] for r in rows if r.get("retention_code")})
+        table = self.store.get_retention(codes) if codes else {}
+        totals: dict[date, Totals] = {}
+        entries: dict[date, list] = {}
+        for r in rows:
+            day = _as_date(r["eaten_on"])
+            if r.get("batch_id") is not None:
+                bid = int(r["batch_id"])
+                if bid not in batch_cache:
+                    batch = self.store.get_batch(bid)
+                    batch_cache[bid] = (batch, self.batch_portion(batch))
+                batch, per_portion = batch_cache[bid]
+                t = per_portion.scaled(float(r["portions"]))
+                label = f"{r['portions']:g} portion(s) of {batch['recipe_name']} (batch {bid})"
+            else:
+                fid = int(r["food_id"])
+                food = foods.get(fid, {"nutrients": {}, "description": "?"})
+                code = r.get("retention_code")
+                nutrients = cooked_foods({fid: food["nutrients"]}, {fid: code} if code else {},
+                                         table)[fid]
+                t = food_totals(nutrients, float(r["grams"]))
+                label = f"{float(r['grams']):g} g {food['description']}"
+            totals.setdefault(day, Totals()).add(t)
+            entries.setdefault(day, []).append({
+                "entry_id": r["id"], "meal": r.get("meal"), "what": label,
+                "kcal": round(t.amounts.get("energy_kcal", 0.0)),
+                "amounts": {k: round(v, 3) for k, v in t.amounts.items()},
+            })
+        return totals, entries
+
+    # voice ----------------------------------------------------------------
+    def voice_log(self, recipe: str, portions: float = 1.0,
+                  fraction: Optional[float] = None, of: Optional[str] = None) -> dict:
+        """Log portions of the open batch whose recipe best matches a spoken
+        name. With fraction (0-1] and of="batch" or "left", the portions are
+        that share of the whole batch or of what is left of it. Always
+        returns a reply to speak, never raises for a miss."""
+        try:
+            portions = float(portions)
+            fraction = float(fraction) if fraction else None
+        except (TypeError, ValueError):
+            portions, fraction = 0, None
+        if fraction is not None:
+            if not 0 < fraction <= 1 or of not in ("batch", "left"):
+                return {"ok": False, "speech": "I didn't catch how much of the batch."}
+        elif portions <= 0 or portions > 20:
+            return {"ok": False, "speech": "I didn't catch how many portions."}
+        batches = self.list_batches()
+        batch, ties = pick_batch(recipe or "", batches)
+        if ties:
+            return {"ok": False, "speech": "I have open batches of " + " and ".join(ties)
+                    + ". Say the full name of the one you ate."}
+        if batch is None:
+            names = sorted({b["recipe"] for b in batches})
+            if not names:
+                return {"ok": False, "speech": "There are no open batches to log from."}
+            return {"ok": False, "speech": f"I couldn't match {recipe}. Open batches are "
+                    + ", ".join(names) + "."}
+        if fraction is not None:
+            base = batch["portions"] if of == "batch" else batch["portions_left"]
+            portions = round(float(base) * fraction, 2)
+            if portions <= 0:
+                return {"ok": False, "speech": f"There's none of {batch['recipe']} left."}
+        hour = datetime.now(ZoneInfo(self.tz)).hour
+        result = self.log_intake(meal=meal_for_hour(hour), batch_id=batch["batch_id"],
+                                 portions=portions, note="voice")
+        if not result["logged"]:
+            return {"ok": False, "speech": f"I didn't log that. {result['question']} "
+                    "If that's right, log it in the app."}
+        batch_row = self.store.get_batch(int(batch["batch_id"]))
+        kcal = self.batch_portion(batch_row).scaled(portions).amounts.get("energy_kcal", 0.0)
+        speech = logged_speech({"portions": portions, "recipe": result["recipe"],
+                                "kcal": kcal, "portions_left": result["portions_left"],
+                                "fraction": fraction, "of": of})
+        return {"ok": True, "speech": speech, "entry": result}
+
+    def voice_undo(self) -> dict:
+        row = self.store.last_active_intake(since_hours=24)
+        if row is None:
+            return {"ok": False, "speech": "There's nothing logged in the last day to remove."}
+        self.undo_intake(int(row["id"]))
+        if row.get("batch_id") is not None:
+            what = f"{portions_phrase(row['portions'])} of {row.get('recipe_name') or 'a batch'}"
+            batch = self.store.get_batch(int(row["batch_id"]))
+            tail = ""
+            if batch is not None:
+                tail = " " + left_phrase(batch["portions"] - batch["portions_logged"]).capitalize() + "."
+        else:
+            what = f"{float(row['grams']):g} grams of {row.get('food_description') or 'a food'}"
+            tail = ""
+        day = _as_date(row["eaten_on"])
+        if day != today():
+            what += f" from {day.strftime('%B')} {day.day}"
+        return {"ok": True, "speech": f"Removed {what}.{tail}", "entry_id": int(row["id"])}
+
+    def voice_today(self) -> dict:
+        d = today()
+        totals, entries = self._day_totals(d, d)
+        t = totals.get(d, Totals())
+        n = len(entries.get(d, []))
+        return {"ok": True, "speech": today_speech(n, t.amounts.get("energy_kcal", 0.0),
+                                                   t.amounts.get("protein_g", 0.0))}
+
+    def get_day(self, day: Optional[str] = None, by_food: bool = False) -> dict:
+        """by_food adds each entry's own nutrient amounts, so an app can show
+        where a nutrient came from. Off by default: it is long, and Claude's
+        get_day tool doesn't need it."""
+        d = parse_day(day)
+        totals, entries = self._day_totals(d, d)
+        if not by_food:
+            for e in entries.get(d, []):
+                del e["amounts"]
+        taken = self._taken(d, d).get(d, [])
+        t, ref = totals.get(d, Totals()), self._reference()
+        return {
+            "date": d.isoformat(),
+            "profile": ref.name,
+            "entries": entries.get(d, []),
+            "supplements": taken,
+            "nutrients": self._assessed(ref, t, judge_low=False, own=self._own_targets(), pills_=pills.total(taken)),
+            "finished": self.store.day_marks(d, d).get(d),
+            "counts": self._counted(d, d).get(d, False),
+            "note": "Single days swing a lot; use get_period for 'low' flags.",
+            # For the apps only. Not for a day they have finished.
+            **({"planned": self._planned_today(entries.get(d, []))}
+               if by_food and d == today() and self.store.day_marks(d, d).get(d) is not True else {}),
+        }
+
+    def get_period(self, start: Optional[str] = None, end: Optional[str] = None) -> dict:
+        end_d = parse_day(end)
+        start_d = parse_day(start) if start else end_d - timedelta(days=6)
+        if start_d > end_d:
+            raise ValueError("start is after end")
+        if (end_d - start_d).days >= MAX_PERIOD_DAYS:
+            raise ValueError(f"period is longer than {MAX_PERIOD_DAYS} days")
+        totals, entries = self._day_totals(start_d, end_d)
+        counted = self._counted(start_d, end_d)
+        logged = sorted(d for d in totals if counted.get(d))
+        avg = Totals()
+        for d in logged:
+            avg.add(totals[d], 1.0 / len(logged))
+        taken = self._taken(start_d, end_d)
+        extra = {k: v / len(logged) for k, v in pills.total(t for d in logged for t in taken.get(d, [])).items()}
+        ref = self._reference()
+        return {
+            "start": start_d.isoformat(),
+            "end": end_d.isoformat(),
+            "profile": ref.name,
+            "days_logged": len(logged),
+            "days_in_period": (end_d - start_d).days + 1,
+            "daily_average": self._assessed(ref, avg, judge_low=bool(logged), own=self._own_targets(), pills_=extra),
+            "per_day_kcal": {d.isoformat(): round(totals[d].amounts.get("energy_kcal", 0.0))
+                             for d in logged},
+            "days_left_out": [d.isoformat() for d in sorted(totals) if not counted.get(d)],
+            "note": "Averages cover complete days only: marked finished, or with breakfast, lunch and dinner "
+                    "logged. days_left_out have some food logged but look incomplete; if everything they ate "
+                    "is there, mark them with finish_day.",
+        }
+
+    # influx -------------------------------------------------------------
+    def sync_days(self, days: list[date]) -> bool:
+        """Rewrite these days' NutritionDaily points. Only complete days are
+        there (see day_counts): a day with nothing or only some of its food
+        logged is deleted, so analyses never read it as eating little. A failure is
+        logged and reported, never raised: the log entry is already saved."""
+        self._cards = {k: (0.0, v[1]) for k, v in self._cards.items()}  # read again, but usable meanwhile
+        self.check_quests()
+        if self.influx_write is None:
+            return False
+        from nutrition_influx import build_line
+
+        try:
+            lines, empty = [], []
+            for d in sorted(set(days)):
+                totals, entries = self._day_totals(d, d)
+                if entries.get(d) and self._counted(d, d).get(d):
+                    totals[d].add(Totals(amounts=pills.total(self._taken(d, d).get(d, []))))
+                    had = self._stimulants(d, d)[0][d]
+                    lines.append(build_line(d, totals[d], len(entries[d]), self.tz,
+                                            {k: had[k] for k in ("caffeine_mg", "alcohol_g")}))
+                else:
+                    empty.append(d)
+            self.influx_write(lines)
+            if empty and self.influx_delete is not None:
+                self.influx_delete(empty)
+            return True
+        except Exception as e:  # noqa: BLE001 - reported to the caller, not raised
+            log.warning("InfluxDB sync failed: %s", e)
+            return False
+
+    def sync_range(self, start: str, end: str) -> dict:
+        s, e = parse_day(start), parse_day(end)
+        if s > e or (e - s).days >= 366:
+            raise ValueError("range must run forward and cover at most a year")
+        days = [s + timedelta(days=i) for i in range((e - s).days + 1)]
+        return {"days": len(days), "influx_written": self.sync_days(days)}
+
+    # formatting ---------------------------------------------------------
+    @staticmethod
+    def _summary(t: Totals) -> dict:
+        """Compact per-entry view: the amounts only, rounded."""
+        return {k: f"{t.amounts[k]:{'.3g' if t.amounts[k] < 999.5 else '.0f'}} {NUTRIENT_UNITS[k]}"
+                for k in NUTRIENT_KEYS if k in t.amounts}
+
+    def _own_targets(self) -> dict[str, tuple[float, Optional[float]]]:
+        """What they typed in Settings, or else what their weight goal asks for."""
+        his = self.food_settings()
+        if his["protein_low_g"]:
+            return {"protein_g": (his["protein_low_g"], his["protein_high_g"])}
+        goal = self.store.weight_goal()
+        if goal is None:
+            return {}
+        now = goals.current(goals.daily([(r["day"], r["lb"]) for r in self._weights()[0]]), today())
+        grams = goals.protein(goal, now)
+        return {"protein_g": (grams, None)} if grams and grams > self._reference().targets.get("protein_g", 0.0) else {}
+
+    @staticmethod
+    def _assessed(ref: Reference, t: Totals, judge_low: bool, own: dict[str, tuple[float, Optional[float]]],
+                  pills_: Optional[dict[str, float]] = None) -> list[dict]:
+        """amount is food and supplements together; from_supplements is the part in it."""
+        out = []
+        for k in NUTRIENT_KEYS:
+            extra = (pills_ or {}).get(k, 0.0)
+            amount = t.amounts.get(k, 0.0) + extra
+            cov = t.coverage(k)
+            out.append({
+                "key": k,
+                "label": NUTRIENT_LABELS[k],
+                "amount": round(amount, 2),
+                "unit": NUTRIENT_UNITS[k],
+                "coverage": round(cov, 2),
+                **ref.assess(k, amount, cov, judge_low, own.get(k)),
+            })
+            if t.guessed.get(k, 0.0) >= 0.05 * amount > 0:
+                out[-1]["estimated"] = round(t.guessed[k], 2)
+            if extra:
+                out[-1]["from_supplements"] = round(extra, 2)
+                if pills.over_limit(k, extra, out[-1].get("upper_limit"), out[-1].get("upper_limit_applies_to")):
+                    out[-1]["flag"] = "over_upper_limit"
+        return out
+
+
+def _as_date(v: Any) -> date:
+    return v if isinstance(v, date) else date.fromisoformat(str(v))
+
+
+def _iso(v: Any) -> str:
+    return v.isoformat() if isinstance(v, date) else str(v)

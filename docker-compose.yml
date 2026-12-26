@@ -60,8 +60,50 @@ services:
     ports:
       - "127.0.0.1:8012:8012"
 
+  # Optional and still being moved in: food and nutrition. See docs/FOOD.md.
+  food-api:
+    build:
+      context: .
+      dockerfile: food/Dockerfile
+    container_name: stat-check-food
+    restart: unless-stopped
+    profiles: ["food"]
+    depends_on:
+      food-db:
+        condition: service_healthy
+    environment:
+      NUTRITION_DB_HOST: food-db
+      NUTRITION_DB_PASSWORD: ${FOOD_DB_PASSWORD:-}
+      NUTRITION_API_TOKEN: ${FOOD_API_TOKEN:-}
+      NUTRITION_SECRET_KEY: ${FOOD_SECRET_KEY:-}
+      HEALTH_METRICS_TZ: ${HEALTH_METRICS_TZ:-UTC}
+      TANDOOR_URL: ${TANDOOR_URL:-}
+    volumes:
+      - food-data:/data
+    ports:
+      - "127.0.0.1:8016:8016"
+
+  food-db:
+    image: postgres:16-alpine
+    container_name: stat-check-food-db
+    restart: unless-stopped
+    profiles: ["food"]
+    environment:
+      POSTGRES_USER: nutrition
+      POSTGRES_DB: nutrition
+      POSTGRES_PASSWORD: ${FOOD_DB_PASSWORD:-}
+    volumes:
+      - food-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nutrition -d nutrition"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
 volumes:
   mcp-data:
+  food-data:
+  food-db:
 
 networks:
   default:

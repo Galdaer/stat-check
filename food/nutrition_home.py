@@ -1,0 +1,415 @@
+"""The household side of the health app: drinks, targets, the meal plan with
+what it needs, and the shopping list.
+
+The plan and the pantry stay in Tandoor (tandoor_plan). Drinks, the shopping
+list and their own settings live in this service's database. What they like and
+aims for is only ever a setting there, never in this code.
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+from datetime import date, timedelta
+from typing import Any, Callable, Mapping, Optional
+
+from nutrition_diet import RULES, at, clean_diet
+from nutrition_dri import STATUS
+from nutrition_units import UNITS
+from nutrition_diet import ingredient as diet_check
+from nutrition_suggest import covers, ALWAYS_THERE, labels, same_food, words
+
+ML_PER_OZ = 29.5735
+# National Academies' adequate intakes of beverages, about 3.0 L a day for men
+# and 2.2 L for women. Only for someone who hasn't said enough about
+# themselves; the middle when even the sex is missing.
+GENERAL_WATER_ML = {"male": 3000, "female": 2200, None: 2600, "pregnant": 2300, "breastfeeding": 3100}
+MAX_DRINK_ML = 3000
+THAW_DAYS = 2  # a frozen pound or two needs a day or two in the fridge
+PLAN_DAYS = 7
+SETTLED_DAYS = 3  # what they ticked or took off isn't added again by the plan
+
+# What the apps can leave out. Turning one off hides it and deletes nothing.
+PAGES = ("quests", "food", "water", "supplements", "weight", "pressure", "strap", "butler")
+
+MAX_OWN = 40
+OWN_AMOUNTS = ("energy_kcal", "protein_g", "sodium_mg")
+
+NUMBERS = {  # key: (lowest, highest)
+    "water_goal_ml": (500, 8000), "birth_year": (1900, 2100), "height_in": (48, 90), "resting_kcal": (800, 4000), "gain_kcal": (0, 1500),
+    "protein_low_g": (20, 400), "protein_high_g": (20, 400)}
+DEFAULTS: dict[str, Any] = {"water_goal_ml": None, "sex": None, "status": None, "birth_year": None, "height_in": None,
+                            "resting_kcal": None, "gain_kcal": None,
+                            "protein_low_g": None, "protein_high_g": None, "never_eat": [], "traces_ok": False,
+                            "supplements_daily": False, "quest_announce": False, "low_sodium": False, "dog_name": None, "units": "us", "pages_off": [], "weight_note": True,
+                            "places_off": [], "own_places": [],
+                            # nutrition_db writes this at the first start: off for a new
+                            # install, both strict for one from before the setting. So a
+                            # missing row is a fault, and a fault mustn't mean "off".
+                            "diet": {"gluten": "strict", "dairy": "strict"}}
+# A drink is measured in millilitres. A powder logged as a drink isn't one.
+VOLUME = re.compile(r"\b(?:fl\.? ?oz|fluid ounces?|ml|millilit\w+|lit(?:er|re)s?|cups?|cans?|bottles?|glass(?:es)?|"
+                    r"mugs?|pints?|pouch(?:es)?|cartons?)\b", re.I)
+DRY = re.compile(r"\b(?:powder(?:ed)?|scoops?|mix|dry|instant)\b", re.I)
+MADE_UP = re.compile(r"\b(?:prepared|brewed|reconstituted|ready-to-drink)\b", re.I)
+
+
+# ---------------------------------------------------------------- settings
+
+def settings(store: Any) -> dict:
+    return {**DEFAULTS, **{k: v for k, v in store.food_settings().items() if k in DEFAULTS}}
+
+
+def set_settings(store: Any, given: dict) -> dict:
+    """Only what is given changes; null puts a setting back to its default."""
+    clean: dict[str, Any] = {}
+    for key, value in given.items():
+        if key not in DEFAULTS:
+            raise ValueError(f"there is no setting called {key}")
+        if key == "own_places":
+            raise ValueError("add or remove one order at a time instead")
+        if key == "diet":
+            clean[key] = clean_diet(value or {})  # the whole diet; {} is "nothing", and is kept
+        elif value is None:
+            clean[key] = None
+        elif key in NUMBERS:
+            low, high = NUMBERS[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+                raise ValueError(f"{key} should be from {low} to {high}")
+            clean[key] = round(value, 1) if key == "height_in" else round(value)
+        elif key == "sex":
+            if value not in ("male", "female"):
+                raise ValueError("sex should be male or female; the equations have only those two")
+            clean[key] = value
+        elif key == "pages_off":
+            if set(value) - set(PAGES):
+                raise ValueError(f"pages_off can have: {', '.join(PAGES)}")
+            clean[key] = [p for p in PAGES if p in value]
+        elif key == "units":
+            if value not in UNITS:
+                raise ValueError("units should be us or metric")
+            clean[key] = value
+        elif key == "status":
+            if value not in STATUS:
+                raise ValueError("status should be pregnant or breastfeeding, or null for neither")
+            clean[key] = value
+        elif key == "supplements_daily":
+            clean[key] = value  # the service checks it and keeps the day it was turned on
+        elif key in ("traces_ok", "quest_announce", "low_sodium", "weight_note"):
+            clean[key] = bool(value)
+        elif key == "dog_name":
+            clean[key] = " ".join(str(value).split())[:24] or None
+        else:
+            names = [" ".join(str(v).split())[:60] for v in value]
+            clean[key] = sorted({n.casefold(): n for n in names if n}.values(), key=str.casefold)[:60]
+    after = {**settings(store), **{k: DEFAULTS[k] if v is None else v for k, v in clean.items()}}
+    if after["protein_low_g"] and after["protein_high_g"] and after["protein_low_g"] > after["protein_high_g"]:
+        raise ValueError("the lower protein number is above the higher one")
+    for key, value in clean.items():
+        store.set_food_setting(key, value)
+    return settings(store)
+
+
+def add_own_place(store: Any, given: dict) -> dict:
+    """A restaurant order they have themselves. Sending the same one again changes
+    its numbers instead of adding a second."""
+    now = settings(store)["own_places"]
+    text = {k: " ".join(str(given.get(k) or "").split())[:n] for k, n in (("place", 60), ("order", 200))}
+    if not all(text.values()):
+        raise ValueError("an order needs the restaurant and what you get there")
+    same = next((o for o in now if all(o[k].casefold() == v.casefold() for k, v in text.items())), None)
+    if not same and len(now) >= MAX_OWN:
+        raise ValueError(f"that's {MAX_OWN} orders already; remove one first")
+    one = {"id": same["id"] if same else secrets.token_hex(4), **text,
+           "amounts": {k: round(given[k]) for k in OWN_AMOUNTS if given.get(k) is not None}}
+    store.set_food_setting("own_places", [one if o is same else o for o in now] + ([] if same else [one]))
+    return one
+
+
+def drop_own_place(store: Any, own_id: str) -> dict:
+    now = settings(store)["own_places"]
+    left = [o for o in now if o["id"] != own_id]
+    if len(left) == len(now):
+        raise LookupError("That order isn't on your list. It may be gone already.")
+    store.set_food_setting("own_places", left)
+    return {"id": own_id, "removed": True}
+
+
+# ---------------------------------------------------------------- drinks
+
+def is_liquid(food: dict) -> bool:
+    name = f"{food.get('description') or ''} {' '.join(p.get('description') or '' for p in food.get('portions') or [])}"
+    return bool(VOLUME.search(name)) and (not DRY.search(name) or bool(MADE_UP.search(name)))
+
+
+def water_need_ml(sex: str, age: int, kg: float, activity: float) -> int:
+    """Drinks a day, from the water a person like this uses: equation 1 of
+    Yamada et al. 2022 (Science 378:909, 5,604 people, doi 10.1126/science.abm8668).
+    activity: calories burned over calories at rest, which is where height comes in.
+
+    A mild day is assumed (20 C, 50% humidity, sea level), in a country with
+    a high development index, and no athlete's training. The equation gives
+    all water used. About 85% of that is food and drink (same paper), and
+    food is taken as a fifth of it, the National Academies' figure and the
+    low end of the surveys, so drinks aren't set too low. It explains 47% of
+    the differences between people, so this is a starting point."""
+    activity = min(max(activity, 1.2), 2.5)
+    used = (1076 * activity + 14.34 * kg + 374.9 * (sex == "male") + 5.823 * 50
+            - 0.3529 * age ** 2 + 24.78 * age + 1.865 * 20 ** 2 - 19.66 * 20 - 713.1)
+    return max(1000, round(used * 0.85 * 0.8))
+
+
+def water(store: Any, foods_for: Any, today: date, days: int = PLAN_DAYS) -> dict:
+    """Plain water, plus every drink in the food log by its volume. The food
+    log's drinks are read, not copied, so removing one there removes it here."""
+    if not 1 <= days <= 31:
+        raise ValueError("days must be 1 to 31")
+    start = today - timedelta(days=days - 1)
+    logged = [r for r in store.intake_between(start, today)
+              if r.get("food_id") is not None and (r.get("meal") or "").strip().casefold().startswith("drink")]
+    foods = foods_for(sorted({int(r["food_id"]) for r in logged})) if logged else {}
+    all_: list[tuple[date, dict]] = []
+    for r in store.water_between(start, today):
+        all_.append((r["drunk_on"], {"id": r["id"], "name": r["name"] or "Water", "ml": round(r["ml"]),
+                                     "at": r["created_at"], "kind": "water"}))
+    for r in logged:
+        food = foods.get(int(r["food_id"]))
+        if food and is_liquid(food):
+            all_.append((r["eaten_on"], {"id": r["id"], "name": food["description"], "ml": round(float(r["grams"])),
+                                         "at": r.get("created_at"), "kind": "food"}))
+    by_day = {start + timedelta(days=i): 0 for i in range(days)}
+    for d, drink in all_:
+        by_day[d] += drink["ml"]
+    mine = [x for d, x in all_ if d == today]
+    mine.sort(key=lambda x: str(x["at"] or ""), reverse=True)
+    for x in mine:
+        x["at"] = x["at"].isoformat() if hasattr(x["at"], "isoformat") else None
+    return {"date": today.isoformat(), "total_ml": by_day[today],
+            "drinks": mine, "days": [{"date": d.isoformat(), "ml": ml} for d, ml in by_day.items()]}
+
+
+def add_water(store: Any, today: date, key: str, ml: float, name: str = "", day: Optional[date] = None) -> dict:
+    if not 1 <= ml <= MAX_DRINK_ML:
+        raise ValueError(f"a drink should be from 1 to {MAX_DRINK_ML} mL")
+    day = day or today
+    if day > today:
+        raise ValueError("that day hasn't happened yet")
+    return {"id": store.add_water(day, round(ml), " ".join((name or "").split())[:60], key), "ml": round(ml),
+            "date": day.isoformat()}
+
+
+def drop_water(store: Any, water_id: int) -> dict:
+    if not store.delete_water(water_id):
+        raise LookupError("That drink isn't in the log. It may be gone already.")
+    return {"id": water_id, "removed": True}
+
+
+# ---------------------------------------------------------------- plan
+
+def ingredient_names(recipe: dict) -> list[dict]:
+    """A Tandoor recipe's ingredients as {"food", "amount" (text)}."""
+    out = []
+    for i in recipe.get("ingredients") or []:
+        if "header" in i or not (i.get("food") or "").strip():
+            continue
+        amount = i.get("amount")
+        number = f"{float(amount):g}" if amount else ""
+        out.append({"food": i["food"].strip(), "amount": " ".join(x for x in (number, i.get("unit") or "") if x),
+                    "note": i.get("note") or ""})
+    return out
+
+
+def in_freezer(batch: dict) -> float:
+    """Portions still in the freezer. Eaten ones come out of the fridge first."""
+    return min(float(batch.get("frozen") or 0), max(0.0, float(batch["portions"]) - float(batch["portions_logged"])))
+
+
+def take_logged(logged: list[dict], meal: str, names: list[str], loose: bool = False) -> Optional[dict]:
+    """This planned meal's entry in today's log, taken out of `logged`, or None. Each log entry answers for one
+    meal, so leftovers planned for lunch and dinner are two meals. loose: a
+    meal without a recipe is also found by its words, in the same meal, so
+    "3 boiled eggs" is "Egg, whole, cooked, hard-boiled"."""
+    hits = [e for e in logged if any(n in e["what"] for n in names)]
+    if not hits and loose:
+        wanted = [set(words(n)) for n in names if words(n)]
+        hits = [e for e in logged if (e.get("meal") or "").casefold() == meal.casefold()
+                and any(w <= set(words(e["what"])) for w in wanted)]
+    hits.sort(key=lambda e: (e.get("meal") or "").casefold() != meal.casefold())
+    if not hits:
+        return None
+    logged.remove(hits[0])
+    return hits[0]
+
+
+def count_what_was_eaten(meals: list[dict], logged: list[dict]) -> None:
+    """Give each eaten meal the numbers that were logged for it, in place of
+    the plan's, so every screen adds up to the same day. Each meal has its own
+    entry; whatever else was logged at that meal (`logged`: a banana, the rice)
+    goes to the first one. logged_kcal is None when a note says it was eaten
+    but the log has nothing."""
+    rest = list(logged)
+    for m in meals:
+        entry = m.pop("entry", None)
+        if not m["eaten"]:
+            continue
+        slot = m["meal"].casefold()
+        mine = [entry] if entry else []
+        mine += [e for e in rest if (e.get("meal") or "").casefold() == slot]
+        rest = [e for e in rest if (e.get("meal") or "").casefold() != slot]
+        m["logged_kcal"] = sum(e["kcal"] for e in mine) if mine else None
+        if mine:
+            protein = round(sum(e["amounts"].get("protein_g", 0) for e in mine))
+            m.update(meal_kcal=m["logged_kcal"], meal_protein_g=protein,
+                     kcal=m["logged_kcal"] if m["kcal"] is None else m["kcal"])
+
+
+PORTIONS = re.compile(r"(?P<of>\bof\b[^.]*?)?\b(?P<n>\d+)\s+(?:\w+\s+)?portions\b", re.I)
+
+
+def portions(meals: list[dict], makes: dict[int, float], originals: dict[int, float]) -> list[dict]:
+    """For each planned meal, how many of their portions they eat, and how many
+    the cooking makes. The plan counts servings of the Tandoor original (6),
+    while their saved version may split the same pot into 3 big ones; other
+    versions are scaled up or down, with servings that mean the same. Only the
+    plan tells which: its notes ("3 portions", "1 of Tuesday's 3 portions")
+    and the leftovers planned after a cooking."""
+    out: list[dict[str, Any]] = []
+    for m in meals:
+        tid, planned, note = m["tandoor_id"], float(m["servings"] or 1), PORTIONS.search(m.get("note") or "")
+        own, orig = makes.get(tid), originals.get(tid)
+        each = 1.0  # their portions in one planned serving
+        if note and own:
+            each = (1.0 if note["of"] else float(note["n"])) / planned
+        elif own and orig and own < orig and (planned > own or (planned % 1 and abs(planned * own / orig - 1) < 0.03)):
+            each = own / orig
+        out.append({"total": planned * each, "split": int(note["n"]) if note and not note["of"] else 0})
+    for i, (m, p) in enumerate(zip(meals, out)):
+        later = [q["total"] for n, q in zip(meals[i + 1:], out[i + 1:]) if m["tandoor_id"] and n["tandoor_id"] == m["tandoor_id"]]
+        eat = p["total"]
+        if later and min(later) < eat:
+            eat = min(later)
+        elif p["split"] > 1:
+            eat = p["total"] / p["split"]
+        p["eat"] = round(eat, 2)
+        p["cooks"] = round(p["total"], 2) if p["total"] > eat + 0.01 else None
+    return out
+
+
+def from_the_pot(meal: dict, share: dict, own: float, orig: Optional[float], batch: dict) -> float:
+    """How many portions of what's in the fridge a planned meal is. The pot
+    holds what they really cooked, split their way (5.5 bowls), while the plan may
+    count servings of the Tandoor original: 1.64 of 4 is 41% of the pot."""
+    planned = float(meal["servings"] or 1)
+    if planned % 1 and orig and own < orig and not PORTIONS.search(meal.get("note") or ""):
+        return planned / orig * float(batch["portions"])
+    return share["eat"] * float(batch["portions"]) / (float(batch["scale"]) * own)
+
+
+QUANTITY = re.compile(r"^[\s\d/.,+¼½¾⅓⅔-]+(?:(?:cups?|tbsp|tsp|tablespoons?|teaspoons?|cans?|oz|ounces?|lbs?|"
+                      r"pounds?|cloves?|g|ml)\b\.?)?", re.I)
+
+
+def with_swaps(needs: list[dict], saved: list[str], diet: Mapping[str, str]) -> list[dict]:
+    """The original's ingredients with their swaps: "2 tbsp tamari" comes in,
+    the soy sauce it replaces goes out. Only their strict rules put one out."""
+    def in_saved(food: str) -> bool:
+        return any(same_food(s, food) or same_food(food, s) for s in saved)
+
+    out = [n for n in needs if in_saved(n["food"]) or diet_check(n["food"], n["note"], at(diet, "strict"))["verdict"] != "no"]
+    for text in saved:
+        if not any(same_food(text, n["food"]) or same_food(n["food"], text) for n in needs):
+            got = QUANTITY.match(text)
+            out.append({"food": labels([text])[0], "amount": " ".join(got[0].split()) if got else "", "note": ""})
+    return out
+
+
+def thaw(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict], today: date,
+         cooked: set[int], done: Optional[dict[str, str]] = None) -> list[dict]:
+    """What to move from the freezer to the fridge for the next meals. A dish
+    that's cooked already needs no raw ingredients thawed. done: by entry, the
+    date of the last meal they said it's taken care of for."""
+    out: dict[int, dict] = {}
+    frozen = [p for p in pantry if "freezer" in p["location"].casefold() and p["amount"] > 0]
+    for m in meals:
+        days = (date.fromisoformat(m["date"]) - today).days
+        if not 0 <= days <= THAW_DAYS or m.get("eaten"):
+            continue
+        # A meal that is only named, such as "Egg muffins", can itself be what's frozen.
+        raw = [] if m.get("tandoor_id") in cooked else needs.get(m.get("tandoor_id") or 0, [])
+        wanted = [n["food"] for n in raw] + [m["name"]]
+        for p in frozen:
+            fresh = any(q is not p and "freezer" not in q["location"].casefold() and same_food(q["food"], p["food"])
+                        for q in pantry)
+            if m["date"] <= (done or {}).get(str(p["entry_id"]), ""):
+                continue
+            if p["entry_id"] not in out and not fresh and any(same_food(p["food"], w) for w in wanted):
+                out[p["entry_id"]] = {**p, "for": m["name"], "on": m["date"], "meal": m["meal"]}
+    return list(out.values())
+
+
+# ---------------------------------------------------------------- shopping
+
+def thaw_text(item: dict, today: date) -> str:
+    """One item of thaw() for a notification."""
+    on = date.fromisoformat(item["on"])
+    when = {0: "today", 1: "tomorrow"}.get((on - today).days, on.strftime("on %A"))
+    amount = f"{item['amount']:g} {item.get('unit') or ''}".strip()
+    return f"For {item['for']}, {item['meal'].lower()} {when}. The freezer has {amount}."
+
+
+def food_key(name: str) -> str:
+    return " ".join(words(name)) or name.casefold().strip()
+
+
+def needed(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict],
+           cooked: set[int]) -> tuple[list[dict], list[str]]:
+    """(what to buy, what the pantry seems to cover). A dish planned twice is
+    cooked once, so its ingredients count once. Amounts in the pantry aren't
+    compared with the recipe's, because their units rarely match; what's
+    covered is named so they can check."""
+    buy: dict[str, dict] = {}
+    have: dict[str, str] = {}
+    seen: set[int] = set()
+    for m in meals:
+        rid = m.get("tandoor_id")
+        if not rid or rid in seen or rid in cooked:
+            continue
+        seen.add(rid)
+        for n in needs.get(rid, []):
+            key = food_key(n["food"])
+            if key in ALWAYS_THERE:
+                continue
+            if any(p["amount"] > 0 and covers(p, n["food"]) for p in pantry):
+                have.setdefault(key, labels([n["food"]])[0])
+                continue
+            row = buy.setdefault(key, {"key": key, "name": labels([n["food"]])[0], "amounts": [], "meals": []})
+            if n["amount"]:
+                row["amounts"].append(n["amount"])
+            if m["name"] not in row["meals"]:
+                row["meals"].append(m["name"])
+    return ([{"key": b["key"], "name": b["name"], "amount": " + ".join(b["amounts"]), "meals": ", ".join(b["meals"])}
+             for b in buy.values()], sorted(have.values(), key=str.casefold))
+
+
+SALTY = re.compile(r"\b(?:broth|stock|bouillon|tamari|soy sauce)\b", re.I)
+CANNED = re.compile(r"\bcanned\b|\bcans? of\b", re.I)
+LESS_SALT = re.compile(r"\b(?:low|lower|less|reduced|no|without|free)\b[\s-]*(?:added[\s-]*)?(?:sodium|salt)|\bunsalted\b|\bsalt[\s-]free\b", re.I)
+
+
+def less_salt(name: str) -> str:
+    """The version of a salty staple to buy: "low-sodium chicken broth"."""
+    if LESS_SALT.search(name):
+        return name
+    if SALTY.search(name):
+        return f"low-sodium {name}"
+    return f"no-salt-added {name}" if CANNED.search(name) else name
+
+
+def show_item(row: dict, never: Callable[[str], bool], diet: Mapping[str, str]) -> dict:
+    strict, prefer = (next(iter(diet_check(row["name"], "", at(diet, level))["has"]), None) for level in ("strict", "prefer"))
+    warn = "On your never-eat list" if never(row["name"]) else \
+        f"Usually has {RULES[strict].noun}, so pick a version without" if strict else \
+        f"Usually has {RULES[prefer].noun}, which you'd rather avoid" if prefer else None
+    return {"warn": warn,
+            "id": row["id"], "name": row["name"], "amount": row["amount"] or "", "meals": row["meals"] or "",
+            "got": row["got_at"] is not None, "product": row.get("product"), "carted": (row.get("product") or {}).get("carted")}

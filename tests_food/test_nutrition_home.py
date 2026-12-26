@@ -1,0 +1,667 @@
+"""Drinks, targets, the plan with what it needs, shopping, and saved keys.
+Every food, amount and target here is made up."""
+
+import json
+import re
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+import test_nutrition_api as base
+from test_nutrition_api import svc  # noqa: F401 - the service fixture
+
+import nutrition_home as home
+import nutrition_keys
+import nutrition_kroger as kroger
+import nutrition_places as places
+import nutrition_service
+import nutrition_suggest as suggest
+
+TODAY = date(2026, 12, 22)
+
+
+@pytest.fixture(autouse=True)
+def fixed_today(monkeypatch):
+    monkeypatch.setattr(nutrition_service, "today", lambda: TODAY)
+
+
+def _step(*foods):
+    return [{"instruction": "Cook.", "ingredients": [
+        {"amount": a, "unit": {"name": u} if u else None, "food": {"name": f}, "note": ""} for a, u, f in foods]}]
+
+
+class Tandoor(base.TandoorServer):
+    """TandoorServer whose recipes have ingredients and can be listed."""
+
+    def __init__(self):
+        super().__init__()
+        self.recipes[14]["steps"] = _step((1, "cup", "lentils"), (2, None, "carrots"), (1, "tsp", "salt"))
+        self.recipes[15]["steps"] = _step((1, "lb", "cod"), (2, "tbsp", "soy sauce"), (1, None, "lime"))
+
+    def request(self, method, path, **kwargs):
+        if method == "GET" and path == "recipe/":
+            return [{"id": r["id"], "name": r["name"], "servings": r["servings"]} for r in self.recipes.values()]
+        return super().request(method, path, **kwargs)
+
+
+@pytest.fixture
+def full(svc):  # noqa: F811
+    server = Tandoor()
+    svc.tandoor = lambda: server
+    svc.stock_pantry([{"food": "carrots", "amount": 5, "location": "Fridge"},
+                      {"food": "cod", "amount": 1, "unit": "lb", "location": "Freezer"}])
+    svc.plan_meals([{"date": "2026-12-23", "meal": "dinner", "tandoor_id": 15, "servings": 1},
+                    {"date": "2026-12-24", "meal": "lunch", "tandoor_id": 15, "servings": 1},
+                    {"date": "2026-12-24", "meal": "dinner", "tandoor_id": 14, "servings": 2},
+                    {"date": "2026-12-25", "meal": "lunch", "title": "Whatever's left"}])
+    return svc
+
+
+class TestWater:
+    def test_a_retry_counts_once_and_undo_takes_it_off(self, svc):  # noqa: F811
+        one = svc.add_water("abcdefgh", 350)
+        assert svc.add_water("abcdefgh", 350)["id"] == one["id"]
+        got = svc.water()
+        assert got["total_ml"] == 350 and (got["goal_ml"], got["goal_from"]) == (2600, "general") and len(got["days"]) == 7
+        svc.drop_water(one["id"])
+        assert svc.water()["total_ml"] == 0
+        with pytest.raises(LookupError):
+            svc.drop_water(one["id"])
+
+    def test_logged_drinks_count_but_powders_and_food_do_not(self, svc):  # noqa: F811
+        tea = svc.store.add_custom_food("Iced tea", {"energy_kcal": 20}, [{"description": "18.5 fl oz bottle", "grams": 547}])
+        shake = svc.store.add_custom_food("Shake powder", {"energy_kcal": 400}, [{"description": "2 scoops", "grams": 60}])
+        svc.log_intake("2026-12-22", "drink", food_id=tea, grams=547)
+        svc.log_intake("2026-12-22", "drink", food_id=shake, grams=60)
+        svc.log_intake("2026-12-22", "lunch", food_id=1002, grams=242)
+        got = svc.water()
+        assert (got["total_ml"], [d["kind"] for d in got["drinks"]]) == (547, ["food"])
+
+    def test_water_alone_is_not_a_logged_day(self, svc):  # noqa: F811
+        svc.add_water("abcdefgh", 350)
+        assert svc.get_period("2026-12-22", "2026-12-22")["days_logged"] == 0
+
+    @pytest.mark.parametrize("ml,day", [(0, None), (3001, None), (200, "2026-12-23")])
+    def test_refuses(self, svc, ml, day):  # noqa: F811
+        with pytest.raises(ValueError):
+            svc.add_water("abcdefgh", ml, day=day)
+
+
+class TestWaterGoal:
+    """Worked out for whoever uses it; nothing here is anyone's by default."""
+    me = {"sex": "female", "birth_year": 1990, "height_in": 65}
+
+    def test_the_papers_own_example(self):
+        # Yamada 2022: a man of 20 and 70 kg, PAL 1.75, at 10 C and 50%, uses
+        # 3.2 L. At 20 C the equation adds 1.865*300 - 19.66*10 = 363 mL.
+        assert home.water_need_ml("male", 20, 70, 1.75) == pytest.approx((3200 + 363) * .68, abs=40)
+        assert home.water_need_ml("female", 20, 60, 1.75) == pytest.approx((2700 + 363) * .68, abs=40)
+
+    def test_details_and_weight_replace_the_general_figure(self, svc):  # noqa: F811
+        assert svc.water()["missing"] == ["sex", "birth_year", "height", "weight"]
+        svc.set_food_settings(self.me)
+        got = svc.water()
+        assert (got["goal_ml"], got["goal_from"], got["missing"]) == (2200, "general", ["weight"])
+        svc.log_weight(140)
+        got = svc.water()
+        assert got["goal_from"] == "worked_out" and got["goal_ml"] == got["worked_out_ml"] != 2200 and got["activity_from"] == "assumed"
+        svc.set_food_settings({"sex": "male"})
+        assert svc.water()["goal_ml"] - got["goal_ml"] == pytest.approx(374.9 * .68, abs=1)
+
+    def test_a_typed_goal_wins_until_it_is_taken_back(self, svc):  # noqa: F811
+        svc.set_food_settings({**self.me, "water_goal_ml": 2500})
+        svc.log_weight(140)
+        got = svc.water()
+        assert (got["goal_ml"], got["goal_from"]) == (2500, "own") and got["worked_out_ml"]
+        svc.set_food_settings({"water_goal_ml": None})
+        assert svc.water()["goal_ml"] == got["worked_out_ml"]
+
+    def test_the_goal_and_settings_share_one_set_of_details(self, svc):  # noqa: F811
+        svc.log_weight(140)
+        svc.set_goal({"kind": "maintain", "rate": 0.0, "target_lb": None, "activity": "low", "trains": False, **self.me})
+        assert svc.food_settings()["height_in"] == 65
+        svc.set_food_settings({"height_in": 66.5})
+        assert svc.get_goal()["goal"]["height_in"] == 66.5
+        with pytest.raises(ValueError):
+            svc.set_food_settings({"sex": None})
+        svc.set_goal(None)
+        assert svc.food_settings()["height_in"] == 66.5 and svc.get_goal()["sex"] == "female"
+
+    def test_children_get_no_worked_out_goal(self, svc):  # noqa: F811
+        svc.set_food_settings({**self.me, "birth_year": 2012})
+        svc.log_weight(110)
+        assert svc.water()["worked_out_ml"] is None and svc.water()["adult"] is False
+
+
+class TestSettings:
+    def test_nothing_personal_is_assumed(self, svc):  # noqa: F811
+        his = svc.food_settings()
+        assert his["resting_kcal"] is None and his["never_eat"] == [] and his["traces_ok"] is False
+
+    def test_change_and_put_back(self, svc):  # noqa: F811
+        svc.set_food_settings({"never_eat": [" Olives ", "olives", ""], "resting_kcal": 1500.4})
+        assert svc.food_settings()["never_eat"] == ["olives"] and svc.food_settings()["resting_kcal"] == 1500
+        assert svc.set_food_settings({"resting_kcal": None})["resting_kcal"] is None
+
+    @pytest.mark.parametrize("bad", [{"colour": 1}, {"water_goal_ml": 10}, {"gain_kcal": "lots"},
+                                     {"protein_low_g": 90, "protein_high_g": 80}])
+    def test_a_bad_value_changes_nothing(self, svc, bad):  # noqa: F811
+        with pytest.raises(ValueError):
+            svc.set_food_settings({"traces_ok": True, **bad})
+        assert svc.food_settings()["traces_ok"] is False
+
+    def test_own_protein_target_replaces_the_reference(self, svc):  # noqa: F811
+        svc.set_food_settings({"protein_low_g": 80, "protein_high_g": 95})
+        protein = base._nutrient(svc.get_day("2026-12-22")["nutrients"], "protein_g")
+        assert (protein["target"], protein["target_high"], protein["target_kind"]) == (80, 95, "own")
+
+
+class TestNeverEat:
+    @pytest.mark.parametrize("food,hit", [
+        ("Turkey, whole, breast, meat only", True), ("boneless turkey breasts or thighs", False),
+        ("turkey thighs", False), ("Olive tapenade", True), ("olives", True), ("Cherry tomatoes", False),
+        ("sour cherries", True), ("", False)])
+    def test_words(self, food, hit):
+        assert suggest.never_match(["turkey breast", "olives", "sour cherry"])(food) is hit
+
+    def test_an_empty_list_stops_nothing(self):
+        assert suggest.never_match([])("anything") is False
+
+    @pytest.mark.parametrize("never,food,hit", [
+        ("nuts", "Peanut butter", True), ("Nuts", "chopped walnuts", True), ("nuts", "Cashews, raw", True),
+        ("tree nuts", "almond flour", True), ("tree nuts", "peanuts", False), ("nuts", "coconut milk", False),
+        ("nuts", "nutmeg", False), ("nuts", "butternut squash", False), ("nuts", "doughnut", False),
+        ("pork", "bacon", True), ("pork", "Ham, sliced", True), ("pork", "Italian sausage", True),
+        ("pork", "turkey bacon", False), ("pork", "hamburger", False), ("beef", "ribeye steak", True),
+        ("beef", "Little hamburger", True), ("beef", "turkey burger", False), ("beef", "tuna steak", False),
+        ("fish", "salmon filets", True), ("fish", "shrimp", False), ("shellfish", "garlic shrimp", True),
+        ("seafood", "cod", True), ("seafood", "crab", True), ("red meat", "lamb chops", True),
+        ("eggs", "mayonnaise", True), ("eggs", "vegan mayo", False), ("eggs", "Eggplant", False),
+        ("mushrooms", "baby bella", True), ("soy", "firm tofu", True), ("berries", "Strawberries, raw", True),
+        ("beans", "hummus", True), ("pork", "bacon or turkey bacon", False), ("pork chops", "bacon", False),
+        ("pork", "Egg Fried Rice (GF, no bacon)", False), ("nuts", "nut-free granola", False),
+        ("bacon", "Salad without bacon", False), ("pork", "Pork buns, no onion", True)])
+    def test_a_group_covers_the_foods_in_it(self, never, food, hit):
+        assert suggest.never_match([never])(food) is hit
+
+    def test_places_name_what_their_orders_hide(self):
+        hit = suggest.never_match(["chicken"])
+        assert {p["place"] for p in places.PLACES if hit(p.get("made_of") or "")} == \
+            {"Chick-fil-A", "Chili's", "Moe's Southwest Grill", "Subway"}
+
+    def test_suggestions_leave_them_out_and_say_so(self, full):
+        full.set_food_settings({"never_eat": ["potato", "lentils"]})
+        got = full.suggestions()
+        assert "LongHorn Steakhouse" not in [c["title"] for c in got["eat_out"]]
+        assert "LongHorn Steakhouse" in got["left_out"]["never"] and "Lentil soup" in got["left_out"]["never"]
+
+    def test_cross_contact_notes_go_only_when_traces_are_fine(self, full):
+        def notes():
+            return " ".join(n for c in full.suggestions()["eat_out"] for n in c["notes"])
+        assert "cross-contact" in notes()
+        full.set_food_settings({"traces_ok": True})
+        after = notes()
+        assert "cross-contact" not in after and "glove" not in after and "traces" not in after
+        assert "Its flour tortillas have gluten" in after
+
+
+class TestLeftovers:
+    """What they cooked shows under Eat now, whatever they changed while cooking."""
+    TAMARI = "Soy sauce made from soy (tamari)"  # USDA's name for it
+
+    def cook(self, full, adjustments):
+        full.ensure_foods([1005])
+        full.store.upsert_fdc_food({**full.store.get_foods([1005])[1005], "fdc_id": 1005, "description": self.TAMARI})
+        full.ensure_foods([1001, 1002, 1004])
+        rid = full.store.add_recipe("Stir fry bowl", 3, None, None, [
+            {"food_id": 1002, "grams": 400, "original_text": "1 can tomatoes"},
+            {"food_id": 1004, "grams": 100, "original_text": "1/2 cup yogurt"},
+            {"food_id": 1005, "grams": 70, "original_text": "1/4 cup tamari (GF)"}], 14)
+        full.record_batch(rid, 4, "2026-12-22", adjustments=adjustments)
+        got = full.suggestions()
+        return [c["title"] for c in got["eat_now"]], got["left_out"]["contains"]
+
+    def test_less_tamari_is_still_tamari(self, full):
+        shown, out = self.cook(full, [{"food_id": 1004, "grams": 0}, {"food_id": 1005, "grams": 36},
+                                      {"food_id": 1001, "grams": 200}])
+        assert "Stir fry bowl" in shown and "Stir fry bowl" not in out
+
+    def test_what_they_left_in_still_counts(self, full):
+        shown, out = self.cook(full, [{"food_id": 1005, "grams": 36}])
+        assert "Stir fry bowl" not in shown and "Stir fry bowl" in out
+
+    def test_a_batch_on_todays_plan_is_not_too_salty_to_show(self, full):
+        full.plan_meals([{"date": "2026-12-22", "meal": "dinner", "tandoor_id": 14, "servings": 3}])
+        shown, _ = self.cook(full, [{"food_id": 1004, "grams": 0}, {"food_id": 1005, "grams": 160}])
+        assert "Stir fry bowl" in shown
+
+
+class TestWeek:
+    def test_missing_thaw_and_leftovers(self, full):
+        rid = full.store.add_recipe("Lentil soup, my way", 4, None, None,
+                                    [{"food_id": 1002, "grams": 400, "original_text": "1 cup lentils"}], 14)
+        full.ensure_foods([1002])
+        got = full.week()
+        fish, again, soup, title = got["meals"]
+        assert again["again"] and again["missing"] is None and not fish["again"]
+        assert fish["missing"] == ["soy sauce", "lime"] and fish["kcal"] is None
+        assert soup["missing"] == ["lentils"] and soup["recipe_id"] == rid and soup["kcal"] > 0
+        assert title["missing"] is None and title["recipe_id"] is None
+        assert [(t["food"], t["for"]) for t in got["thaw"]] == [("cod", "Fish tacos")]
+        assert got["meal_types"] == ["Lunch", "Dinner"]
+        full.cooked("cook-key-1", rid, 3)
+        assert full.cooked("cook-key-1", rid, 3)["batch_id"] == 1  # a retry
+        soup = full.week()["meals"][2]
+        assert soup["left"] == 3 and soup["missing"] is None
+
+    def test_thaw_reminder_until_it_is_done(self, full):
+        item, = full.thaw()["items"]
+        assert item["text"] == "For Fish tacos, dinner tomorrow. The freezer has 1 lb."
+        # Done covers that meal, not the next one with the same fish.
+        item, = full.thaw_done(item["entry_id"])["items"]
+        assert item["on"] == "2026-12-24" and item["location"] == "Freezer"
+        assert full.thaw_done(item["entry_id"])["items"] == [] == full.week()["thaw"]
+        assert "thaw_done" not in full.food_settings()
+
+    def test_all_of_it_moves_it_in_the_pantry(self, full):
+        item, = full.thaw()["items"]
+        assert full.thaw_done(item["entry_id"], True)["items"] == []
+        assert [i["location"] for i in full.pantry("cod")["items"]] == ["Fridge"]
+
+    def test_cooking_names_the_pantry_items_it_may_have_used(self, full):
+        rid = full.store.add_recipe("Soup", 4, None, None, [{"food_id": 1002, "grams": 400}], 14)
+        full.ensure_foods([1002])
+        assert [u["food"] for u in full.cooked("cook-key-2", rid, 4)["used"]] == ["carrots"]
+        with pytest.raises(ValueError):
+            full.cooked("cook-key-3", rid, 4, cooked_on="2026-12-23")
+
+    def test_the_same_dish_twice_is_two_meals(self, full):
+        rid = full.store.add_recipe("Lentil soup", 4, None, None, [{"food_id": 1002, "grams": 400}], 14)
+        full.ensure_foods([1002])
+        full.plan_meals([{"date": "2026-12-22", "meal": m, "tandoor_id": 14} for m in ("lunch", "dinner")])
+        batch = full.cooked("cook-key-5", rid, 4)["batch_id"]
+        full.log_intake("2026-12-22", "lunch", batch_id=batch, portions=1)
+        assert [(m["meal"], m["eaten"]) for m in full.week()["meals"][:2]] == [("Lunch", True), ("Dinner", False)]
+        assert full.week()["meals"][1]["batch_id"] == batch
+        assert [p["meal"] for p in full.suggestions()["planned"]] == ["Dinner"]
+
+    def test_an_eaten_meal_shows_what_was_logged(self, full):
+        rid = full.store.add_recipe("Lentil soup", 4, None, None, [{"food_id": 1002, "grams": 400}], 14)
+        full.ensure_foods([1001, 1002])
+        full.plan_meals([{"date": "2026-12-22", "meal": "lunch", "tandoor_id": 14},
+                         {"date": "2026-12-22", "meal": "dinner", "title": "Leftover stew", "note": "Eaten Dec 22."}])
+        batch = full.cooked("cook-key-7", rid, 4)["batch_id"]
+        full.log_intake("2026-12-22", "lunch", batch_id=batch, portions=2)
+        full.log_intake("2026-12-22", "lunch", food_id=1001, grams=100)
+        full.log_intake("2026-12-22", "snack", food_id=1001, grams=50)
+        week, day = full.week(), full.get_day("2026-12-22")
+        lunch, stew = [m for m in week["meals"] if m["date"] == "2026-12-22"]
+        assert lunch["meal_kcal"] == lunch["logged_kcal"] == sum(e["kcal"] for e in day["entries"] if e["meal"] == "lunch")
+        assert week["eaten_kcal"] == pytest.approx(sum(e["kcal"] for e in day["entries"]), abs=2)
+        assert stew["eaten"] and stew["logged_kcal"] is None and "entry" not in lunch  # only the note says so
+
+    def test_two_dishes_at_one_meal_are_not_counted_twice(self):
+        entry = lambda kcal: {"meal": "dinner", "kcal": kcal, "amounts": {"protein_g": 1}}  # noqa: E731
+        meals = [{"meal": "Dinner", "eaten": True, "entry": entry(300), "kcal": 9}, {"meal": "Dinner", "eaten": True, "entry": entry(200), "kcal": None},
+                 {"meal": "Lunch", "eaten": False, "entry": None, "kcal": 7}]
+        home.count_what_was_eaten(meals, [entry(50)])
+        assert [m.get("logged_kcal") for m in meals] == [350, 200, None] and meals[1]["kcal"] == 200
+
+    def test_a_title_can_be_something_they_cooked(self, full):
+        rid = full.store.add_recipe("Whatever's left", 2, None, None, [{"food_id": 1002, "grams": 400}])
+        full.ensure_foods([1002])
+        full.cooked("cook-key-6", rid, 2)
+        last = full.week()["meals"][-1]
+        assert last["left"] == 2 and last["kcal"] > 0
+
+    def test_dishes_flag_what_they_will_not_eat(self, full):
+        full.set_food_settings({"never_eat": ["cod"]})
+        assert {d["name"]: d["never"] for d in full.dishes()} == {"Fish tacos": True, "Lentil soup": False}
+
+
+class TestShopping:
+    def test_from_the_plan(self, full):
+        got = full.shop_for_plan()
+        assert [(i["name"], i["amount"], i["meals"]) for i in got["items"]] == [
+            ("soy sauce", "2 tbsp", "Fish tacos"), ("lime", "1", "Fish tacos"), ("lentils", "1 cup", "Lentil soup")]
+        assert got["in_pantry"] == ["carrots", "cod"] and got["no_recipe"] == ["Whatever's left"]
+        assert "gluten" in got["items"][0]["warn"] and got["items"][1]["warn"] is None
+        assert full.shop_for_plan()["added"] == []  # nothing twice
+
+    def test_a_saved_version_brings_its_swaps(self, full):
+        full.store.add_recipe("Fish tacos, my way", 2, None, None, [
+            {"food_id": 1005, "grams": 30, "original_text": "2 tbsp tamari"},
+            {"food_id": 1001, "grams": 450, "original_text": "1 lb cod"}], 15)
+        full.ensure_foods([1001, 1005])
+        assert "soy sauce" not in [i["name"] for i in full.shop_for_plan()["items"]]
+        assert ("tamari", "2 tbsp") in [(i["name"], i["amount"]) for i in full.shopping()["items"]]
+
+    def test_what_they_ticked_or_took_off_stays_off(self, full):
+        soy, lime, _ = full.shop_for_plan()["items"]
+        full.change_shopping(soy["id"], got=True)
+        full.change_shopping(lime["id"], removed=True)
+        got = full.shop_for_plan()
+        assert got["added"] == [] and set(got["skipped"]) == {"soy sauce", "lime"}
+        assert [i["name"] for i in full.clear_shopping()["items"]] == ["lentils"]
+        with pytest.raises(LookupError):
+            full.change_shopping(lime["id"], got=True)
+
+    def test_total_counts_what_is_still_to_buy(self, full):
+        a, b, _ = full.shop_for_plan()["items"]
+        full.change_shopping(a["id"], product={"cost": 3.5})
+        full.change_shopping(b["id"], product={"cost": 1.25})
+        assert full.shopping()["total"] == 4.75
+        assert full.change_shopping(b["id"], got=True)["total"] == 3.5
+
+    def test_added_by_hand(self, svc):  # noqa: F811
+        svc.add_shopping([{"name": "  Star   anise ", "amount": "1 jar"}])
+        got = svc.add_shopping([{"name": "star anise"}])
+        assert got["added"] == [] and got["items"][0]["name"] == "Star anise"
+        with pytest.raises(ValueError):
+            svc.add_shopping([{"name": " "}])
+
+
+class TestPrices:
+    def _product(self, **item):
+        return {"productId": "0001111000001", "description": "Made-up Thighs®", "items": [item],
+                "itemInformation": {"averageWeightPerUnit": "4.79 [lb_av]"}}
+
+    def test_sold_by_weight_is_a_package_not_a_pound(self):
+        got = kroger.for_the_list(self._product(soldBy="WEIGHT", size="1 lb", price={"regular": 1.79, "promo": 0}))
+        assert got["by_weight"] and got["about_lb"] == 4.79 and got["cost"] == 8.57
+        assert got["unit_price"] == "$1.79 a pound" and got["name"] == "Made-up Thighs"
+
+    @pytest.mark.parametrize("size,say", [("16 oz", "$0.25 an ounce"), ("2 lb", "$0.12 an ounce"),
+                                          ("33.8 fl oz", "$0.12 a fluid ounce"), ("8 ct", "$0.50 each"), ("each", None)])
+    def test_unit_price(self, size, say):
+        got = kroger.for_the_list(self._product(soldBy="UNIT", size=size, price={"regular": 5, "promo": 4}))
+        assert (got["price"], got["regular"], got["unit_price"]) == (4, 5, say)
+
+    def test_no_price_is_not_shown(self):
+        assert kroger.for_the_list(self._product(soldBy="UNIT", size="1 ct")) is None
+
+
+class TestSavedKeys:
+    def _keys(self, monkeypatch, refuse=False, secret="a made-up secret"):
+        monkeypatch.setenv("TANDOOR_API_TOKEN", "env-token")
+        monkeypatch.delenv("KROGER_CLIENT_ID", raising=False)
+        tried = []
+
+        def test(fields):
+            tried.append(dict(fields))
+            if refuse:
+                raise ValueError("Tandoor refused that token.")
+        store = base.MemoryStore()
+        return nutrition_keys.Keys(store, {s: test for s in nutrition_keys.SERVICES}, secret), store, tried
+
+    def test_saved_encrypted_and_never_shown(self, monkeypatch):
+        keys, store, tried = self._keys(monkeypatch)
+        assert keys.get("tandoor") == {"token": "env-token"}
+        said = keys.save("tandoor", {"token": " new-token "})
+        assert keys.get("tandoor") == {"token": "new-token"} and tried == [{"token": "new-token"}]
+        assert b"new-token" not in store.sealed["tandoor"]
+        assert "token" not in json.dumps(said).replace("API token", "")
+        shown = json.dumps(keys.status())
+        assert "new-token" not in shown and "env-token" not in shown
+        row = keys.status()["connections"][0]
+        assert row["set"] and row["from_app"]
+        keys.clear("tandoor")
+        assert keys.get("tandoor") == {"token": "env-token"} and not keys.status()["connections"][0]["from_app"]
+
+    def test_a_key_the_service_refuses_changes_nothing(self, monkeypatch):
+        keys, store, _ = self._keys(monkeypatch, refuse=True)
+        with pytest.raises(ValueError, match="Nothing was changed"):
+            keys.save("tandoor", {"token": "wrong"})
+        assert store.sealed == {}
+
+    def test_without_the_server_secret_nothing_is_saved(self, monkeypatch):
+        keys, _, _ = self._keys(monkeypatch, secret="")
+        assert keys.status()["can_save"] is False
+        with pytest.raises(ValueError, match="NUTRITION_SECRET_KEY"):
+            keys.save("tandoor", {"token": "x"})
+
+    def test_a_changed_server_secret_falls_back(self, monkeypatch):
+        keys, store, _ = self._keys(monkeypatch)
+        keys.save("tandoor", {"token": "new-token"})
+        other = nutrition_keys.Keys(store, {}, "another secret")
+        assert other.get("tandoor") == {"token": "env-token"}
+
+    def test_a_down_database_falls_back_and_is_asked_again(self, monkeypatch):
+        keys, store, _ = self._keys(monkeypatch)
+
+        def down():
+            raise OSError("no database")
+        real, store.saved_keys = store.saved_keys, down
+        assert keys.get("tandoor") == {"token": "env-token"}
+        store.saved_keys = real
+        keys.save("tandoor", {"token": "new-token"})
+        assert keys.get("tandoor") == {"token": "new-token"}
+
+    @pytest.mark.parametrize("service,fields", [
+        ("tandoor", {}), ("tandoor", {"address": "http://elsewhere"}), ("tandoor", {"token": "two words"}),
+        ("kroger", {"location_id": "12"}), ("kroger", {"client_id": "only-half"})])
+    def test_refuses(self, monkeypatch, service, fields):
+        keys, store, _ = self._keys(monkeypatch)
+        with pytest.raises(ValueError):
+            keys.save(service, fields)
+        assert store.sealed == {}
+
+    def test_kroger_keys_come_first_and_the_store_after(self, monkeypatch):
+        keys, _, tried = self._keys(monkeypatch)
+        monkeypatch.delenv("KROGER_LOCATION_ID", raising=False)
+        said = keys.save("kroger", {"client_id": "me", "client_secret": "hush"})
+        assert said["said"] == "Saved. Kroger accepted it. Now choose your store."
+        row = next(c for c in keys.status()["connections"] if c["id"] == "kroger")
+        assert not row["set"] and row["next"] == "Now choose your store."
+        assert keys.save("kroger", {"location_id": "01400513"})["said"] == "Saved. Kroger accepted it."
+        row = next(c for c in keys.status()["connections"] if c["id"] == "kroger")
+        assert row["set"] and row["next"] is None and tried[-1]["client_id"] == "me"
+
+    def test_unknown_service(self, monkeypatch):
+        keys, _, _ = self._keys(monkeypatch)
+        with pytest.raises(LookupError):
+            keys.save("stat", {"token": "x"})
+
+
+def test_thaw_leaves_out_what_is_already_in_the_fridge():
+    pantry = [{"entry_id": 1, "food": "cod", "amount": 1, "location": "Freezer"},
+              {"entry_id": 2, "food": "cod", "amount": 1, "location": "Fridge"},
+              {"entry_id": 3, "food": "egg muffins", "amount": 4, "location": "Freezer"}]
+    meals = [{"date": "2026-12-23", "meal": "Dinner", "name": "Fish", "tandoor_id": 9},
+             {"date": "2026-12-24", "meal": "Breakfast", "name": "Egg muffins", "tandoor_id": None},
+             {"date": "2026-12-26", "meal": "Breakfast", "name": "Egg muffins", "tandoor_id": None}]
+    got = home.thaw(meals, {9: [{"food": "cod"}]}, pantry, TODAY, set())
+    assert [(g["food"], g["on"]) for g in got] == [("egg muffins", "2026-12-24")]
+    meals[1]["eaten"] = True
+    assert home.thaw(meals, {9: [{"food": "cod"}]}, pantry, TODAY, set()) == []
+
+
+class TestPortions:
+    """The user's own plan, where a planned serving isn't always a portion."""
+    @staticmethod
+    def meal(tid, servings, note=""):
+        return {"tandoor_id": tid, "servings": servings, "note": note}
+
+    def eats(self, meals, makes, originals):
+        return [(p["eat"], p["cooks"]) for p in home.portions(meals, makes, originals)]
+
+    def test_a_pot_split_into_bigger_portions(self):
+        meals = [self.meal(40, 6, "Cook the whole recipe: 3 portions. Swaps: tamari."),
+                 self.meal(40, 2, "1 of Wednesday's 3 portions. No dinner at home.")]
+        assert self.eats(meals, {40: 3}, {40: 6}) == [(1, 3), (1, None)]
+        big = [self.meal(39, 4, "Cook the whole recipe: 3 big portions (tonight, Wednesday lunch)."),
+               self.meal(39, 1.33, "1 of Tuesday's 3 portions.")]
+        assert self.eats(big, {39: 3}, {39: 4}) == [(1, 3), (1, None)]
+
+    def test_the_same_without_notes(self):
+        assert self.eats([self.meal(40, 6), self.meal(40, 2)], {40: 3}, {40: 6})[0][1] == 3
+        assert self.eats([self.meal(39, 1.33)], {39: 3}, {39: 4}) == [(1, None)]
+
+    def test_a_scaled_version_keeps_its_servings(self):
+        assert self.eats([self.meal(38, 1, "The portion in the fridge from Sunday.")], {38: 6}, {38: 4}) == [(1, None)]
+        assert self.eats([self.meal(41, 2, "The second portion is Sunday lunch."), self.meal(41, 1)], {41: 2}, {41: 4}) == [
+            (1, 2), (1, None)]
+
+    def test_two_muffins_are_two(self):
+        assert self.eats([self.meal(45, 2), self.meal(45, 2)], {45: 12}, {45: 12}) == [(2, None), (2, None)]
+
+    def test_makes_two_and_they_eats_one(self):
+        assert self.eats([self.meal(44, 2, "Makes 2 portions.")], {44: 2}, {44: 2}) == [(1, 2)]
+
+    def test_a_meal_without_a_recipe_is_found_by_its_words(self):
+        log = [{"what": "150 g Egg, whole, cooked, hard-boiled", "meal": "lunch"}]
+        assert not home.take_logged(list(log), "Dinner", ["3 boiled eggs"], True)
+        assert not home.take_logged(list(log), "Lunch", ["Egg salad"], True)
+        assert home.take_logged(log, "Lunch", ["3 boiled eggs"], True) and log == []
+
+
+def test_leftovers_are_counted_from_the_pot():
+    """1.64 servings of a 4-serving original, cooked into 5.5 bowls."""
+    pot = {"portions": 5.5, "scale": 1.0}
+    leftover = {"servings": 1.64, "note": "Half the leftovers, about 380 g."}
+    assert home.from_the_pot(leftover, {"eat": 1.64}, 3, 4, pot) == pytest.approx(2.255)
+    whole = {"servings": 1, "note": "The portion in the fridge from Sunday."}
+    assert home.from_the_pot(whole, {"eat": 1}, 6, 4, {"portions": 4, "scale": 0.6667}) == pytest.approx(1, abs=0.01)
+    pairs = {"servings": 2, "note": ""}
+    assert home.from_the_pot(pairs, {"eat": 2}, 12, 12, {"portions": 6, "scale": 1}) == 1
+    noted = {"servings": 2, "note": "1 of Wednesday's 3 portions."}
+    assert home.from_the_pot(noted, {"eat": 1}, 3, 6, {"portions": 3, "scale": 1}) == 1
+
+
+def test_low_sodium_names():
+    assert home.less_salt("chicken broth") == "low-sodium chicken broth"
+    assert home.less_salt("canned black beans") == "no-salt-added canned black beans"
+    for same in ("low-sodium chicken broth", "unsalted chicken stock", "less sodium tamari", "broccoli", "livestock feed"):
+        assert home.less_salt(same) == same
+    assert home.same_food("low-sodium chicken broth", "chicken broth")
+
+
+def test_old_recipes_are_shown_while_new_ones_are_read(monkeypatch):
+    import threading
+    import nutrition_service as ns
+    cook = ns.NutritionService(None, None, tandoor=lambda: None)
+    go, reads = threading.Event(), []
+    monkeypatch.setattr(ns, "tandoor_find", lambda c, q: reads.append(1) or go.wait(5) and [{"id": 2}])
+    monkeypatch.setattr(ns, "tandoor_get", lambda c, i: {"id": i})
+    cook._tandoor_cache = (-1e9, [{"id": 1}])
+    assert cook._originals() == [{"id": 1}] and cook._originals() == [{"id": 1}]  # neither waits
+    go.set()
+    with cook._tandoor_lock:
+        assert cook._tandoor_cache[1] == [{"id": 2}] and len(reads) == 1
+
+    go.clear()
+    cook._tandoor_cache = (-1e9, [{"id": 1}])
+    cook._originals()
+    cook.forget_tandoor()  # changed while it was being read
+    go.set()
+    with cook._tandoor_lock:
+        assert cook._tandoor_cache is None
+
+    cook._tandoor_cache = (-1e9, [{"id": 1}])
+    monkeypatch.setattr(ns, "tandoor_find", lambda c, q: 1 / 0)
+    assert cook._originals() == [{"id": 1}]
+    with cook._tandoor_lock:
+        assert cook._tandoor_cache[1] == [{"id": 1}]  # a failed reading keeps the copy
+
+
+def test_targets_follow_the_person_in_settings(svc):  # noqa: F811
+
+    def iron():
+        return next(x["target"] for x in svc.get_day()["nutrients"] if x["key"] == "iron_mg")
+    assert svc.food_settings()["targets_for"] == "any adult, 31 to 50" and iron() == 18
+    year = date.today().year
+    got = svc.set_food_settings({"sex": "male", "birth_year": year - 40, "height_in": 70})
+    assert got["targets_for"] == "male, 31 to 50" and iron() == 8
+    got = svc.set_food_settings({"sex": "female", "status": "pregnant"})
+    assert got["targets_for"] == "pregnant, 31 to 50" and iron() == 27
+    assert svc.water()["goal_ml"] == 2300 and svc.water()["goal_from"] == "general"
+    goal = {"kind": "gain", "rate": 0.25, "target_lb": None, "sex": "female", "birth_year": year - 40, "height_in": 70, "activity": "low"}
+    with pytest.raises(ValueError, match="pregnancy"):
+        svc.set_goal(goal)
+    svc.set_food_settings({"status": None})
+    svc.set_goal(goal)
+    with pytest.raises(ValueError, match="Remove your weight goal"):
+        svc.set_food_settings({"status": "breastfeeding"})
+    svc.set_goal(None)
+    assert svc.set_food_settings({"birth_year": year - 15})["targets_for"].startswith("under 18") and iron() is None
+    assert svc.suggestions()["still_short"] == []
+
+
+def test_metric_changes_the_words_and_not_the_numbers(svc):  # noqa: F811
+    assert svc.food_settings()["units"] == "us" and svc.water()["units"] == "us"
+    svc.log_weight(154.3, "2026-12-20")
+    assert svc.log_weight(100, "2026-12-21")["question"] == "100 lb? You were 154.3 lb on Dec 20."
+    svc.set_food_settings({"units": "metric"})
+    assert svc.log_weight(100, "2026-12-21")["question"] == "45.4 kg? You were 70 kg on Dec 20."
+    assert svc.get_goal()["units"] == "metric" and svc.get_goal()["days"][-1]["lb"] == 154.3
+    with pytest.raises(ValueError, match="27.2 kg to 317.5 kg"):
+        svc.log_weight(20)
+    with pytest.raises(ValueError, match="us or metric"):
+        svc.set_food_settings({"units": "stone"})
+    assert svc.set_food_settings({"units": None})["units"] == "us"
+
+
+def test_a_drinks_quest_in_liters():
+    import nutrition_quests as q
+    assert q.choose(None, None, False, 71)[0]["title"] == "Drink 71 fl oz"
+    metric = q.choose(None, None, False, 71, units="metric")[0]
+    assert metric["title"] == "Drink 2.1 liters" and metric["goal"] == 71
+
+
+def test_a_page_turned_off_is_kept_and_its_quests_stop(svc, monkeypatch):  # noqa: F811
+    assert svc.food_settings()["pages_off"] == [] and svc.food_settings()["weight_note"] is True
+    assert svc.set_food_settings({"pages_off": ["water", "quests", "water"]})["pages_off"] == ["quests", "water"]
+    monkeypatch.setattr(svc, "_judge", lambda: 1 / 0)
+    svc.check_quests()
+    with pytest.raises(ValueError, match="pages_off can have"):
+        svc.set_food_settings({"pages_off": ["today"]})
+    assert svc.set_food_settings({"pages_off": []})["pages_off"] == []
+
+
+def test_kroger_stores_leave_out_the_warehouses(monkeypatch):
+    shop = {"locationId": "70300022", "name": "Ralphs - 9th", "departments": [{}],
+            "address": {"addressLine1": "645 W 9th St", "city": "Los Angeles", "state": "CA"}}
+    listed = [{**shop, "locationId": "540FC000"}, {**shop, "departments": []}, shop]
+    asked = []
+
+    class Answer:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": listed}
+    k = kroger.Kroger("i", "s", "", "America/New_York")
+    monkeypatch.setattr(k, "_signed_in", lambda: {})
+    monkeypatch.setattr(kroger.requests, "get", lambda url, **kw: asked.append((url, kw["params"])) or Answer())
+    assert k.stores("90012") == [{"id": "70300022", "name": "Ralphs - 9th", "address": "645 W 9th St, Los Angeles, CA"}]
+    assert asked[0][0].endswith("/locations") and asked[0][1]["filter.zipCode.near"] == "90012"
+    k.check()  # keys alone are enough before a store is chosen
+    assert len(asked) == 1
+
+
+def test_restaurants_can_be_turned_off_and_their_own_added(svc):  # noqa: F811
+    svc.set_food_settings({"places_off": ["Subway"]})
+    order = {"place": " Diner ", "order": "Eggs and potatoes", "energy_kcal": 500, "protein_g": None, "sodium_mg": None}
+    one = svc.add_own_place(order)
+    again = svc.add_own_place({**order, "energy_kcal": 650})
+    assert again["id"] == one["id"] and svc.food_settings()["own_places"] == [again]
+    got = svc.suggestions()
+    assert {"name": "Subway", "on": False, "logo": "place:subway"} in got["restaurants"]["chains"] and got["restaurants"]["own"] == [again]
+    assert "Subway" not in [c["title"] for c in got["eat_out"]] and "Diner" in [c["title"] for c in got["eat_out"]]
+    svc.drop_own_place(one["id"])
+    with pytest.raises(LookupError):
+        svc.drop_own_place(one["id"])
+    with pytest.raises(ValueError, match="one order at a time"):
+        svc.set_food_settings({"own_places": []})
+
+
+def test_every_connection_can_be_saved_from_the_app():
+    """The server lists the names it takes, and leaving one out refuses its key with a 422."""
+    listed = re.findall(r"Literal\[(\"tandoor\"[^\]]*)\]", (Path(__file__).resolve().parents[1] / "food" / "api.py").read_text())
+    assert listed and all(set(nutrition_keys.SERVICES) <= set(re.findall(r'"(\w+)"', names)) for names in listed)
+
+
+def test_eaten_portions_leave_the_fridge_first():
+    assert home.in_freezer({"portions": 4, "portions_logged": 1, "frozen": 2}) == 2
+    assert home.in_freezer({"portions": 4, "portions_logged": 3, "frozen": 2}) == 1 and home.in_freezer({"portions": 1, "portions_logged": 1}) == 0
