@@ -427,6 +427,30 @@ def get_health_body_battery_now():
     return BodyBatteryNowResponse(value=level, at=at.astimezone(ZoneInfo(data.LOCAL_TZ)).isoformat())
 
 
+BODY_BATTERY_STEP_MINUTES = 15
+
+
+class BodyBatteryHistoryResponse(BaseModel):
+    hours: int
+    points: list[BodyBatteryNowResponse]
+
+
+@app.get("/health-body-battery-history", response_model=BodyBatteryHistoryResponse)
+def get_health_body_battery_history(hours: int = Query(24, ge=1, le=168, description="How many hours back")):
+    """Body Battery through the day, oldest first: the last synced reading in
+    each quarter hour. For one number a day, use /health-metric with
+    bodyBatteryAtWakeTime, bodyBatteryHighestValue or bodyBatteryLowestValue."""
+    tz = ZoneInfo(data.LOCAL_TZ)
+    kept: dict[int, tuple[datetime, float]] = {}
+    for at, level in db.series("BodyBatteryIntraday", "BodyBatteryLevel", since=timedelta(hours=hours)):
+        kept[int(at.timestamp() // (BODY_BATTERY_STEP_MINUTES * 60))] = (at, level)
+    if not kept:
+        raise HTTPException(status_code=404, detail=f"No Body Battery readings in the last {hours} hours.")
+    return BodyBatteryHistoryResponse(
+        hours=hours, points=[BodyBatteryNowResponse(value=v, at=at.astimezone(tz).isoformat()) for at, v in kept.values()]
+    )
+
+
 SLEEP_STAGES = {0: "deep", 1: "light", 2: "rem", 3: "awake"}
 SLEEP_NIGHT_FIELDS = ["sleepScore", "sleepTimeSeconds", "deepSleepSeconds", "lightSleepSeconds", "remSleepSeconds"]
 # Asked for one by one: on PostgreSQL a column garmin-grafana never had a

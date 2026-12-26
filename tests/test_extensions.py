@@ -152,3 +152,39 @@ def test_readiness_labels_start_at_one_sd(monkeypatch, shift_sd, label):
     r = api.get_health_readiness()
     assert r.readiness_z_score == pytest.approx(shift_sd, abs=0.002)
     assert r.interpretation == label
+
+
+def test_readiness_history_matches_each_mornings_own_score(monkeypatch):
+    today = datetime.now(ZoneInfo(api.data.LOCAL_TZ)).date()
+    value = {str(today - timedelta(days=n)): 50.0 + (n * 7) % 5 for n in range(60)}
+    seen = {"until": today}
+
+    def fake_query(metric, measurement, days, offset_days=0):
+        return [api.DailyPoint(date=d, value=v) for d, v in sorted(value.items()) if d <= str(seen["until"])]
+
+    monkeypatch.setattr(api.data, "query_daily", fake_query)
+    monkeypatch.setattr(api.beats, "collect_morning_hrv", lambda days: [])
+    got = {r.date: r.readiness_z_score for r in api.readiness.get_health_readiness_history(days=14).readings}
+    assert len(got) == 14 and max(got) == str(today)
+    for n in (0, 3, 13):  # what /health-readiness said on that morning
+        seen["until"] = today - timedelta(days=n)
+        assert got[str(seen["until"])] == api.get_health_readiness().readiness_z_score
+
+
+def test_readiness_history_skips_days_it_cannot_score(monkeypatch):
+    today = _patch_dated_readiness(monkeypatch, {"sleepScore": 2})
+    got = [r.date for r in api.readiness.get_health_readiness_history(days=30).readings]
+    # 20 days each; sleep stops 2 days ago, and the first shared days have no baseline.
+    assert got[-1] == str(today - timedelta(days=2)) and got[0] == str(today - timedelta(days=17))
+
+
+def test_body_battery_history_keeps_the_last_reading_of_each_quarter_hour(monkeypatch):
+    start = datetime(2026, 12, 1, 12, 0, tzinfo=ZoneInfo("UTC"))
+    raw = [(start + timedelta(minutes=3 * i), 50.0 + i) for i in range(10)]  # 12:00 to 12:27
+    monkeypatch.setattr(api.db, "series", lambda *a, **k: raw)
+    got = api.sleep.get_health_body_battery_history(hours=24).points
+    assert [p.value for p in got] == [54.0, 59.0]
+    monkeypatch.setattr(api.db, "series", lambda *a, **k: [])
+    with pytest.raises(Exception) as e:
+        api.sleep.get_health_body_battery_history(hours=24)
+    assert getattr(e.value, "status_code", None) == 404

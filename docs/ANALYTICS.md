@@ -138,6 +138,7 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
 | `GET /health-outliers` | Unusual individual days within a window |
 | `GET /health-correlation` | Pearson correlation between two metrics, with its 95% interval, optionally testing day lags (e.g. stress today vs sleep in 3 days) |
 | `GET /health-readiness` | Composite of resting HR, HRV and sleep score, each as a z-score against your previous 30 days, for the latest day that has all three (`is_stale` when that isn't today). HRV is the watch's overnight value at half weight, or a morning chest-strap reading at full weight when there's one today and 5+ earlier ones. `well_recovered` or `possible_incomplete_recovery` from 1 SD either way, otherwise `typical` |
+| `GET /health-readiness-history` | The readiness score of each past day (90 by default), each against the 30 days before it, so a day scores the same as it did that morning |
 | `GET /health-baseline-deviation` | Whether resting HR has stayed 1.5+ SD above your own baseline for 2+ days in a row, with respiration, steps and sleep score as context. The baseline ends two weeks before the tested days so a slow shift can't hide in it |
 | `GET /health-drift` | Slow, multi-signal change: the last 7 days vs the 60 before, across resting HR, HRV, sleep score, steps and respiration |
 | `GET /health-weekend-pattern` | Weekday vs weekend difference for a metric |
@@ -145,6 +146,7 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
 | `GET /health-circadian-rhythm` | Interdaily Stability, Intradaily Variability and Relative Amplitude from 15-minute step data (Van Someren et al. 1999) |
 | `GET /health-body-battery-cycle` | Overnight Body Battery charge rate vs daytime drain rate |
 | `GET /health-body-battery-now` | The newest synced Body Battery level and its time |
+| `GET /health-body-battery-history` | Body Battery through the last hours (24 by default, up to 168), one reading per quarter hour |
 | `GET /health-sleep-night` | The latest night in detail: score, stages in order, and Garmin's rating of each part of the score if the optional extractor stored it |
 | `GET /health-calories-burned` | Calories burned on each of the last 7 days and today so far, against your average over 28 full days |
 | `POST /health-weight-goal` | Daily calories and protein to gain, maintain or lose, with likely ranges. Stores nothing |
