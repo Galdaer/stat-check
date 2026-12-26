@@ -289,4 +289,6 @@ Because Stat Check is dual licensed, by submitting a contribution you agree it m
 
 Dual licensed: [AGPL-3.0](LICENSE-AGPL) for open-source use, or a commercial license for closed-source or hosted use. See [LICENSE](LICENSE).
 
+The data and libraries it uses are credited in [THIRD_PARTY.md](THIRD_PARTY.md).
+
 Garmin is a trademark of Garmin Ltd. This project isn't affiliated with or endorsed by Garmin.

@@ -252,7 +252,6 @@ SELECT 'diet', CASE WHEN EXISTS (SELECT 1 FROM intake_log) OR EXISTS (SELECT 1 F
                     THEN '{"gluten": "strict", "dairy": "strict"}'::jsonb ELSE '{}'::jsonb END
 ON CONFLICT (key) DO NOTHING;
 
--- key is the food's plain name, so the plan doesn't add what is there.
 -- The built-in recipes, meal plan and pantry (recipe_book.py), used while
 -- Tandoor isn't connected. Ids start far above Tandoor's.
 CREATE SEQUENCE IF NOT EXISTS book_seq START 1000000000 MAXVALUE 2147483647;
@@ -263,6 +262,7 @@ CREATE TABLE IF NOT EXISTS book (
 );
 CREATE INDEX IF NOT EXISTS book_kind_idx ON book(kind);
 
+-- key is the food's plain name, so the plan doesn't add what is there.
 CREATE TABLE IF NOT EXISTS shopping_list (
     id          serial PRIMARY KEY,
     key         text NOT NULL,
@@ -311,6 +311,17 @@ CREATE TABLE IF NOT EXISTS morning_checkin (
 );
 """
 
+# Whose records these are. One person per install for now, so it is always 1
+# and nothing filters on it yet. A second person also needs these tables' keys
+# (a day, a setting's name) to include it.
+PERSONAL = ("intake_log", "suggestion_prefs", "day_marks", "quests", "quest_rewards", "weight_goal", "weigh_ins", "water_log",
+            "supplements", "supplement_log", "food_settings", "butler_messages", "morning_checkin")
+# The home's, or the same for everybody.
+SHARED = ("foods", "recipes", "recipe_ingredients", "batches", "barcodes", "book", "shopping_list", "saved_keys",
+          "retention_codes", "restaurant_charts", "restaurant_logos")
+SCHEMA += "".join(f"ALTER TABLE {t} ADD COLUMN IF NOT EXISTS owner integer NOT NULL DEFAULT 1 CHECK (owner > 0);\n"
+                  for t in PERSONAL)
+
 
 def _num(v: Any) -> Any:
     """numeric columns come back as Decimal; the math and JSON want floats."""
@@ -318,7 +329,7 @@ def _num(v: Any) -> Any:
 
 
 def _clean(row: Optional[dict]) -> Optional[dict]:
-    return {k: _num(v) for k, v in row.items()} if row else row
+    return {k: _num(v) for k, v in row.items() if k != "owner"} if row else row
 
 
 class PostgresStore:
