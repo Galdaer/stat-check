@@ -405,6 +405,19 @@ class TestMorningHrv:
         assert r.last_7_days_count == 2 and r.weekly_sufficient is False
         assert r.ln_rmssd_7d_mean is None  # not reported below 3 readings
 
+    @pytest.mark.parametrize("order,used", [("bg", "g"), ("gb", "g"), ("bb", "b"), ("gg", "g")])
+    def test_a_retake_replaces_a_recording_that_was_skipped(self, monkeypatch, order, used):
+        from datetime import datetime as dt, timedelta as td, timezone as tz
+        from zoneinfo import ZoneInfo
+        start = (dt.now(ZoneInfo(api.data.LOCAL_TZ)).replace(hour=7, minute=0) - td(days=1)).astimezone(tz.utc)
+        beats = {"g": [0.98, 1.02] * 120, "b": ([0.98, 1.02] * 4 + [0.3, 1.9]) * 24}
+        acts = [(str(i), start + td(minutes=30 * i), 240, 240.0) for i in range(2)]
+        monkeypatch.setattr(api.beats, "_rr_activity_summaries", lambda days: acts)
+        monkeypatch.setattr(api.beats, "_fetch_rr_series", lambda aid: (str(aid), beats[order[aid]]))
+        [reading] = api.get_health_morning_hrv(days=30).readings
+        assert (reading.rmssd_ms is not None) == (used == "g")
+        assert reading.activity_id == str(order.index(used))
+
     def test_a_recording_left_running_counts_on_its_first_five_minutes(self, monkeypatch):
         from datetime import datetime as dt, timedelta as td, timezone as tz
         from zoneinfo import ZoneInfo

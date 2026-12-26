@@ -177,7 +177,7 @@ class MorningHrvReading(BaseModel):
 
 class MorningHrvResponse(BaseModel):
     days: int
-    readings: list[MorningHrvReading]  # one per day (the first morning recording), oldest first
+    readings: list[MorningHrvReading]  # one per day (the first good morning recording), oldest first
     valid_reading_count: int
     last_7_days_count: int
     weekly_sufficient: bool  # >= MORNING_HRV_WEEKLY_MIN_READINGS in the last 7 days
@@ -285,13 +285,15 @@ def collect_morning_hrv(days: int) -> list[MorningHrvReading]:
         if mean_hr > (MORNING_HRV_LONG_MAX_MEAN_HR if too_long else MORNING_HRV_MAX_MEAN_HR):
             continue
         date = local.date().isoformat()
-        if date in by_date:
-            continue  # first morning recording of the day only
+        if date in by_date and by_date[date].rmssd_ms is not None:
+            continue  # the first good recording of the day; a retake replaces one that was skipped
         _, rr = _fetch_rr_series(int(aid))
         if too_long:
             rr = [v for v, t in zip(rr, itertools.accumulate(rr)) if t <= MORNING_HRV_LONG_USED_SECONDS]
             mean_hr = 60 * len(rr) / sum(rr)
         rmssd, analysed, pct, reason = compute_morning_rmssd(rr)
+        if date in by_date and rmssd is None:
+            continue
         by_date[date] = MorningHrvReading(
             date=date,
             activity_id=aid,
@@ -312,8 +314,8 @@ def get_health_morning_hrv(days: int = Query(30, ge=7, le=365, description="Look
     """Morning HRV from short seated chest-strap (HRM-200) recordings - ECG
     beat timing, more trustworthy as an absolute number than the watch's
     overnight wrist HRV. A recording counts when it starts 04:00-12:00 local,
-    lasts 2-10 minutes and averages under 100 bpm; the first is used if
-    there are several that day. One left running longer counts on its first
+    lasts 2-10 minutes and averages under 100 bpm; the first good one
+    is used if there are several that day. One left running longer counts on its first
     5 minutes if all of it averages 75 bpm or less, so not a walk. The first minute is discarded while HR
     settles, and the last 10 seconds. Misread beats are found with Lipponen &
     Tarvainen's (2019) method and left out; the recording is skipped if they
