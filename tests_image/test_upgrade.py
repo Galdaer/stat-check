@@ -15,8 +15,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 BEFORE = os.environ.get("UPGRADE_FROM", "v0.5.0")
 NAME = "stat-check-up-" + uuid.uuid4().hex[:8]
+# Somewhere it is about noon. In the early morning the demo's last night isn't over, and
+# the release then compared readiness with 31 days instead of 30.
+MIDDAY = f"Etc/GMT{datetime.now(timezone.utc).hour - 12:+d}"
 SETTINGS = {"DATABASE_BACKEND": "postgres", "POSTGRES_HOST": f"{NAME}-db", "POSTGRES_PORT": "5432", "POSTGRES_USER": "garmin",
-            "POSTGRES_PASSWORD": "test-only", "POSTGRES_DATABASE": "garmin_stats", "HEALTH_METRICS_TZ": "America/Chicago"}
+            "POSTGRES_PASSWORD": "test-only", "POSTGRES_DATABASE": "garmin_stats", "HEALTH_METRICS_TZ": MIDDAY}
 
 # Run inside each container, so no port of this computer's is used.
 ASK = """
@@ -120,8 +123,7 @@ def test_the_last_releases_answers_survive_the_update(images):
     demo.journal_line = lambda behavior, category, status, value, day: (
         "LifestyleJournal", {"behavior": behavior, "category": category}, {"status": status, "value": float(value)},
         int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp()))
-    # Before about 6 in the morning, the demo's last night isn't over. A watch never sends
-    # that, and the release then compared readiness with 31 days instead of 30.
+    # A watch never sends what hasn't happened yet.
     points = [p for p in demo.build(SETTINGS["HEALTH_METRICS_TZ"]) if p[3] <= now.timestamp()]
 
     start(old, env_file, was)
