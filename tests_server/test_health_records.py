@@ -31,6 +31,7 @@ def mine(store):
     for t in reversed(nr.TABLES):
         store._all(f"DELETE FROM {t} RETURNING owner")
     store.set_food_setting("glucose_range", None)
+    store.set_food_setting("medicines_by_hand", None)
 
 
 def key():
@@ -54,6 +55,30 @@ def test_a_medicine_counts_as_taken_unless_they_say_not(mine):
     for bad in (lambda: mine.took(999, True), lambda: mine.stop_medicine(999), lambda: mine.save_medicine("x", medicine_id=999)):
         with pytest.raises(LookupError):
             bad()
+
+
+def test_they_can_tick_medicines_themselves_and_old_days_stay(mine):
+    a, b = mine.save_medicine("A")["id"], mine.save_medicine("B")["id"]
+    mine.save_medicine("Inhaler", as_needed=True)
+    now = [date(2026, 12, 20)]
+    mine.today = lambda: now[0]
+    says = lambda: {(m["name"], m["day"][-2:]) for m in mine.all()["missed"]}  # noqa: E731
+    assert mine.daily() and not says()
+    mine.took(a, False, "2026-12-18")
+    mine.set_daily(False), mine.set_daily(False)
+    assert not mine.all()["daily"] and says() == {("A", "18"), ("A", "20"), ("B", "20")}
+    mine.took(a, True)
+    assert [m["taken"] for m in mine.all()["medicines"]] == [True, False, False]
+    now[0] = date(2026, 12, 22)
+    mine.took(b, True)
+    want = {("A", "18"), ("B", "20"), ("A", "21"), ("B", "21")}
+    assert says() == want | {("A", "22")}
+    mine.set_daily(True)  # today is ticked for them again, and the days before it don't change
+    assert mine.all()["daily"] and says() == want
+    mine.took(a, False)
+    assert says() == want | {("A", "22")}
+    mine.set_daily(False), mine.set_daily(True)  # and back the same day
+    assert says() == want | {("A", "22")}
 
 
 def test_trying_again_saves_it_once_and_a_delete_can_be_undone(mine):

@@ -308,6 +308,19 @@ class TestWeek:
         home.count_what_was_eaten(meals, [entry(50)])
         assert [m.get("logged_kcal") for m in meals] == [350, 200, None] and meals[1]["kcal"] == 200
 
+    def test_what_they_cooked_can_go_in_three_places(self, full):
+        rid = full.store.add_recipe("Lentil bread", 4, None, None, [{"food_id": 1002, "grams": 400}])
+        full.ensure_foods([1002])
+        for _ in range(2):  # a retry changes nothing
+            batch = full.cooked("cook-key-8", rid, 4, frozen=1, room_temp=2)["batch_id"]
+        [row] = [b for b in full.list_batches() if b["batch_id"] == batch]
+        assert (row["portions_left"], row["frozen"], row["room_temp"]) == (4, 1, 2)
+        full.log_intake(batch_id=batch, portions=2, confirmed=True)  # the fridge's, then one that was out
+        [row] = [b for b in full.list_batches() if b["batch_id"] == batch]
+        assert (row["portions_left"], row["frozen"], row["room_temp"]) == (2, 1, 1)
+        with pytest.raises(nutrition_service.Wrong, match="only 4 portions"):
+            full.cooked("cook-key-9", rid, 4, frozen=3, room_temp=2)
+
     def test_a_title_can_be_something_they_cooked(self, full):
         rid = full.store.add_recipe("Whatever's left", 2, None, None, [{"food_id": 1002, "grams": 400}])
         full.ensure_foods([1002])

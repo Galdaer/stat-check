@@ -152,11 +152,13 @@ def get(client, recipe_id):
         # The steps' ids, in the same order.
         "step_ids": [s.get("id") for s in r.get("steps") or [] if s.get("instruction")],
         "has_picture": bool(r.get("image")),
-        "nutrients_per_serving": [
-            {"name": p["property_type"]["name"], "amount": float(p["property_amount"]),
-             "unit": p["property_type"].get("unit")}
-            for p in r.get("properties") or [] if p.get("property_amount") is not None],
+        "nutrients_per_serving": _properties(r),
     }
+
+
+def _properties(r):
+    return [{"name": p["property_type"]["name"], "amount": float(p["property_amount"]), "unit": p["property_type"].get("unit")}
+            for p in r.get("properties") or [] if p.get("property_amount") is not None]
 
 
 def page(client, recipe_id):
@@ -179,7 +181,7 @@ def page(client, recipe_id):
             "servings_text": r.get("servings_text") or None, "description": r.get("description") or None,
             "source_url": r.get("source_url") or None, "working_minutes": r.get("working_time") or None,
             "waiting_minutes": r.get("waiting_time") or None, "has_picture": bool(r.get("image")),
-            "steps": [s for s in steps if s["text"] or s["ingredients"]]}
+            "properties": _properties(r), "steps": [s for s in steps if s["text"] or s["ingredients"]]}
 
 
 UNIT_KINDS = {"count": ("piece", "clove", "can", "slice", "bunch", "pinch"), "weight": ("g", "kg", "oz", "lb"),

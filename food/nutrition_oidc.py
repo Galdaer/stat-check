@@ -1,9 +1,9 @@
-"""Claude connector sign-in for /mcp, through an OpenID Connect provider.
+"""Sign-in for AI apps at /mcp, through an OpenID Connect provider.
 
-Claude's custom connectors sign in with OAuth, not a fixed header, so /mcp
-uses FastMCP's OIDCProxy: Claude registers with this server (or presents
+Claude and ChatGPT connectors sign in with OAuth, not a fixed header, so /mcp
+uses FastMCP's OIDCProxy: the app registers with this server (or presents
 its published client ID, CIMD), the browser is sent to the provider to log in,
-and this server hands Claude its own token.
+and this server hands the app its own token.
 
 Left unset (no NUTRITION_OIDC_CLIENT_ID), /mcp falls back to the bearer
 token, so a home network and existing setups keep working.
@@ -14,10 +14,13 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-# Only Claude's own callback may register as a client.
-CLAUDE_REDIRECTS = [
+# Where a sign-in may send its result. NUTRITION_OIDC_REDIRECT_URIS adds more,
+# such as an Open WebUI's own address.
+AI_REDIRECTS = [
     "https://claude.ai/api/mcp/auth_callback",
     "https://claude.com/api/mcp/auth_callback",
+    "https://chatgpt.com/connector_platform_oauth_redirect",
+    "https://chatgpt.com/connector/oauth/*",
 ]
 
 # Paths the OAuth flow serves. They and /mcp skip the bearer check; /mcp
@@ -62,7 +65,7 @@ def oidc_settings(env=None) -> Optional[dict]:
         "forward_resource": False,
         "required_scopes": ["openid"],
         "valid_scopes": ["openid", "profile", "email", "offline_access"],
-        "allowed_client_redirect_uris": CLAUDE_REDIRECTS,
+        "allowed_client_redirect_uris": AI_REDIRECTS + env.get("NUTRITION_OIDC_REDIRECT_URIS", "").replace(",", " ").split(),
     }
 
 

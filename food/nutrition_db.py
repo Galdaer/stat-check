@@ -200,6 +200,7 @@ CREATE TABLE IF NOT EXISTS barcodes (
 -- So telling the app twice that something was cooked records it once.
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS client_key text;
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS frozen numeric NOT NULL DEFAULT 0;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS room_temp numeric NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS batches_client_key_idx ON batches(client_key);
 
 -- Plain water. Other drinks are in intake_log with meal 'drink'. Kept apart
@@ -582,7 +583,7 @@ class PostgresStore:
     def list_batches(self, include_finished: bool = False) -> list[dict]:
         rows = self._all(
             """SELECT b.id, b.recipe_id, r.name AS recipe_name, b.cooked_on, b.scale,
-                      b.portions, b.finished, b.frozen,
+                      b.portions, b.finished, b.frozen, b.room_temp,
                       COALESCE((SELECT sum(portions) FROM intake_log i
                                  WHERE i.batch_id = b.id AND i.deleted_at IS NULL), 0)
                         AS portions_logged
@@ -595,6 +596,9 @@ class PostgresStore:
 
     def set_batch_frozen(self, batch_id: int, portions: float) -> None:
         self._all("UPDATE batches SET frozen = %s WHERE id = %s RETURNING id", (portions, batch_id))
+
+    def set_batch_places(self, batch_id: int, frozen: float, room_temp: float) -> None:
+        self._all("UPDATE batches SET frozen = %s, room_temp = %s WHERE id = %s RETURNING id", (frozen, room_temp, batch_id))
 
     def set_batch_finished(self, batch_id: int, finished: bool) -> None:
         self._all("UPDATE batches SET finished = %s WHERE id = %s RETURNING id",

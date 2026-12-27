@@ -429,13 +429,16 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
                 b["name"], verdict, b["amounts"], [n for n, _ in b["ingredients"]], b["key"] in on_plan):
             continue
         age, frozen = (today - b["cooked_on"]).days, b.get("frozen") or 0
-        cold = b["left"] - frozen
+        out = b.get("room_temp") or 0
+        cold = b["left"] - frozen - out
         notes = [f"Cooked {age} days ago. Leftovers keep 3 to 4 days in the fridge, longer if you froze them."] \
-            if age > LEFTOVER_DAYS and cold > 0 else []
+            if age > LEFTOVER_DAYS and cold > 0 else [f"Cooked {age} days ago, so check it before you eat it."] \
+            if age > LEFTOVER_DAYS and out > 0 else []
         notes += rather_not(verdict["avoid"])
         now.append(card(b["key"], b["name"], b["amounts"], short, check=labels(verdict["check"]), notes=notes, avoid=verdict["avoid"],
                         detail=f"{b['left']:g} portion{'' if b['left'] == 1 else 's'} left" + (
-                            "" if not frozen else ", in the freezer" if cold <= 0 else f", {frozen:g} in the freezer"),
+                            "" if not frozen else ", in the freezer" if cold + out <= 0 else f", {frozen:g} in the freezer") + (
+                            "" if not out else ", at room temperature" if cold + frozen <= 0 else f", {out:g} at room temperature"),
                         log={"batch_id": b["batch_id"], "portions": min(1, b["left"])}))
     for item in pantry or []:
         w = [x for x in words(item["food"]) if x not in SNACK_WORDS]

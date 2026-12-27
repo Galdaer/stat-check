@@ -450,7 +450,19 @@ class NutritionService:
     def recipe_page(self, tandoor_id: int) -> dict:
         from tandoor_client import page
 
-        return {**page(self._tandoor(), int(tandoor_id)), "nutrients_old": int(tandoor_id) in self.store.outdated_recipes()}
+        out = page(self._tandoor(), int(tandoor_id))
+        ids = self.store.recipes_for_tandoor([int(tandoor_id)]).get(int(tandoor_id))
+        recipe = self.store.get_recipe(max(ids)) if ids else None
+        # recipe_id is what a cooking of it is recorded under, None until its nutrients are worked out.
+        return {**out, "nutrition": self._recipe_nutrition(recipe, out.pop("properties")), "recipe_id": recipe["id"] if recipe else None,
+                "nutrients_old": int(tandoor_id) in self.store.outdated_recipes()}
+
+    def _recipe_nutrition(self, recipe: Optional[dict], written: list[dict]) -> list[dict]:
+        """One serving, beside their own daily targets. Without a recipe worked
+        out here, whatever is written on the recipe, with nothing to compare."""
+        if not recipe or not recipe["ingredients"]:
+            return [{"label": p["name"], "amount": round(p["amount"], 2), "unit": p["unit"]} for p in written]
+        return self._assessed(self._reference(), self._per_serving(recipe), judge_low=False, own=self._own_targets())
 
     def recipe_units(self) -> dict:
         """What an ingredient can be measured in, spelled the way the recipes already do."""
@@ -793,7 +805,8 @@ class NutritionService:
             for k, v in (m["amounts"] or {}).items():
                 total[k] = total.get(k, 0.0) + v
         return {"meals": [{"meal": m["meal"], "name": m["name"],
-                           "kcal": None if m["amounts"] is None else round(m["amounts"].get("energy_kcal", 0.0))} for m in left],
+                           "kcal": None if m["amounts"] is None else round(m["amounts"].get("energy_kcal", 0.0)),
+                           "amounts": {k: round(v, 2) for k, v in (m["amounts"] or {}).items() if k in NUTRIENT_UNITS}} for m in left],
                 "amounts": {k: round(v, 2) for k, v in total.items() if k in NUTRIENT_UNITS}}
 
     def _idea_cards(self) -> list[dict]:
@@ -895,7 +908,7 @@ class NutritionService:
             recipe = self.store.get_recipe(int(b["recipe_id"]))
             batches.append({
                 "key": self._key(recipe), "batch_id": b["id"], "name": b["recipe_name"], "left": round(b["portions"] - b["portions_logged"], 2),
-                "frozen": home.in_freezer(b), "cooked_on": _as_date(b["cooked_on"]), "amounts": self.batch_portion(full).amounts,
+                "frozen": home.in_freezer(b), "room_temp": home.at_room_temp(b), "cooked_on": _as_date(b["cooked_on"]), "amounts": self.batch_portion(full).amounts,
                 "ingredients": self._batch_names(recipe["ingredients"], full.get("adjustments") or [])})
         recipes = pantry = None
         planned: list[dict] = []
@@ -942,7 +955,7 @@ class NutritionService:
         one set of details, whichever page they were typed on."""
         goal = self.store.weight_goal() or {}
         his = {**home.settings(self.store), **{k: goal[k] for k in self.ABOUT if goal.get(k) is not None}}
-        return {**his, "supplements_daily": bool(his["supplements_daily"]),
+        return {**his, "supplements_daily": bool(his["supplements_daily"]), "medicines_daily": self.records.daily(),
                 "targets_for": self._reference(his).name,
                 "diet_rules": [{"key": k, "name": r.name} for k, r in RULES.items()]}
 
@@ -981,6 +994,12 @@ class NutritionService:
             # The day it was turned on, so it never fills in days before that.
             on = home.settings(self.store)["supplements_daily"] or today().isoformat()
             changes = {**changes, "supplements_daily": on if changes["supplements_daily"] else None}
+        if "medicines_daily" in changes:
+            on = changes["medicines_daily"]
+            if on not in (True, False, None):
+                raise Wrong("medicines_daily is true or false")
+            changes = {k: v for k, v in changes.items() if k != "medicines_daily"}
+            self.records.set_daily(on is not False)
         home.set_settings(self.store, changes)
         if "diet" in changes or "never_eat" in changes:
             self._diet_edits += 1  # nothing worked out under the old rules is used
@@ -1541,13 +1560,18 @@ class NutritionService:
         return sorted(out, key=lambda x: x["name"].casefold())
 
     def cooked(self, key: str, recipe_id: int, portions: float, scale: float = 1.0,
-               cooked_on: Optional[str] = None) -> dict:
+               cooked_on: Optional[str] = None, frozen: float = 0.0, room_temp: float = 0.0) -> dict:
         """Record a cooking from the app, once per key, and say which pantry
-        items it may have used, so they can lower them."""
+        items it may have used, so they can lower them. frozen and room_temp
+        are portions put there; the rest is in the fridge."""
+        if frozen + room_temp > portions + 1e-6:
+            raise Wrong(f"only {portions:g} portions were made")
         day = parse_day(cooked_on)
         if day > today():
             raise Wrong("that day hasn't happened yet")
         batch = self.record_batch(recipe_id, portions, day.isoformat(), scale, client_key=key)
+        if frozen or room_temp:
+            self.store.set_batch_places(batch["batch_id"], frozen, room_temp)
         used: list[dict] = []
         try:
             recipe = self.store.get_recipe(int(recipe_id))
@@ -1823,6 +1847,7 @@ class NutritionService:
                 "portions_left": round(b["portions"] - b["portions_logged"], 2),
                 "finished": b["finished"],
                 "frozen": round(home.in_freezer(b), 2),
+                "room_temp": round(home.at_room_temp(b), 2),
             })
         return out
 

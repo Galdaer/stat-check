@@ -333,3 +333,11 @@ def test_frozen_leftovers_are_not_called_old():
     assert c["detail"] == "2 portions left, in the freezer" and not c["notes"]
     [c] = _build(batches=[{**b, "frozen": 1.0}])["eat_now"]
     assert c["detail"] == "2 portions left, 1 in the freezer" and "Cooked 21 days ago" in c["notes"][0]
+
+
+def test_bread_kept_out_is_not_said_to_be_in_the_fridge():
+    b = {"key": "k", "batch_id": 1, "name": "Bread", "left": 4.0, "cooked_on": date(2026, 12, 1), "ingredients": [("rice flour", "")], "amounts": {}}
+    [c] = _build(batches=[{**b, "room_temp": 4.0}])["eat_now"]
+    assert c["detail"] == "4 portions left, at room temperature" and "fridge" not in c["notes"][0] and "check it" in c["notes"][0]
+    [c] = _build(batches=[{**b, "frozen": 3.0, "room_temp": 1.0}])["eat_now"]
+    assert c["detail"] == "4 portions left, 3 in the freezer, 1 at room temperature"

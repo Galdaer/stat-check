@@ -315,6 +315,16 @@ class TestEditService:
         cook.store.add_recipe("Shortbread", 20, None, None, [{"food_id": CHICKEN["fdcId"], "grams": 2}], tandoor_id=50)
         assert cook.recipe_page(50)["nutrients_old"] is False
 
+    def test_a_page_ends_with_one_servings_nutrition(self, cook):
+        assert cook.recipe_page(50)["nutrition"] == [{"label": "Calories", "amount": 150.0, "unit": "kcal"}]  # what Tandoor says
+        for grams in (999, 200):  # the newest counts
+            cook.store.add_recipe("Shortbread", 20, None, None, [{"food_id": CHICKEN["fdcId"], "grams": grams}], tandoor_id=50)
+        got = {n["key"]: n for n in cook.recipe_page(50)["nutrition"]}
+        newest = max(cook.store.recipes_for_tandoor([50])[50])
+        protein = cook._per_serving(cook.store.get_recipe(newest)).amounts["protein_g"]
+        assert protein > 0 and got["protein_g"]["amount"] == pytest.approx(protein, abs=.01)
+        assert got["protein_g"]["target"] and got["sodium_mg"]["risk_reduction_level"] and "low" not in str([n["flag"] for n in got.values()])
+
     def test_suggestions_read_the_recipe_again(self, cook):
         cook._tandoor_cache = (1e12, [])
         cook.tandoor_edit(50, name="Cookies")

@@ -40,11 +40,12 @@ OIDC_DEFAULT_SCOPES = "openid profile email offline_access"
 GOOGLE_HOST = "accounts.google.com"
 GOOGLE_SCOPES = "openid profile email"
 GOOGLE_AUTHORIZE_PARAMS = {"access_type": "offline", "prompt": "consent"}
-# Where a sign-in may send its result: Claude's connectors, and MCP clients
+# Where a sign-in may send its result: Claude's and ChatGPT's connectors, and MCP clients
 # running on the user's own computer.
 OIDC_DEFAULT_REDIRECTS = (
     "https://claude.ai/api/mcp/auth_callback "
     "https://claude.com/api/mcp/auth_callback "
+    "https://chatgpt.com/connector_platform_oauth_redirect https://chatgpt.com/connector/oauth/* "
     "http://localhost:* http://127.0.0.1:*"
 )
 

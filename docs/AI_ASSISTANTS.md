@@ -57,7 +57,7 @@ This serves Streamable HTTP at `http://localhost:8012/mcp`. It has no authentica
 
 ### Signing in with OIDC (optional)
 
-To reach the server from outside your network, for example as a custom connector in Claude, put it behind an HTTPS reverse proxy and have it sign users in with your own OpenID Connect provider (Authelia, Authentik, Keycloak, Google, ...).
+To reach the server from outside your network, for example as a custom connector in Claude or ChatGPT, put it behind an HTTPS reverse proxy and have it sign users in with your own OpenID Connect provider (Authelia, Authentik, Keycloak, Google, ...).
 
 1. Register a confidential client with your provider, with the redirect URI `https://<your public address>/auth/callback`.
 2. Set these in `.env`. The server refuses to start if only some are set.
@@ -73,7 +73,7 @@ To reach the server from outside your network, for example as a custom connector
 
 An email matches only if your provider's ID token includes it and marks it verified; some providers leave it out. If you're refused, the server's log shows your subject ID, which you can add to the list instead. `*` lets in everyone your provider can sign in, so use it only with a provider that is yours alone.
 
-`MCP_OIDC_SCOPES` replaces the default scopes (`openid profile email offline_access`, without the last for Google, which rejects it). `MCP_OIDC_REDIRECT_URIS` replaces the MCP clients allowed to receive a sign-in, by default Claude and apps on your own computer.
+`MCP_OIDC_SCOPES` replaces the default scopes (`openid profile email offline_access`, without the last for Google, which rejects it). `MCP_OIDC_REDIRECT_URIS` replaces the MCP clients allowed to receive a sign-in, by default Claude, ChatGPT and apps on your own computer. ChatGPT needs its developer mode, and this has not been tried with it yet.
 
 **Testing your provider.** The automated tests sign in through Keycloak and Dex, and Authelia is used daily. Google, Authentik and others haven't been tried. You can test one from your own computer, with no public address or reverse proxy, because providers generally allow `http://localhost`:
 
@@ -89,3 +89,8 @@ This protects the MCP server only. To protect the API on port 8011 as well, set 
 ## Open WebUI and other OpenAPI clients
 
 Point an OpenAPI tool server at `http://<host>:8011/openapi.json`. No MCP server is needed. If you set `HEALTH_API_KEY`, enter it as the bearer token.
+
+Open WebUI can also use an MCP server. In its admin settings, under Integrations, add an MCP connection:
+
+- **On your home network, without sign-in:** the server's address ending in `/mcp`. For the food service, choose Bearer and enter `FOOD_API_TOKEN`.
+- **With sign-in:** choose OAuth 2.1. First allow `https://<your Open WebUI>/oauth/clients/mcp:<Connection ID>/callback` in `MCP_OIDC_REDIRECT_URIS`, which replaces the default list, or in `NUTRITION_OIDC_REDIRECT_URIS` for the food service, which adds to it.

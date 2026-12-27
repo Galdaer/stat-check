@@ -537,11 +537,14 @@ class CookedIn(BaseModel):
     portions: float = Field(gt=0, le=50)
     scale: float = Field(1, gt=0, le=20)
     cooked_on: Optional[Day] = None
+    frozen: float = Field(0, ge=0, le=50)
+    room_temp: float = Field(0, ge=0, le=50)
 
 
 @app.post("/api/cooked")
 def cooked(body: CookedIn) -> dict:
-    return run(get_service().cooked, body.key, body.recipe_id, body.portions, body.scale, body.cooked_on)
+    return run(get_service().cooked, body.key, body.recipe_id, body.portions, body.scale, body.cooked_on,
+               body.frozen, body.room_temp)
 
 
 class FinishedIn(BaseModel):
@@ -653,11 +656,13 @@ class SettingsIn(BaseModel):
     diet: Optional[dict[str, Literal["strict", "prefer", "off"]]] = None  # the whole diet, not one rule
     traces_ok: Optional[bool] = None
     supplements_daily: Optional[bool] = None
+    medicines_daily: Optional[bool] = None
     low_sodium: Optional[bool] = None
     quest_announce: Optional[bool] = None
     dog_name: Optional[str] = Field(None, max_length=60)
     units: Optional[Literal["us", "metric"]] = None
     pages_off: Optional[list[str]] = Field(None, max_length=20)
+    pinned_nutrients: Optional[list[str]] = Field(None, max_length=60)
     weight_note: Optional[bool] = None
     places_off: Optional[list[str]] = Field(None, max_length=200)  # restaurants they don't go to
 

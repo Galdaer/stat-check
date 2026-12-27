@@ -672,6 +672,8 @@ class CookedIn(BaseModel):
     portions: float = Field(gt=0, le=50)
     scale: float = Field(1, gt=0, le=20)
     cooked_on: Optional[Day] = None
+    frozen: float = Field(0, ge=0, le=50)
+    room_temp: float = Field(0, ge=0, le=50)
 
 
 @app.post("/api/cooked")

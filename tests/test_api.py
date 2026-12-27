@@ -452,12 +452,14 @@ class TestSkinTemperature:
 def test_workouts_from_either_table(monkeypatch):
     noon, later = 1_773_158_400, 1_773_240_000
     stored = {"ActivitySummary": {noon: {"activityType": "running", "elapsedDuration": 1800.0, "averageHR": 150.0, "distance": 5000.0},
-                                  noon + 1800: {"activityType": "No Activity"}},
+                                  noon + 1800: {"activityType": "No Activity"},
+                                  noon + 3600: {"activityType": "other", "elapsedDuration": 290.0, "activityName": "Springfield R-R"},
+                                  noon + 7200: {"activityType": "other", "elapsedDuration": 900.0, "activityName": "Arrrr matey"}},
               "Workouts": {later: {"kind": "yoga", "seconds": 3600.0, "distance": 0.0}}}
     monkeypatch.setattr(api.db, "select_rows", lambda table, columns, **k: [
         {"time_ns": t * 10**9, **{c: row.get(c) for c in columns}} for t, row in stored[table].items()])
     got = api.get_health_workouts(days=30).workouts
-    assert [(w.kind, w.seconds, w.distance_m, w.average_hr) for w in got] == [("yoga", 3600.0, None, None), ("running", 1800.0, 5000.0, 150.0)]
+    assert [(w.kind, w.seconds, w.distance_m, w.average_hr) for w in got] == [("yoga", 3600.0, None, None), ("other", 900.0, None, None), ("running", 1800.0, 5000.0, 150.0)]
 
 
 class TestDrift:

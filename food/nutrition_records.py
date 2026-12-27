@@ -4,7 +4,8 @@ finger-stick glucose.
 A record and nothing more. It never says what a result means beyond the lab's
 own range, and never advises on a dose, a medicine or what to eat for a
 reading. A medicine counts as taken unless they say it wasn't, or it's only
-for when it's needed.
+for when it's needed. They can turn that off, and then a day counts only once
+they tick it.
 No network here.
 """
 
@@ -29,6 +30,12 @@ CREATE TABLE IF NOT EXISTS medicines (
 );
 -- Only the days one wasn't taken.
 CREATE TABLE IF NOT EXISTS medicine_missed (
+    medicine_id  integer NOT NULL REFERENCES medicines(id),
+    day          date NOT NULL,
+    PRIMARY KEY (medicine_id, day)
+);
+-- Days they ticked themselves. Only looked at for days when nothing was ticked for them.
+CREATE TABLE IF NOT EXISTS medicine_ticked (
     medicine_id  integer NOT NULL REFERENCES medicines(id),
     day          date NOT NULL,
     PRIMARY KEY (medicine_id, day)
@@ -67,7 +74,7 @@ CREATE TABLE IF NOT EXISTS glucose_readings (
     deleted_at  timestamptz
 );
 """
-TABLES = ("medicines", "medicine_missed", "symptoms", "lab_results", "glucose_readings")
+TABLES = ("medicines", "medicine_missed", "medicine_ticked", "symptoms", "lab_results", "glucose_readings")
 KINDS = {"symptoms": "symptoms", "labs": "lab_results", "glucose": "glucose_readings"}
 MOMENTS = ("fasting", "before", "after", "other")
 MG_PER_MMOL = 18.018
@@ -127,14 +134,15 @@ class Records:
         q, d = self.store._all, self.today()
         labs = [{**_iso(r), "compared": compared(r["value"], r["low"], r["high"])}
                 for r in q("SELECT id, test, value, unit, low, high, day FROM lab_results WHERE deleted_at IS NULL ORDER BY day DESC, id DESC")]
+        missed = self._missed(d - timedelta(days=30), d)
+        out = {(m["id"], m["day"]) for m in missed}
         return {
-            "today": d.isoformat(),
-            "medicines": [_iso(r) for r in q("""SELECT m.id, m.name, m.how, m.since, m.as_needed, (x.day IS NULL AND NOT m.as_needed) AS taken FROM medicines m
-                LEFT JOIN medicine_missed x ON x.medicine_id = m.id AND x.day = %s WHERE m.stopped_on IS NULL ORDER BY m.id""", (d,))],
+            "today": d.isoformat(), "daily": self.daily(),
+            "medicines": [{**_iso(r), "taken": not r["as_needed"] and (r["id"], d) not in out} for r in q(
+                "SELECT id, name, how, since, as_needed FROM medicines WHERE stopped_on IS NULL ORDER BY id")],
             "stopped": [_iso(r) for r in q("""SELECT id, name, how, since, stopped_on FROM medicines
                 WHERE stopped_on IS NOT NULL ORDER BY stopped_on DESC, id DESC LIMIT 50""")],
-            "missed": [_iso(r) for r in q("""SELECT m.id, m.name, x.day FROM medicine_missed x JOIN medicines m ON m.id = x.medicine_id
-                WHERE x.day >= %s ORDER BY x.day DESC, m.name""", (d - timedelta(days=30),))],
+            "missed": [_iso(m) for m in missed],
             "symptoms": [_iso(r) for r in q("""SELECT id, what, how_bad, day, note FROM symptoms
                 WHERE deleted_at IS NULL AND day >= %s ORDER BY day DESC, id DESC""", (d - timedelta(days=SYMPTOM_DAYS),))],
             "labs": labs, "range": self.range(),
@@ -165,6 +173,45 @@ class Records:
                                     (datetime.now(timezone.utc) - timedelta(days=STILL_TRACKING),)))
 
     # medicines ----------------------------------------------------------
+    def _by_hand(self) -> list[tuple[date, Optional[date]]]:
+        """The days they tick medicines themselves: from, and up to but not on. The last can be open."""
+        return [(date.fromisoformat(a), date.fromisoformat(b) if b else None) for a, b in self.store.food_settings().get("medicines_by_hand") or []]
+
+    def daily(self) -> bool:
+        """Whether a medicine is ticked for them each day."""
+        spans = self._by_hand()
+        return not spans or spans[-1][1] is not None
+
+    def set_daily(self, on: bool) -> None:
+        """From today. Days before it stay as they were."""
+        if on == self.daily():
+            return
+        spans, d = self._by_hand(), self.today()
+        if not on:
+            spans.append((d, None))
+        else:
+            a, _ = spans.pop()
+            if a < d:
+                spans.append((a, d))
+        self.store.set_food_setting("medicines_by_hand", [[a.isoformat(), b.isoformat() if b else None] for a, b in spans] or None)
+
+    def _missed(self, start: date, end: date) -> list[dict]:
+        """Each medicine and day that doesn't count as taken, newest first."""
+        q = self.store._all
+        out = {(r["id"], r["day"]): r for r in q("""SELECT m.id, m.name, x.day FROM medicine_missed x JOIN medicines m ON m.id = x.medicine_id
+            WHERE x.day BETWEEN %s AND %s""", (start, end))}
+        spans = self._by_hand()
+        if spans:
+            ticked = {(r["medicine_id"], r["day"]) for r in q("SELECT medicine_id, day FROM medicine_ticked WHERE day BETWEEN %s AND %s", (start, end))}
+            for m in q("SELECT id, name, since FROM medicines WHERE stopped_on IS NULL AND NOT as_needed"):
+                for a, b in spans:
+                    day = max(a, start, m["since"] or a)
+                    while day <= end and (b is None or day < b):
+                        if (m["id"], day) not in ticked:
+                            out.setdefault((m["id"], day), {"id": m["id"], "name": m["name"], "day": day})
+                        day += timedelta(days=1)
+        return sorted(sorted(out.values(), key=lambda r: r["name"]), key=lambda r: r["day"], reverse=True)
+
     def save_medicine(self, name: str, how: str = "", since: Optional[str] = None, medicine_id: Optional[int] = None,
                       as_needed: bool = False) -> dict:
         v = (_text(name, 80, "The name"), _text(how, 160, "How you take it", False), _day(since, self.today(), "The first day") if since else None, bool(as_needed))
@@ -185,8 +232,9 @@ class Records:
         d = _day(day, self.today())
         if not self.store._one("SELECT id FROM medicines WHERE id = %s", (medicine_id,)):
             raise Missing("That medicine isn't on your list.")
-        self.store._all("DELETE FROM medicine_missed WHERE medicine_id = %s AND day = %s RETURNING day" if taken else
-                        "INSERT INTO medicine_missed (medicine_id, day) VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING day", (medicine_id, d))
+        add, drop = ("medicine_ticked", "medicine_missed") if taken else ("medicine_missed", "medicine_ticked")
+        self.store._all(f"INSERT INTO {add} (medicine_id, day) VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING day", (medicine_id, d))
+        self.store._all(f"DELETE FROM {drop} WHERE medicine_id = %s AND day = %s RETURNING day", (medicine_id, d))
         return {"id": medicine_id, "day": d.isoformat(), "taken": taken}
 
     # the rest -----------------------------------------------------------

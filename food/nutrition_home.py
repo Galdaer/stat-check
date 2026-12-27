@@ -13,6 +13,7 @@ import secrets
 from datetime import date, timedelta
 from typing import Any, Callable, Mapping, Optional
 
+from nutrition_core import NUTRIENT_KEYS
 from nutrition_diet import RULES, at, clean_diet
 from nutrition_dri import STATUS
 from nutrition_units import UNITS
@@ -42,7 +43,7 @@ NUMBERS = {  # key: (lowest, highest)
 DEFAULTS: dict[str, Any] = {"water_goal_ml": None, "sex": None, "status": None, "birth_year": None, "height_in": None,
                             "resting_kcal": None, "gain_kcal": None,
                             "protein_low_g": None, "protein_high_g": None, "never_eat": [], "traces_ok": False,
-                            "supplements_daily": False, "quest_announce": False, "low_sodium": False, "dog_name": None, "units": "us", "pages_off": [], "weight_note": True,
+                            "supplements_daily": False, "quest_announce": False, "low_sodium": False, "dog_name": None, "units": "us", "pages_off": [], "pinned_nutrients": [], "weight_note": True,
                             "places_off": [], "own_places": [],
                             # nutrition_db writes this at the first start: off for a new
                             # install, both strict for one from before the setting. So a
@@ -82,6 +83,10 @@ def set_settings(store: Any, given: dict) -> dict:
             if value not in ("male", "female"):
                 raise Wrong("sex should be male or female; the equations have only those two")
             clean[key] = value
+        elif key == "pinned_nutrients":
+            if not set(value) <= set(NUTRIENT_KEYS):
+                raise Wrong("pinned_nutrients should be nutrient keys, such as protein_g")
+            clean[key] = list(dict.fromkeys(value))
         elif key == "pages_off":
             if set(value) - set(PAGES):
                 raise Wrong(f"pages_off can have: {', '.join(PAGES)}")
@@ -223,6 +228,12 @@ def ingredient_names(recipe: dict) -> list[dict]:
 def in_freezer(batch: dict) -> float:
     """Portions still in the freezer. Eaten ones come out of the fridge first."""
     return min(float(batch.get("frozen") or 0), max(0.0, float(batch["portions"]) - float(batch["portions_logged"])))
+
+
+def at_room_temp(batch: dict) -> float:
+    """Portions kept out, such as bread or cookies. What's eaten comes from the fridge first, then from these."""
+    left = max(0.0, float(batch["portions"]) - float(batch["portions_logged"]))
+    return min(float(batch.get("room_temp") or 0), left - in_freezer(batch))
 
 
 def take_logged(logged: list[dict], meal: str, names: list[str], loose: bool = False) -> Optional[dict]:

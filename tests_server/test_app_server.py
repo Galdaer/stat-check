@@ -352,19 +352,19 @@ class TestGoalWords:
         w = self.say()
         assert w["title"] == "Eat about 2,940 calories a day"
         assert w["lead"] == "To gain about 0.7 lb a week, with at least 104 g of protein."
-        assert "first estimate" in w["lines"][0] and "150 lb is about 10 weeks away" in w["lines"][1]
-        assert "tell your doctor" in w["lines"][2] and w["learning"]["bars"][0]["have"] == 1
+        assert "first estimate" in w["about"][0] and "150 lb is about 10 weeks away" in w["about"][1]
+        assert "tell your doctor" in w["about"][2] and w["learning"]["bars"][0]["have"] == 1
 
     def test_the_doctor_line_can_be_turned_off(self):
         got = {"goal": self.GOAL, "plan": {**self.PLAN, "underweight": True}, "days": []}
-        assert any("tell your doctor" in x for x in core.goal_words(got)["lines"])
-        lines = core.goal_words({**got, "weight_note": False})["lines"]
+        assert any("tell your doctor" in x for x in core.goal_words(got)["about"])
+        lines = core.goal_words({**got, "weight_note": False})["about"]
         assert not any("doctor" in x for x in lines) and any("healthy range" in x for x in lines)
 
     def test_the_goal_in_kilograms(self):
         w = core.goal_words({"goal": {**self.GOAL, "target_lb": 160}, "plan": {**self.PLAN, "lb_per_week": 0.33, "weeks_left": 9}, "days": [], "units": "metric"})
-        assert "gain about 0.15 kg a week" in w["lead"] and any("72.6 kg is about 9 weeks" in x for x in w["lines"])
-        assert not [x for x in [w["lead"], w["trend"], *w["lines"]] if x and " lb" in x]
+        assert "gain about 0.15 kg a week" in w["lead"] and any("72.6 kg is about 9 weeks" in x for x in w["about"])
+        assert not [x for x in [w["lead"], w["trend"], *w["lines"], *w["about"]] if x and " lb" in x]
 
     def test_no_goal_and_old_weight(self):
         assert core.goal_words({"goal": None, "plan": None, "days": []})["title"] == "Set a weight goal"
@@ -375,12 +375,12 @@ class TestGoalWords:
         w = self.say({"burn_from": "your food and weight", "progress": "unclear", "learning": {"ready": True},
                       "trend": {"ready": True, "low": -0.31, "high": 1.2}})
         assert w["trend"].startswith("Each week, probably between 0.3 lb down and 1.2 lb up.") and w["learning"] is None
-        assert "your own food and weight" in w["lines"][0]
+        assert "your own food and weight" in w["about"][0]
 
     def test_the_watch_is_named_with_its_doubt(self):
         w = core.goal_words({"goal": self.GOAL, "plan": {**self.PLAN, "burn_from": "your watch"}, "days": [],
                              "watch": {"usual": 2370, "week": 2490}})
-        assert "2,370 a day over the last 4 weeks, and 2,490 over the last 7 days" in w["lines"][0] and "often off" in w["lines"][0]
+        assert "2,370 a day over the last 4 weeks, and 2,490 over the last 7 days" in w["about"][0] and "often off" in w["about"][0]
 
     def test_missing_food_is_said(self):
         assert "missing from the log" in self.say({"log_short": True})["lines"][0]

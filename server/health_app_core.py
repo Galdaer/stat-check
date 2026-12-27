@@ -153,7 +153,7 @@ def targets(stat: Callable, food: Callable, today: str) -> dict:
         got = {}
     plan = got.get("plan") or {}
     last = {"last_lb": got["days"][-1]["lb"] if got.get("days") else None, "units": theirs.get("units", "us"),
-            "pages_off": theirs.get("pages_off", [])}
+            "pages_off": theirs.get("pages_off", []), "pinned_nutrients": theirs.get("pinned_nutrients", [])}
     if plan.get("calories"):
         return {**goal_targets(stat, theirs, got["goal"]["kind"], plan, today, got.get("watch")), **last}
     out = {"kcal": None, "resting": theirs["resting_kcal"], "gain": theirs["gain_kcal"] or 0, "active": None, "usual": None,
@@ -269,15 +269,16 @@ def goal_words(got: dict) -> dict:
     goal, plan, units = got["goal"], got["plan"], got.get("units", "us")
     if goal is None:
         return {"title": "Set a weight goal", "lead": "Gain, maintain or lose. The app works out the calories and protein "
-                "for it, and corrects them as you log food and weight.", "lines": [], "trend": None, "learning": None}
+                "for it, and corrects them as you log food and weight.", "lines": [], "about": [], "trend": None, "learning": None}
     if plan["status"] == "needs_weight":
         last = got["days"][-1]["date"] if got["days"] else None
         when = f"Your last weigh-in was {date.fromisoformat(last):%B} {date.fromisoformat(last).day}, which is too old " \
             "to work from." if last else "There are no weigh-ins yet."
-        return {"title": "Log your weight to start", "lead": when, "lines": [], "trend": None, "learning": None}
+        return {"title": "Log your weight to start", "lead": when, "lines": [], "about": [], "trend": None, "learning": None}
     rate, status = plan["lb_per_week"], plan["status"]
     aim = f"gain about {_weight(rate, units)} a week" if rate > 0 else f"lose about {_weight(rate, units)} a week" if rate < 0 else "hold your weight"
-    lines = []
+    lines: list[str] = []  # what changes what they do, on the page itself
+    about: list[str] = []  # where the numbers come from, behind an (i)
     if status == "reached":
         lines.append(f"You've reached {_weight(goal['target_lb'], units)}, so these calories hold you there. Set a new goal to keep going.")
     if status == "stopped":
@@ -289,24 +290,24 @@ def goal_words(got: dict) -> dict:
                      f"from the log. These calories come from {plan['burn_from']} until that's fixed.")
     elif plan["burn_from"] == "your watch":
         w = got["watch"]
-        lines.append(f"Your watch has you burning about {w['usual']:,} a day over the last 4 weeks"
+        about.append(f"Your watch has you burning about {w['usual']:,} a day over the last 4 weeks"
                      + (f", and {w['week']:,} over the last 7 days" if w["week"] else "")
                      + f". Watches are often off, so it could really be anywhere from {plan['burn_low']:,} to {plan['burn_high']:,}.")
     elif plan["burn_from"] == "an equation":
-        lines.append(f"This is a first estimate. An equation puts what you burn at about {plan['burn']:,} a day, but it "
+        about.append(f"This is a first estimate. An equation puts what you burn at about {plan['burn']:,} a day, but it "
                      f"could be anywhere from {plan['burn_low']:,} to {plan['burn_high']:,}.")
     else:
-        lines.append(f"Going by your own food and weight, you burn about {plan['burn']:,} a day, probably between "
+        about.append(f"Going by your own food and weight, you burn about {plan['burn']:,} a day, probably between "
                      f"{plan['burn_low']:,} and {plan['burn_high']:,}.")
     if plan["weeks_left"]:
         n = plan["weeks_left"]
-        lines.append(f"At that rate, {_weight(goal['target_lb'], units)} is about {n} week{'' if n == 1 else 's'} away.")
+        about.append(f"At that rate, {_weight(goal['target_lb'], units)} is about {n} week{'' if n == 1 else 's'} away.")
     if plan["underweight"]:
-        lines.append(f"The healthy range for your height starts at about {_weight(plan['healthy_from_lb'], units)}."
+        about.append(f"The healthy range for your height starts at about {_weight(plan['healthy_from_lb'], units)}."
                      + (" If you've lost weight without trying to, tell your doctor." if got.get("weight_note", True) else ""))
     if goal["kind"] == "gain" and not goal["trains"]:
-        lines.append("Without strength training, more of what you gain will be fat.")
-    lines.append("On days you move more than usual, the target on Today goes up by what your watch counts.")
+        about.append("Without strength training, more of what you gain will be fat.")
+    about.append("On days you move more than usual, the target on Today goes up by what your watch counts.")
     t, s = plan["trend"], plan["learning"]
     trend = f"{t['weighins']} of the {t['weighins_needed']} weigh-ins a trend needs, over at least two weeks." if not t["ready"] \
         else f"Each week, probably between {_moving(t['low'], units)} and {_moving(t['high'], units)}. {GOING[plan['progress']]}"
@@ -315,7 +316,7 @@ def goal_words(got: dict) -> dict:
         "bars": [{"label": "Days you weighed in", "have": s["weighins"], "need": s["weighins_needed"]},
                  {"label": "Finished days of food", "have": s["food_days"], "need": s["food_days_needed"]}]}
     return {"title": f"Eat about {plan['calories']:,} calories a day",
-            "lead": f"To {aim}, with at least {plan['protein_g']:.0f} g of protein.", "lines": lines, "trend": trend,
+            "lead": f"To {aim}, with at least {plan['protein_g']:.0f} g of protein.", "lines": lines, "about": about, "trend": trend,
             "learning": learning}
 
 

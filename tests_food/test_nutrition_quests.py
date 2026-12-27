@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../food"))
 import nutrition_fill as filling  # noqa: E402
 import nutrition_quests as q  # noqa: E402
 import nutrition_service as service_module  # noqa: E402
+import pytest  # noqa: E402
 from nutrition_core import NUTRIENT_KEYS  # noqa: E402
 from nutrition_alike import Relatives  # noqa: E402
 from nutrition_dri import reference  # noqa: E402
@@ -307,9 +308,16 @@ class TestPlanned:
         got = svc.get_day(TUE.isoformat(), by_food=True)["planned"]
         assert [(m["name"], m["kcal"]) for m in got["meals"]] == [("3 boiled eggs", 232), ("Pizza night", None)]
         assert got["amounts"]["protein_g"] == 18.9
+        assert [m["amounts"].get("protein_g") for m in got["meals"]] == [18.9, None]
         svc.log_intake(TUE.isoformat(), "lunch", food_id=service_module.BOILED_EGG, grams=150)
         got = svc.get_day(TUE.isoformat(), by_food=True)["planned"]
         assert [m["name"] for m in got["meals"]] == ["Pizza night"] and got["amounts"] == {}
+
+    def test_nutrients_can_be_pinned(self, svc):  # noqa: F811
+        assert svc.food_settings()["pinned_nutrients"] == []
+        assert svc.set_food_settings({"pinned_nutrients": ["iron_mg", "fiber_g", "iron_mg"]})["pinned_nutrients"] == ["iron_mg", "fiber_g"]
+        with pytest.raises(ValueError, match="nutrient keys"):
+            svc.set_food_settings({"pinned_nutrients": ["gold"]})
 
     def test_only_for_today_and_never_for_chat(self, svc, monkeypatch):  # noqa: F811
         self.plan(svc, monkeypatch, ("Lunch", "3 boiled eggs"))

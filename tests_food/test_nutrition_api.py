@@ -289,7 +289,13 @@ class TestOidc:
         assert s["base_url"] == "https://food.example.com"
         assert s["verify_id_token"] is True
         assert s["forward_resource"] is False
-        assert s["allowed_client_redirect_uris"] == oidc.CLAUDE_REDIRECTS
+        assert s["allowed_client_redirect_uris"] == oidc.AI_REDIRECTS
+        assert all(u.startswith(("https://claude.", "https://chatgpt.com/")) for u in oidc.AI_REDIRECTS)
+
+    def test_another_app_can_be_allowed(self):
+        webui = "https://ai.example.com/oauth/clients/mcp:food/callback"
+        s = oidc.oidc_settings({**OIDC_ENV, "NUTRITION_OIDC_REDIRECT_URIS": webui})
+        assert s["allowed_client_redirect_uris"] == oidc.AI_REDIRECTS + [webui]
 
     @pytest.mark.parametrize("path,owned", [
         ("/mcp", True), ("/mcp/", True), ("/authorize", True), ("/token", True),
@@ -584,6 +590,9 @@ class MemoryStore:
 
     def set_batch_frozen(self, bid, portions):
         self.batches[bid]["frozen"] = portions
+
+    def set_batch_places(self, bid, frozen, room_temp):
+        self.batches[bid].update(frozen=frozen, room_temp=room_temp)
 
     def set_batch_finished(self, bid, finished):
         self.batches[bid]["finished"] = finished
