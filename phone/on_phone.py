@@ -126,6 +126,8 @@ def _answer(verb: str, path: str, body: Optional[dict]) -> dict:
         status, out = 500, {"detail": WENT_WRONG}
     finally:
         core.WINS.reset(token)
+    if verb == "POST" and at.path.strip("/") == "phone-health" and status < 400:
+        _food.get_service().forget_readings()  # or a new weigh-in would show up to half a minute later
     return {"status": status, "body": out, "won": won[-1] if won else None}
 
 

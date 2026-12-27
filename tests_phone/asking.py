@@ -9,7 +9,9 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 WHICH, OUT = sys.argv[1], sys.argv[2]
@@ -24,7 +26,7 @@ if PHONE:
         json.loads(on_phone.ask(verb, path, json.dumps(body) if body is not None else "")))
 else:
     os.environ.update(DATABASE_BACKEND="postgres", HEALTH_METRICS_TZ=TZ, HEALTH_APP_TZ=TZ, NUTRITION_TZ=TZ, NUTRITION_API_TOKEN="t",
-                      HEALTH_API_KEY="", HEALTH_APP_OIDC_ISSUER="https://none.invalid", RESTAURANT_CHARTS="off")
+                      HEALTH_API_KEY="", HEALTH_APP_OIDC_ISSUER="https://none.invalid", RESTAURANT_CHARTS="off", STAT_CHECK_DATA=str(Path(OUT).parent))
     from fastapi.testclient import TestClient
 
     import app_api
@@ -118,6 +120,23 @@ ask("PUT", "settings", {"pinned_nutrients": ["x"]})
 ask("POST", "weight", {"key": key(5), "weight_lb": 150.5, "date": day})
 ask("POST", "weight", {"key": key(6), "weight_lb": 2000, "date": day})
 food_api.get_service()._read_ideas(False)  # the diet changed
+noon = int(datetime.combine(datetime.fromisoformat(day).date() - timedelta(days=95), datetime.min.time(), ZoneInfo(TZ)).timestamp()) + 43_200
+sent = {"first": str(datetime.fromisoformat(day).date() - timedelta(days=98)), "last": str(datetime.fromisoformat(day).date() - timedelta(days=92)),
+        "days": [{"day": str(datetime.fromisoformat(day).date() - timedelta(days=95)), "steps": 8000, "resting": 58, "active_kcal": 400, "total_kcal": 2200}],
+        "nights": [{"start": noon - 50_000, "end": noon - 22_000, "stages": [[noon - 50_000, noon - 40_000, "light"], [noon - 40_000, noon - 30_000, "deep"], [noon - 30_000, noon - 22_000, "rem"]]}],
+        "hrv": [[noon - 45_000, 41.5], [noon - 25_000, 48.0]], "weight": [[noon, 70.2]], "fat": [[noon + 5, 21.0]], "glucose": [[noon, 101]],
+        "pressure": [{"at": noon, "systolic": 118, "diastolic": 76, "pulse": 61, "posture": "sitting"}],
+        "workouts": [{"start": noon + 3600, "end": noon + 5400, "kind": "running", "meters": 5000, "average": 140}]}
+ask("GET", "phone-health")
+ask("POST", "phone-health", sent)  # before it's turned on
+ask("PUT", "phone-health", {"on": True})
+ask("POST", "phone-health", sent)
+ask("POST", "phone-health", sent)  # the same again is stored once
+ask("POST", "phone-health", {**sent, "weight": [[noon, 9000]]})
+food_api.get_service().forget_readings()  # a server shows them within half a minute
+ask("GET", "phone-health")
+ask("GET", "heart")
+ask("GET", "records")
 for path in ("suggestions", "settings", "food", "today", "quests", "goal", "nothing-here"):
     ask("GET", path)
 Path(OUT).write_text(json.dumps(answers))

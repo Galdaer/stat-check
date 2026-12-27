@@ -16,7 +16,7 @@ import pytest
 HERE = Path(__file__).parent
 PG = {"host": os.environ.get("POSTGRES_HOST", "127.0.0.1"), "port": os.environ.get("POSTGRES_PORT", "5432"),
       "user": os.environ.get("POSTGRES_USER", "postgres"), "password": os.environ.get("POSTGRES_PASSWORD", "test")}
-WHEN = {"generated_at", "loaded_at", "created_at", "updated_at", "fired_at", "at", "logged_at", "saved_at", "time"}
+WHEN = {"generated_at", "loaded_at", "last", "sent", "created_at", "updated_at", "fired_at", "at", "logged_at", "saved_at", "time"}
 
 
 def run(which, to, *more, **env):
@@ -46,6 +46,10 @@ def both(tmp_path_factory):
 def differences(a, b, where=""):
     if isinstance(a, dict) and isinstance(b, dict) and a.keys() == b.keys():
         return [d for k in a if k not in WHEN for d in differences(a[k], b[k], f"{where}.{k}")]
+    if where.endswith(".week.points"):  # the last seven days, so the oldest can leave between the two
+        both = {x["at"] for x in a} & {x["at"] for x in b}
+        assert len(both) >= max(len(a), len(b)) - 1
+        a, b = ([x for x in side if x["at"] in both] for side in (a, b))
     if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
         return [d for i, (x, y) in enumerate(zip(a, b)) for d in differences(x, y, f"{where}[{i}]")]
     if type(a) in (int, float) and type(b) in (int, float):
@@ -63,10 +67,12 @@ def test_every_answer_is_the_same(both):
 
 def test_they_were_really_answered(both):
     """Two versions that both fail would agree as well."""
-    refused = [a["asked"] for a in both[1] if a["status"] >= 400]
+    refused = [a["asked"] for a in both[1] if a["status"] >= 400 and a["status"] != 409]
     needs_words = {"GET restaurant", "GET foods", "GET shopping/prices"}
-    assert all(asked in needs_words or any(x in asked for x in ("metric=no", "period=5", "q=o", '"ml": 0', '"key": "x"', '"tired": 7', "nope", '["x"]', "2000", "nothing-here", "devices", "recipe/12345"))
+    assert all(asked in needs_words or any(x in asked for x in ("metric=no", "period=5", "q=o", '"ml": 0', '"key": "x"', '"tired": 7', "nope", '["x"]', "2000", "nothing-here", "devices", "recipe/12345", "9000"))
                for asked in refused), refused
     assert [a["status"] for a in both[1]].count(500) == 0
+    turned_away = [a["status"] for a in both[1] if a["asked"].startswith("POST phone-health")]
+    assert turned_away == [409, 200, 200, 422]
     assert "Not Found" not in json.dumps([a["got"] for a in both[1] if a["status"] < 400]), "a page asked for a part that isn't there"
     assert [a["won"] for a in both[1]] == [a["won"] for a in both[0]]

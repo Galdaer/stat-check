@@ -27,6 +27,11 @@ the parts it uses: FastAPI, pydantic, and PostgreSQL's driver on top of SQLite. 
 docker compose exec -T stat-check python - < phone/pack_foods.py > foods.json.gz
 ```
 
+## Watches, rings and scales
+
+They come from the phone's own health store, such as Health Connect. Send them to `phone-health` as an app would to a
+server: see [OTHER_DEVICES.md](OTHER_DEVICES.md).
+
 ## What doesn't work there yet
 
 - Reading a restaurant's chart, and pictures and logos

@@ -731,6 +731,11 @@ class NutritionService:
         except Exception as e:  # noqa: BLE001 - the page looks for itself
             log.info("no food ideas at start: %s", type(e).__name__)
 
+    def forget_readings(self) -> None:
+        """Ask for the weigh-ins and calories burned again, once new ones are in."""
+        self._scale_cache = (0.0, self._scale_cache[1]) if self._scale_cache else None
+        self._burn_cache = (0.0, self._burn_cache[1])
+
     def forget_tandoor(self) -> None:
         """Read the recipes again, after a new token or recipe."""
         self._tandoor_edits += 1
