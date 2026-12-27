@@ -1,5 +1,7 @@
 *
 !main.py
+!kept.py
+!demo/generate_demo_data.py
 !requirements.txt
 !api
 !food

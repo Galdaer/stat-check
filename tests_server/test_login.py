@@ -38,6 +38,7 @@ def api():
         conn.execute(f"DROP DATABASE IF EXISTS {db} WITH (FORCE)")
         conn.execute(f"CREATE DATABASE {db}")
     import app_api as module
+    module.accounts._ready = False  # its tables went with the last database
     yield module
     with psycopg.connect(**where) as conn:
         conn.execute(f"DROP DATABASE IF EXISTS {db} WITH (FORCE)")
@@ -230,7 +231,7 @@ def second(app, api):
     assert "<svg" in r.text and f"secret={secret}" in r.text
     ticket = ticket_in(r)
     assert app.post("/setup/second-step", data={"ticket": ticket, "code": "000000", "do": "add"}).status_code == 403
-    assert "is on" in app.post("/setup/second-step", data={"ticket": ticket, "code": now_code(secret, -1), "do": "add"}).text
+    assert app.post("/setup/second-step", data={"ticket": ticket, "code": now_code(secret, -1), "do": "add"}).headers["location"] == "/settings/start"
     assert app.post("/setup/second-step", data={"ticket": ticket, "code": now_code(secret), "do": "add"}).status_code == 410
     return app, secret
 
@@ -374,7 +375,7 @@ c = TestClient(api.app, client=("10.0.0.2", 1))
 for method, headers in (("GET", {}), ("PUT", {"Sec-Fetch-Site": "same-origin"})):
     print(c.request(method, "/api/settings", headers={"Remote-User": "sam", **headers}, json={}).status_code)
 """], cwd=Path(api_file()).parent, capture_output=True, text=True,
-                             env={**os.environ, "HEALTH_APP_PROXY_IP": "10.0.0.2", "HEALTH_APP_ALLOWED_USERS": "sam"})
+                             env={**os.environ, "PYTHONPATH": str(Path(api_file()).parents[1]), "HEALTH_APP_PROXY_IP": "10.0.0.2", "HEALTH_APP_ALLOWED_USERS": "sam"})
         assert run.stdout.split() == ["403", "403"], run.stdout + run.stderr[-500:]
 
     def test_an_authenticator_cannot_be_swapped_without_its_code(self, ready):

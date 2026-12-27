@@ -1,0 +1,215 @@
+"""Settings in a browser: who gets in, that only their own forms count, and what each page sends."""
+import re
+import time
+
+import pytest
+
+import accounts as accounts_mod
+import kept
+from health_app_core import Upstream
+from test_login import NAME, PASSWORD, api, app, ready, sign_in  # noqa: F401  (fixtures)
+
+class Food:
+    """The food service's settings and connections, remembering what it is sent."""
+
+    def __init__(self):
+        self.sent, self.refuse = [], ""
+        self.settings = {"units": "us", "sex": None, "birth_year": 1990, "height_in": 70.5, "status": None, "diet": {"gluten": "strict"},
+                         "diet_rules": [{"key": "gluten", "name": "Gluten-free"}, {"key": "egg", "name": "No eggs"}], "traces_ok": False,
+                         "low_sodium": True, "never_eat": ["<b>okra</b>"], "pages_off": ["quests"]}
+        self.kroger = {"id": "kroger", "name": "Kroger", "what": "Prices", "set": False, "from_app": True, "next": "Now choose your store.", "fields": [
+            {"key": "client_id", "label": "Client ID", "set": True, "value": None}, {"key": "location_id", "label": "Store number", "set": False, "value": None}]}
+
+    def __call__(self, method, path, params, body):
+        if method != "GET":
+            if self.refuse:
+                raise Upstream(400, self.refuse)
+            self.sent.append((method, path, body))
+        if path.endswith("/stores"):
+            return {"stores": [{"id": "01234567", "name": "Kroger", "address": "1 Main St"}]}
+        if path.endswith("/test"):
+            return {"ok": False, "said": "Kroger refused that."}
+        return {"connections": [self.kroger], "can_save": True} if path == "/api/connections" else self.settings
+
+
+@pytest.fixture
+def food(api, monkeypatch):  # noqa: F811
+    fake = Food()
+    monkeypatch.setattr(api.pages, "food", fake)
+    monkeypatch.delenv("STAT_CHECK_DEMO", raising=False)
+    return fake
+
+
+@pytest.fixture
+def browser(ready, food):  # noqa: F811
+    r = ready.post("/settings/sign-in", data={"name": NAME, "password": PASSWORD})
+    assert r.status_code == 303
+    return ready
+
+
+def mark(browser, page="/settings"):
+    return re.search(r"name=mark value=(\w+)", browser.get(page).text)[1]
+
+
+def post(browser, page, **data):
+    return browser.post(page, data={"mark": mark(browser), **data})
+
+
+class TestWhoGetsIn:
+    def test_every_page_asks_a_stranger_to_sign_in(self, ready, api, food):  # noqa: F811
+        for path in api.pages.PATHS - {"/settings/sign-in", "/settings/sign-out", "/settings/keys/stores", "/settings/demo"}:
+            r = ready.get(path)
+            assert r.status_code == 401 and "Password" in r.text and "okra" not in r.text, path
+        for path in api.pages.PATHS - {"/settings/sign-in", "/settings/sign-out", "/settings", "/settings/start", "/settings/done"}:
+            assert ready.post(path, data={"do": "start", "mark": "x"}).status_code == 401, path
+        assert food.sent == []
+
+    def test_before_there_is_an_account_it_leads_to_setup(self, app, food):  # noqa: F811
+        assert app.get("/settings").headers["location"] == "/setup"
+
+    def test_wrong_passwords_are_counted_with_the_apps(self, ready, food):  # noqa: F811
+        tries = [ready.post("/settings/sign-in", data={"name": NAME, "password": "nope"}).status_code for _ in range(7)]
+        assert tries == [403] * 6 + [429]
+        assert ready.post("/settings/sign-in", data={"name": NAME, "password": PASSWORD}).status_code == 429
+
+    def test_the_second_step_is_asked_for_and_works_once(self, ready, api, food):  # noqa: F811
+        secret, account = accounts_mod.new_secret(), api.accounts.check_password(NAME, PASSWORD)
+        if (left := 30 - time.time() % 30) < 8:  # a code mustn't run out halfway through
+            time.sleep(left)
+        step = int(time.time() // 30)
+        assert api.accounts.turn_on_second(account, secret, accounts_mod.code_at(secret, step - 1))
+
+        def enter(code):
+            return ready.post("/settings/sign-in", data={"name": NAME, "password": PASSWORD, "code": code})
+        assert "authenticator" in enter("").text and enter("").status_code == 403 and enter("000000").status_code == 403
+        good = accounts_mod.code_at(secret, step)
+        assert enter(good).status_code == 303 and enter(good).status_code == 403
+
+    def test_the_cookie_is_kept_from_scripts_and_other_sites(self, ready, food):  # noqa: F811
+        def cookie(**headers):
+            return ready.post("/settings/sign-in", data={"name": NAME, "password": PASSWORD}, headers=headers).headers["set-cookie"].lower()
+        plain = cookie()
+        assert "httponly" in plain and "samesite=strict" in plain and "path=/settings" in plain and "secure" not in plain
+        assert "secure" in cookie(**{"x-forwarded-proto": "https"})
+
+    def test_it_ends_after_an_hour_and_can_be_ended_sooner(self, browser, api):  # noqa: F811
+        with api.accounts._connect() as conn:
+            row = conn.execute("SELECT refresh_until - now() < interval '61 minutes' AS short FROM sign_ins").fetchone()
+        assert row["short"]
+        assert post(browser, "/settings/sign-out").status_code == 303
+        with api.accounts._connect() as conn:
+            assert conn.execute("SELECT count(*) AS n FROM sign_ins").fetchone()["n"] == 0
+        assert browser.get("/settings").status_code == 401
+
+    def test_the_apps_own_addresses_dont_take_the_cookie(self, browser):
+        browser.cookies.set("stat_check_settings", browser.cookies["stat_check_settings"], path="/")
+        assert browser.get("/app/api/settings").status_code == 401
+
+
+class TestForms:
+    def test_a_form_from_somewhere_else_changes_nothing(self, browser, food):
+        for path in ("about", "diet", "pages", "keys", "server", "devices", "demo", "keys/stores"):
+            for wrong in ({}, {"mark": "0" * 64}, {"mark": "é"}):
+                assert browser.post(f"/settings/{path}", data={"do": "start", **wrong}).status_code == 403
+        assert food.sent == []
+
+    def test_about_you(self, browser, food):
+        page = browser.get("/settings/about").text
+        assert 'value="5"' in page and 'value="10.5"' in page
+        r = post(browser, "/settings/about", units="metric", was="us", feet="5", inches="6", birth_year="1985", sex="female", status="")
+        assert r.headers["location"] == "/settings?saved=yes"
+        assert food.sent == [("PUT", "/api/settings", {"units": "metric", "sex": "female", "status": None, "birth_year": 1985, "height_in": 66.0})]
+
+    def test_metric_height_and_nothing_said(self, browser, food):
+        food.settings["units"] = "metric"
+        assert 'value="179"' in browser.get("/settings/about").text
+        post(browser, "/settings/about", units="metric", was="metric", height="170")
+        post(browser, "/settings/about", units="metric", was="metric", height="")
+        assert [s[2]["height_in"] for s in food.sent] == [66.9, None]
+
+    def test_what_isnt_a_number_is_refused(self, browser, food):
+        for bad in ("tall", "nan", "inf", "1e99"):
+            assert post(browser, "/settings/about", was="us", feet=bad).status_code == 422
+        assert food.sent == []
+
+    def test_the_diet_is_sent_whole(self, browser, food):
+        page = browser.get("/settings/diet").text
+        assert "&lt;b&gt;okra" in page and "<b>okra" not in page
+        assert '<option value="strict" selected>' in page
+        post(browser, "/settings/diet", diet_gluten="off", diet_egg="strict", low_sodium="yes", never_eat="okra\r\n\r\n liver ")
+        assert food.sent[0][2] == {"diet": {"egg": "strict"}, "traces_ok": False, "low_sodium": True, "never_eat": ["okra", "liver"]}
+
+    def test_pages(self, browser, food):
+        post(browser, "/settings/pages", food="yes", water="yes")
+        assert food.sent[0][2] == {"pages_off": ["quests", "supplements", "weight", "pressure", "strap", "butler"]}
+
+    def test_keys_are_sent_on_and_never_shown(self, browser, food):
+        r = post(browser, "/settings/keys", service="kroger", do="save", kroger_client_id="abc", other_thing="x")
+        assert food.sent == [("PUT", "/api/connections/kroger", {"fields": {"client_id": "abc"}})] and "abc" not in r.text + str(r.headers)
+        food.refuse = "Kroger refused those. Nothing was changed."
+        r = post(browser, "/settings/keys", service="kroger", do="save", kroger_client_id="secret-thing")
+        assert r.status_code == 422 and "Kroger refused those" in r.text and "secret-thing" not in r.text
+
+    def test_a_connection_can_be_tested_removed_and_given_a_store(self, browser, food):
+        assert "Kroger refused that." in post(browser, "/settings/keys", service="kroger", do="test").text
+        post(browser, "/settings/keys", service="kroger", do="clear")
+        assert food.sent[-1][:2] == ("DELETE", "/api/connections/kroger")
+        assert post(browser, "/settings/keys", service="../settings", do="clear").status_code == 422
+        assert "1 Main St" in post(browser, "/settings/keys/stores", zip="12345").text
+        assert post(browser, "/settings/keys/stores", zip="1234").status_code == 422
+
+    def test_setup_goes_through_the_pages_in_order(self, browser):
+        at, seen = "/settings/about?first=yes", []
+        while at.startswith("/settings/") and "done" not in at:
+            seen.append(at.split("?")[0].rsplit("/", 1)[-1])
+            page = browser.get(at).text
+            assert "name=first value=yes" in page
+            at = re.search(r"<a href='(/settings/[^']+)'>(?:Skip|Next)", page)[1]
+        assert seen == ["about", "diet", "pages", "keys", "server"] and browser.get(at).status_code == 200
+
+
+    def test_a_refused_page_is_still_part_of_setup(self, browser, food):
+        food.refuse = "No."
+        r = post(browser, "/settings/keys", service="kroger", do="save", kroger_client_id="x", first="yes")
+        assert r.status_code == 422 and "name=first value=yes" in r.text and "/settings/server?first=yes" in r.text
+
+
+class TestThisServer:
+    @pytest.fixture
+    def restarted(self, monkeypatch, tmp_path):
+        times = []
+        monkeypatch.setenv("STAT_CHECK_DATA", str(tmp_path))
+        monkeypatch.setattr(kept, "restart", lambda: times.append(1))
+        monkeypatch.setenv("HEALTH_METRICS_TZ", "UTC")
+        monkeypatch.setenv("DATABASE_BACKEND", "postgres")
+        return times
+
+    def test_the_time_zone(self, browser, restarted, monkeypatch):
+        assert post(browser, "/settings/server", zone="Mars/Base").status_code == 422
+        assert post(browser, "/settings/server", zone="UTC").status_code == 303 and restarted == []
+        assert "Starting again" in post(browser, "/settings/server", zone="Europe/Berlin").text
+        assert kept.read() == {"timezone": "Europe/Berlin"} and restarted == [1]
+        monkeypatch.setenv("STAT_CHECK_TZ_FIXED", "yes")
+        assert "can't be changed here" in browser.get("/settings/server").text
+        assert post(browser, "/settings/server", zone="Asia/Tokyo").status_code == 422
+
+    def test_made_up_data_on_and_off(self, browser, restarted, monkeypatch):
+        assert "made-up data" in browser.get("/settings/start").text
+        post(browser, "/settings/demo", do="start")
+        assert kept.read()["demo"] is True
+        monkeypatch.setenv("STAT_CHECK_DEMO", "yes")
+        assert "This is made-up data" in browser.get("/settings").text
+        post(browser, "/settings/demo", do="stop")
+        assert kept.read()["demo"] is False and restarted == [1, 1]
+        monkeypatch.setenv("DATABASE_BACKEND", "influxdb")
+        monkeypatch.delenv("STAT_CHECK_DEMO")
+        assert "made-up" not in browser.get("/settings/start").text.lower()
+
+    def test_a_lost_phone_can_be_signed_out(self, browser, api):  # noqa: F811
+        sign_in(browser)
+        page = browser.get("/settings/devices").text
+        assert "Sam&#x27;s phone" in page and "(this one)" in page
+        phone = next(d["id"] for d in api.accounts.devices(1) + api.accounts.devices(api.accounts.check_password(NAME, PASSWORD)) if "phone" in d["device"])
+        post(browser, "/settings/devices", id=str(phone))
+        assert "phone" not in browser.get("/settings/devices").text.replace("Lost a phone", "")
+        assert post(browser, "/settings/devices", id="nope").status_code == 303

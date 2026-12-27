@@ -37,6 +37,8 @@ STYLE = """:root{color-scheme:light dark}body{font:17px/1.5 system-ui,sans-serif
 h1{font-size:1.5rem}label{display:block;margin:1rem 0 .3rem}input,button{font:inherit;width:100%;box-sizing:border-box;padding:.7rem;
 border:1px solid #888;border-radius:.5rem}button{margin-top:1.4rem;background:#1d5c4a;color:#fff;border-color:#1d5c4a}
 svg{display:block;margin:1rem auto;background:#fff}.key{word-break:break-all;font-family:monospace}.quiet{background:none;color:inherit}
+select,textarea{font:inherit;width:100%;box-sizing:border-box;padding:.7rem;border:1px solid #888;border-radius:.5rem}small{display:block;margin-top:.3rem}
+.tick input{width:auto;margin-right:.5rem}h2{font-size:1.15rem;margin:2rem 0 0}.button{display:block;text-align:center;padding:.7rem;border-radius:.5rem;background:#1d5c4a;color:#fff}
 .wrong{border-left:4px solid #c0392b;padding-left:.8rem}"""
 
 
@@ -56,14 +58,14 @@ def _wrong(message: str) -> str:
     return f"<p class=wrong role=alert>{html.escape(message)}</p>" if message else ""
 
 
-async def _form(request: Request) -> dict[str, str]:
+async def _form(request: Request, most: int = MAX_BODY, fields: int = 20) -> dict[str, str]:
     body = b""
     async for chunk in request.stream():
         body += chunk
-        if len(body) > MAX_BODY:
+        if len(body) > most:
             return {}
     try:
-        return {k: v[0] for k, v in parse_qs(body.decode(), keep_blank_values=True, max_num_fields=20).items()}
+        return {k: v[0] for k, v in parse_qs(body.decode(), keep_blank_values=True, max_num_fields=fields).items()}
     except ValueError:
         return {}
 
@@ -73,6 +75,8 @@ class SignIn:
                  throttle: Optional[Throttle] = None):
         self.accounts, self.client_id, self.redirects, self.address = accounts, client_id, redirects, address
         self.throttle = throttle or Throttle()
+        # Where the browser goes once there is an account, given its id and whether it came by https.
+        self.after_setup: Optional[Callable[[int, bool], Response]] = None
         # Codes are only six digits, so wrong ones run out sooner.
         self.code_throttle = Throttle(each=5, overall=10)
         self._codes: dict[str, tuple] = {}
@@ -167,12 +171,14 @@ class SignIn:
         if account is None:
             return self.setup_page()
         if not self.accounts.can_second:
-            return self._ready("<p>The second step can't be used until <code>APP_SECRET_KEY</code> is set. "
-                               "Don't open this server to the internet without it.</p>")
+            return await self._ready(request, account, "<p>The second step can't be used until <code>APP_SECRET_KEY</code> is set. "
+                                              "Don't open this server to the internet without it.</p>")
         secret = new_secret()
         return self._second_form(self._ticket(account, name, secret), name, secret)
 
-    def _ready(self, more: str = "") -> Response:
+    async def _ready(self, request: Request, account: int, more: str = "") -> Response:
+        if self.after_setup:
+            return await run_in_threadpool(self.after_setup, account, request.headers.get("x-forwarded-proto") == "https")
         return _page("You're set up", "<p>Open the app and sign in with that name and password.</p>" + more)
 
     def _second_form(self, ticket: str, name: str, secret: str, message: str = "", status: int = 200) -> Response:
@@ -196,7 +202,7 @@ phone also asks for the code it shows, so a stolen password isn't enough.</p>{pi
                                                "<code>python main.py reset-password</code> on the server.</p>", 410)
         if f.get("do") == "skip":
             self._finished(ticket)
-            return self._ready()
+            return await self._ready(request, got[0])
         if not self.code_throttle.take(address):
             return self._second_form(ticket, *got[1:3], self.BUSY, 429)
         try:
@@ -206,7 +212,7 @@ phone also asks for the code it shows, so a stolen password isn't enough.</p>{pi
             return self._second_form(ticket, *got[1:3], self.DOWN, 503)
         self.code_throttle.right(address)
         self._finished(ticket)
-        return self._ready("<p>The second step is on.</p>")
+        return await self._ready(request, got[0], "<p>The second step is on.</p>")
 
     # signing in ---------------------------------------------------------------
     def _asked(self, given: dict) -> tuple[dict, str]:

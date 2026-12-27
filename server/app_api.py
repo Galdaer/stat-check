@@ -24,6 +24,7 @@ import health_app_core as core
 from accounts import Accounts, Refused, Unavailable, new_secret
 from health_app_guard import Guard
 from health_app_token import SignInUnavailable, TokenCheck
+from settings_pages import SettingsPages
 from sign_in import SignIn, otpauth
 
 # Web pages of your own to serve, if any. None come with this.
@@ -798,6 +799,8 @@ if accounts:
     login = SignIn(accounts, os.environ.get("HEALTH_APP_CLIENT_ID") or "stat-check-app",
                    (os.environ.get("HEALTH_APP_REDIRECT_URIS") or "statcheck:/signed-in").split(), came_from)
     app.include_router(login.router)
+    pages = SettingsPages(login, food)
+    app.include_router(pages.router)
     login.announce()
 
 
@@ -935,4 +938,4 @@ app.add_middleware(
     Guard, proxy=PROXY, users="" if login else USERS,
     tokens=TokenCheck(ISSUER, os.environ.get("HEALTH_APP_OIDC_CLIENT_ID", ""),
                       os.environ.get("HEALTH_APP_OIDC_AUDIENCE", ""), USERS)
-    if ISSUER else BuiltIn(), open_paths=SignIn.PATHS if login else ())
+    if ISSUER else BuiltIn(), open_paths=SignIn.PATHS | SettingsPages.PATHS if login else ())

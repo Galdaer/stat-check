@@ -15,6 +15,7 @@ access to Docker, unlike a separate repair tool.
 
     python main.py                         run it
     python main.py check                   is every part answering? (Docker's health check)
+    python main.py keys                    makes the database's password, before the database starts
     python main.py load-foods <zip files>  USDA's generic foods
     python main.py reset-password          a new password for the built-in login
 """
@@ -30,7 +31,10 @@ import threading
 import time
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Optional
+
+import kept
 
 log = logging.getLogger("stat-check")
 
@@ -63,20 +67,54 @@ def settings(env, food: bool = True) -> None:
     def give(name: str, *values: Optional[str]) -> None:
         if not env.get(name):
             env[name] = next((v for v in values if v), "")
+    for name in ("POSTGRES_PASSWORD", "FOOD_DB_PASSWORD"):
+        if not env.get(name) and env.get(name + "_FILE"):
+            env[name] = Path(env[name + "_FILE"]).read_text().strip()
     for ours, theirs, default in (("HOST", "HOST", "food-db"), ("PORT", "PORT", "5432"), ("NAME", "NAME", "nutrition"),
                                   ("USER", "USER", "nutrition"), ("PASSWORD", "PASSWORD", "")):
         for part in ("NUTRITION", "APP"):
             give(f"{part}_DB_{theirs}", env.get(f"FOOD_DB_{ours}"), default)
     # Only this program uses it unless you set one, so it can change each start.
     give("NUTRITION_API_TOKEN", env.get("FOOD_API_TOKEN"), secrets.token_urlsafe(32))
+    if food and not env.get("FOOD_SECRET_KEY"):
+        env["FOOD_SECRET_KEY"] = kept.secret(kept.folder() / "secret_key")
     give("NUTRITION_SECRET_KEY", env.get("FOOD_SECRET_KEY"))
     give("APP_SECRET_KEY", env.get("FOOD_SECRET_KEY"))
+    env["STAT_CHECK_TZ_FIXED"] = "yes" if env.get("HEALTH_METRICS_TZ") else ""
+    give("HEALTH_METRICS_TZ", kept.read().get("timezone"), "UTC")
     give("HEALTH_APP_OIDC_CLIENT_ID", env.get("HEALTH_APP_CLIENT_ID"))
     give("HEALTH_APP_TANDOOR_URL", env.get("TANDOOR_URL"))
     if food:  # its daily totals, as metrics beside sleep and HRV
         give("HEALTH_API_EXTENSION", "food_metrics")
     give("HEALTH_API_URL", f"http://127.0.0.1:{PARTS['analysis'].port}")
     give("NUTRITION_API_URL", f"http://127.0.0.1:{PARTS['food'].port}")
+
+
+def demo(env) -> None:
+    """The made-up data, made fresh each day it is used, or removed once it isn't."""
+    import demo_data
+
+    now = kept.read()
+    if not demo_data.possible(env) or not (now.get("demo") or now.get("demo_day")):
+        return
+    try:
+        if not now.get("demo"):
+            demo_data.drop(env)
+            kept.change(demo_day=None)
+            return
+        day = demo_data.today(env["HEALTH_METRICS_TZ"])
+        if now.get("demo_day") != day:
+            demo_data.make(env)
+        demo_data.use(env)
+        if now.get("demo_day") != day:
+            demo_data.fill(env["HEALTH_METRICS_TZ"])
+            kept.change(demo_day=day)
+        env["STAT_CHECK_DEMO"] = "yes"
+    except Exception as e:  # noqa: BLE001 - the real program mustn't be held up by it
+        if env.get("POSTGRES_DATABASE", "").endswith("_demo"):  # half made: start over next time
+            kept.change(demo_day=None)
+            raise SystemExit(f"The made-up data couldn't be loaded ({type(e).__name__}). Trying again.") from None
+        log.warning("the made-up data isn't ready (%s)", type(e).__name__)
 
 
 def answers(port: int, within: float = ANSWER_WITHIN) -> bool:
@@ -151,8 +189,12 @@ def run(parts: list[Part]) -> int:
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL") or "INFO")
     parts = wanted(os.environ.get("STAT_CHECK_PARTS", ""))
+    if argv == ["keys"]:
+        # Read by the database's container, which runs as somebody else.
+        return 0 if kept.secret(Path(os.environ["POSTGRES_PASSWORD_FILE"]), 0o644) else 1
     settings(os.environ, any(p.name == "food" for p in parts))
     if not argv:
+        demo(os.environ)
         log.info("Starting: %s", ", ".join(p.name for p in parts))
         code = run(parts)
         logging.shutdown()

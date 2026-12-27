@@ -1,0 +1,404 @@
+"""Settings in a browser: the rest of setup, and the same pages afterwards.
+
+They change what an app's own Settings change, through the food service, and
+the few things that belong to the server. Only with the built-in login. A
+browser stays signed in for an hour. Everything is plain forms: no scripts run
+here, no key is ever shown, and each form carries a mark only this sign-in has,
+so another site can't send one.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import html
+import os
+from typing import Any, Callable, Optional
+from zoneinfo import available_timezones
+
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+import kept
+from accounts import Unavailable
+from health_app_core import Upstream
+from sign_in import SignIn, _form, _page, _wrong
+
+COOKIE = "stat_check_settings"
+STEPS = ("about", "diet", "pages", "keys", "server")
+NAMES = {"about": "About you", "diet": "What you eat", "pages": "Pages in the app", "keys": "Connections",
+         "server": "This server", "devices": "Signed-in devices"}
+PAGES = {"quests": "Castle and quests", "food": "Food", "water": "Water", "supplements": "Supplements", "weight": "Weight goal",
+         "pressure": "Blood pressure", "strap": "Chest strap", "butler": "Notes to Claude"}
+LEVELS = (("off", "Off"), ("prefer", "Prefer not"), ("strict", "Strict"))
+MOST, FIELDS = 20_000, 60
+
+
+def esc(x: Any) -> str:
+    return html.escape("" if x is None else str(x), quote=True)
+
+
+def text(name: str, label: str, value: Any = "", more: str = "", hint: str = "") -> str:
+    return (f"<label for={name}>{esc(label)}</label><input id={name} name={name} value=\"{esc(value)}\" {more}>"
+            + (f"<small>{esc(hint)}</small>" if hint else ""))
+
+
+def choice(name: str, label: str, options, now: Any) -> str:
+    inside = "".join(f'<option value="{esc(v)}"{" selected" if v == ("" if now is None else now) else ""}>{esc(t)}</option>' for v, t in options)
+    return f"<label for={name}>{esc(label)}</label><select id={name} name={name}>{inside}</select>"
+
+
+def tick(name: str, label: str, on: bool) -> str:
+    return f'<label class=tick><input type=checkbox name={name} value=yes{" checked" if on else ""}> {esc(label)}</label>'
+
+
+def _first(request: Request) -> bool:
+    """Whether this is the first time through, also after a page was refused."""
+    return bool(request.query_params.get("first") or getattr(request.state, "first", ""))
+
+
+def number(given: str, what: str) -> Optional[float]:
+    if not given.strip():
+        return None
+    try:
+        got = float(given)
+    except ValueError:
+        got = float("nan")
+    if not abs(got) < 1e6:
+        raise Upstream(422, f"{what} should be a number.")
+    return got
+
+
+def zones() -> list[str]:
+    return ["UTC"] + sorted(z for z in available_timezones() if "/" in z and not z.startswith(("Etc/", "posix/", "right/", "SystemV/")))
+
+
+class SettingsPages:
+    PATHS = {"/settings", "/settings/sign-in", "/settings/sign-out", "/settings/keys/stores", "/settings/demo", "/settings/start", "/settings/done",
+             *(f"/settings/{p}" for p in NAMES)}
+
+    def __init__(self, login: SignIn, food: Callable):
+        self.login, self.accounts, self.food = login, login.accounts, food
+        login.after_setup = lambda account, https: self._signed_in(account, "/settings/start", https)
+        self.router = APIRouter()
+        for path, method, fn in (
+                ("/settings", "GET", self.menu), ("/settings/sign-in", "POST", self.sign_in), ("/settings/sign-out", "POST", self.sign_out),
+                ("/settings/start", "GET", self.start), ("/settings/done", "GET", self.done), ("/settings/demo", "POST", self.demo),
+                ("/settings/keys/stores", "POST", self.stores),
+                *((f"/settings/{p}", "GET", self.show) for p in NAMES), *((f"/settings/{p}", "POST", self.save) for p in NAMES)):
+            self.router.add_api_route(path, fn, methods=[method], include_in_schema=False, response_model=None)
+
+    # who is asking ------------------------------------------------------------
+    def _who(self, request: Request) -> Optional[tuple[str, int, int]]:
+        token = request.cookies.get(COOKIE, "")
+        return self.accounts.who(token) if token else None
+
+    @staticmethod
+    def _mark(request: Request) -> str:
+        return hashlib.sha256(b"settings form:" + request.cookies.get(COOKIE, "").encode("utf-8", "surrogatepass")).hexdigest()
+
+    def _signed_in(self, account: int, to: str, https: bool = False) -> Response:
+        token = self.accounts.sign_in(account, "Browser, for settings", once=True)["access_token"]
+        r = RedirectResponse(to, 303)
+        # Path keeps it off the app's own addresses, which don't take it anyway.
+        r.set_cookie(COOKIE, token, max_age=3600, path="/settings", httponly=True, samesite="strict", secure=https)
+        return r
+
+    def _form_page(self, message: str = "", status: int = 200) -> Response:
+        return _page("Sign in", _wrong(message) + """<form method=post action=/settings/sign-in>
+<label for=name>Name</label><input id=name name=name required autocomplete=username>
+<label for=password>Password</label><input id=password name=password type=password required autocomplete=current-password>
+<label for=code>Code from your authenticator app, if you turned that on</label>
+<input id=code name=code inputmode=numeric autocomplete=one-time-code maxlength=7><button>Sign in</button></form>""", status)
+
+    async def sign_in(self, request: Request) -> Response:
+        f, address = await _form(request), self.login.address(request)
+        return await run_in_threadpool(self._sign_in, f, address, request.headers.get("x-forwarded-proto") == "https")
+
+    def _sign_in(self, f: dict, address: str, https: bool) -> Response:
+        login = self.login
+        if not login.throttle.take(address):
+            return self._form_page(login.BUSY, 429)
+        try:
+            account = self.accounts.check_password(f.get("name", ""), f.get("password", ""))
+            if account is None:
+                return self._form_page("That name and password don't match.", 403)
+            login.throttle.right(address)
+            if self.accounts.has_second(account):
+                if not f.get("code", "").strip():
+                    return self._form_page("This account also needs the code from your authenticator app.", 403)
+                if not login.code_throttle.take(address):
+                    return self._form_page(login.BUSY, 429)
+                if not self.accounts.check_second(account, f["code"]):
+                    return self._form_page("That code isn't right, or was used already. Wait for the next one.", 403)
+                login.code_throttle.right(address)
+            return self._signed_in(account, "/settings", https)
+        except Unavailable:
+            return self._form_page(login.DOWN, 503)
+
+    async def sign_out(self, request: Request) -> Response:
+        f = await _form(request, MOST, FIELDS)
+
+        def out() -> Response:
+            who = self._who(request)
+            if who and hmac.compare_digest(f.get("mark", "").encode(), self._mark(request).encode()):
+                self.accounts.remove_device(who[1], who[2])
+            r = RedirectResponse("/settings", 303)
+            r.delete_cookie(COOKIE, path="/settings")
+            return r
+        return await run_in_threadpool(out)
+
+    # the pages ------------------------------------------------------------------
+    def _open(self, request: Request, build: Callable[[], Response]) -> Response:
+        """A page for someone signed in, or the sign-in page."""
+        try:
+            if wait := self.login._not_yet():
+                return wait
+            if self.login.setup_code:
+                return RedirectResponse("/setup", 303)
+            if self._who(request) is None:
+                return self._form_page(status=401)
+            return build()
+        except Unavailable:
+            return _page("Not ready", _wrong(self.login.DOWN), 503)
+        except Upstream as e:
+            return self._frame(request, "Not ready", _wrong(e.detail) + "<p><a href=/settings>Back</a></p>", 502)
+
+    def _frame(self, request: Request, title: str, body: str, status: int = 200) -> HTMLResponse:
+        demo = ""
+        if os.environ.get("STAT_CHECK_DEMO"):
+            demo = ("<p class=wrong>This is made-up data. Nothing you change here is kept, except the devices and this server's time zone.</p>"
+                    f"<form method=post action=/settings/demo>{self._hidden(request)}<button name=do value=stop class=quiet>Stop, and use my own</button></form>")
+        return _page(title, demo + body, status)
+
+    def _hidden(self, request: Request) -> str:
+        first = "<input type=hidden name=first value=yes>" if _first(request) else ""
+        return f"<input type=hidden name=mark value={self._mark(request)}>{first}"
+
+    def menu(self, request: Request) -> Response:
+        def build() -> Response:
+            said = "<p role=status>Saved.</p>" if request.query_params.get("saved") else ""
+            links = "".join(f"<li><a href=/settings/{p}>{esc(n)}</a></li>" for p, n in NAMES.items())
+            return self._frame(request, "Settings", f"{said}<ul>{links}</ul><form method=post action=/settings/sign-out>{self._hidden(request)}"
+                                                    "<button class=quiet>Sign out</button></form>")
+        return self._open(request, build)
+
+    def start(self, request: Request) -> Response:
+        demo = "" if not self._demo_possible() or os.environ.get("STAT_CHECK_DEMO") else (
+            f"<form method=post action=/settings/demo>{self._hidden(request)}<button name=do value=start class=quiet>Look around with made-up data first</button>"
+            "<small>It is kept apart from yours, and removed when you stop.</small></form>")
+        return self._open(request, lambda: self._frame(request, "Your account is ready", "<p>Five short pages come next. You can skip any of them and "
+                                                       "change everything later, here or in the app.</p><p><a class=button href='/settings/about?first=yes'>Set it up</a></p>" + demo))
+
+    def done(self, request: Request) -> Response:
+        return self._open(request, lambda: self._frame(request, "You're set up", "<p>Open the app and sign in with your name and password. Its address has to "
+                          "start with https: see docs/SECURE_ADDRESS.md.</p><p><a href=/settings>All settings</a></p>"))
+
+    def show(self, request: Request) -> Response:
+        page = request.url.path.rsplit("/", 1)[-1]
+        return self._open(request, lambda: self._page(request, page))
+
+    def _page(self, request: Request, page: str, message: str = "", status: int = 200) -> Response:
+        said = ("<p role=status>Saved.</p>" if request.query_params.get("saved") else
+                "<p role=status>It answered. That connection works.</p>" if request.query_params.get("works") else "")
+        body = getattr(self, "_" + page)(request)
+        first = _first(request)
+        after = (f"<p><a href='{self._after(page)}'>{'Next' if page == 'keys' else 'Skip'}</a></p>" if first and page in STEPS
+                 else "<p><a href=/settings>All settings</a></p>")
+        return self._frame(request, NAMES[page], _wrong(message) + said + body + after, status)
+
+    @staticmethod
+    def _after(page: str) -> str:
+        at = STEPS.index(page) + 1
+        return f"/settings/{STEPS[at]}?first=yes" if at < len(STEPS) else "/settings/done"
+
+    async def save(self, request: Request) -> Response:
+        f, page = await _form(request, MOST, FIELDS), request.url.path.rsplit("/", 1)[-1]
+        request.state.first = f.get("first", "")
+
+        def work() -> Response:
+            if not hmac.compare_digest(f.get("mark", "").encode(), self._mark(request).encode()):
+                return self._frame(request, "That page was old", "<p><a href=/settings>Open settings again</a></p>", 403)
+            try:
+                to = (self._save_devices(f, self._who(request)[1]) if page == "devices" else getattr(self, "_save_" + page)(f))
+            except Upstream as e:
+                return self._page(request, page, e.detail, 422)
+            if isinstance(to, Response):
+                return to
+            if to is None:
+                to = self._after(page) if f.get("first") and page in STEPS else "/settings?saved=yes"
+            return RedirectResponse(to, 303)
+        return await run_in_threadpool(self._open, request, work)
+
+    # about you
+    def _about(self, request: Request) -> str:
+        s = self.food("GET", "/api/settings", None, None)
+        metric, tall = s["units"] == "metric", s.get("height_in")
+        height = (text("height", "Height in centimeters", round(tall * 2.54) if tall else "", "inputmode=decimal") if metric else
+                  text("feet", "Height, feet", int(tall // 12) if tall else "", "inputmode=numeric")
+                  + text("inches", "and inches", f"{tall % 12:g}" if tall else "", "inputmode=decimal"))
+        return ("<p>Vitamin and mineral targets depend on these. Leave out anything you'd rather not say. Under 18, targets stay off.</p>"
+                f"<form method=post action=/settings/about>{self._hidden(request)}"
+                + choice("units", "Units", (("us", "Pounds, feet and ounces"), ("metric", "Kilograms, centimeters and milliliters")), s["units"])
+                + text("birth_year", "Year you were born", s.get("birth_year"), "inputmode=numeric maxlength=4")
+                + choice("sex", "Sex, as the published tables divide it", (("", "Not said"), ("female", "Female"), ("male", "Male")), s.get("sex"))
+                + choice("status", "Pregnant or breastfeeding", (("", "No"), ("pregnant", "Pregnant"), ("breastfeeding", "Breastfeeding")), s.get("status"))
+                + f"<input type=hidden name=was value={'metric' if metric else 'us'}>" + height + "<button>Save</button></form>")
+
+    def _save_about(self, f: dict) -> None:
+        if f.get("was") == "metric":
+            cm = number(f.get("height", ""), "Height")
+            tall = cm / 2.54 if cm else None
+        else:
+            feet, inches = number(f.get("feet", ""), "Feet"), number(f.get("inches", ""), "Inches")
+            tall = (feet or 0) * 12 + (inches or 0) or None
+        born = number(f.get("birth_year", ""), "The year")
+        self.food("PUT", "/api/settings", None, {
+            "units": "metric" if f.get("units") == "metric" else "us", "sex": f.get("sex") or None, "status": f.get("status") or None,
+            "birth_year": int(born) if born else None, "height_in": round(tall, 1) if tall else None})
+
+    # what you eat
+    def _diet(self, request: Request) -> str:
+        s = self.food("GET", "/api/settings", None, None)
+        rules = "".join(choice(f"diet_{r['key']}", r["name"], LEVELS, s["diet"].get(r["key"], "off")) for r in s["diet_rules"])
+        return ("<p><b>Strict</b> hides anything not known to fit. <b>Prefer not</b> shows it with a note. Nothing here can promise that a food is "
+                f"safe for you: always read the label.</p><form method=post action=/settings/diet>{self._hidden(request)}{rules}"
+                + tick("traces_ok", "Hide warnings about cross-contamination", s["traces_ok"])
+                + tick("low_sodium", "Put lower-sodium choices first", s["low_sodium"])
+                + "<label for=never_eat>Foods you never eat, one on each line</label>"
+                  f"<textarea id=never_eat name=never_eat rows=5>{esc(chr(10).join(s['never_eat']))}</textarea><button>Save</button></form>")
+
+    def _save_diet(self, f: dict) -> None:
+        self.food("PUT", "/api/settings", None, {
+            "diet": {k[5:]: v for k, v in f.items() if k.startswith("diet_") and v in ("strict", "prefer")},
+            "traces_ok": "traces_ok" in f, "low_sodium": "low_sodium" in f,
+            "never_eat": [line.strip() for line in f.get("never_eat", "").splitlines() if line.strip()][:60]})
+
+    # pages
+    def _pages(self, request: Request) -> str:
+        off = self.food("GET", "/api/settings", None, None)["pages_off"]
+        return ("<p>Turn off what you won't use. What you logged is kept.</p>"
+                f"<form method=post action=/settings/pages>{self._hidden(request)}" + "".join(tick(k, n, k not in off) for k, n in PAGES.items())
+                + "<button>Save</button></form>")
+
+    def _save_pages(self, f: dict) -> None:
+        self.food("PUT", "/api/settings", None, {"pages_off": [k for k in PAGES if k not in f]})
+
+    # keys
+    def _keys(self, request: Request, stores: Optional[list] = None) -> str:
+        got = self.food("GET", "/api/connections", None, None)
+        out = ["<p>All optional. Each key is tried before it is kept, stored encrypted, and never shown again.</p>"]
+        if not got["can_save"]:
+            return "<p>Keys can't be saved: this server has nowhere to keep the key that encrypts them. Give it a data volume, or set FOOD_SECRET_KEY.</p>"
+        for c in got["connections"]:
+            fields = "".join(text(f"{c['id']}_{x['key']}", x["label"], x["value"], "autocomplete=off" + ("" if x["value"] else " type=password"),
+                                  "Set. Leave empty to keep it." if x["set"] and not x["value"] else "") for x in c["fields"])
+            out.append(f"<section><h2>{esc(c['name'])}</h2><p>{esc(c['what'])}. {'Connected.' if c['set'] else 'Not connected.'} {esc(c['next'])}</p>"
+                       f"<form method=post action=/settings/keys>{self._hidden(request)}<input type=hidden name=service value={esc(c['id'])}>{fields}"
+                       "<button name=do value=save>Save</button>"
+                       + ("<button name=do value=test class=quiet>Test it</button>" if c["set"] else "")
+                       + ("<button name=do value=clear class=quiet>Remove</button>" if c["from_app"] else "") + "</form>")
+            if c["id"] == "kroger" and all(x["set"] for x in c["fields"] if x["key"] != "location_id"):
+                if stores:
+                    out.append(f"<form method=post action=/settings/keys>{self._hidden(request)}<input type=hidden name=service value=kroger><input type=hidden name=do value=save>"
+                               + "".join(f"<button class=quiet name=kroger_location_id value=\"{esc(s['id'])}\">{esc(s['name'])}, {esc(s['address'])}</button>" for s in stores) + "</form>")
+                else:
+                    out.append(f"<form method=post action=/settings/keys/stores>{self._hidden(request)}"
+                               + text("zip", "Find a store near this ZIP code", "", "inputmode=numeric maxlength=5") + "<button class=quiet>Find stores</button></form>")
+            out.append("</section>")
+        return "".join(out)
+
+    def _save_keys(self, f: dict) -> Optional[str]:
+        service, back = f.get("service", ""), "/settings/keys?saved=yes" + ("&first=yes" if f.get("first") else "")
+        if service not in ("tandoor", "kroger", "usda", "claude", "logos"):
+            raise Upstream(422, "There is no such connection.")
+        where = f"/api/connections/{service}"
+        if f.get("do") == "clear":
+            self.food("DELETE", where, None, None)
+        elif f.get("do") == "test":
+            got = self.food("POST", where + "/test", None, None)
+            if not got["ok"]:
+                raise Upstream(422, got["said"])
+            return back.replace("saved=yes", "works=yes")
+        else:
+            fields = {k[len(service) + 1:]: v.strip() for k, v in f.items() if k.startswith(service + "_") and v.strip()}
+            if not fields:
+                raise Upstream(422, "Type a new key first.")
+            self.food("PUT", where, None, {"fields": fields})
+        return back
+
+    async def stores(self, request: Request) -> Response:
+        f = await _form(request, MOST, FIELDS)
+        request.state.first = f.get("first", "")
+
+        def work() -> Response:
+            if not hmac.compare_digest(f.get("mark", "").encode(), self._mark(request).encode()):
+                return self._frame(request, "That page was old", "<p><a href=/settings/keys>Open it again</a></p>", 403)
+            zip_code = f.get("zip", "").strip()
+            if not (len(zip_code) == 5 and zip_code.isascii() and zip_code.isdigit()):
+                return self._page(request, "keys", "A ZIP code has 5 digits.", 422)
+            try:
+                found = self.food("POST", "/api/connections/kroger/stores", None, {"zip": zip_code})["stores"]
+            except Upstream as e:
+                return self._page(request, "keys", e.detail, 422)
+            return self._frame(request, "Choose your store", self._keys(request, found) if found else "<p>No stores near there. <a href=/settings/keys>Back</a></p>")
+        return await run_in_threadpool(self._open, request, work)
+
+    # this server
+    @staticmethod
+    def _demo_possible() -> bool:
+        return (os.environ.get("DATABASE_BACKEND") or "").strip().lower() == "postgres"
+
+    def _server(self, request: Request) -> str:
+        now = os.environ.get("HEALTH_METRICS_TZ") or "UTC"
+        if os.environ.get("STAT_CHECK_TZ_FIXED"):
+            zone = f"<p>Your time zone is {esc(now)}. It is set in this server's own settings (HEALTH_METRICS_TZ), so it can't be changed here.</p>"
+        else:
+            zone = (f"<form method=post action=/settings/server>{self._hidden(request)}" + choice("zone", "Your time zone, which decides when a day starts",
+                    [(z, z.replace("_", " ")) for z in zones()], now) + "<button>Save</button><small>Stat Check starts again to use it, which takes about half a minute.</small></form>")
+        if self._demo_possible() and not os.environ.get("STAT_CHECK_DEMO") and not _first(request):
+            zone += (f"<h2>Made-up data</h2><p>Look around with 90 days of it. It is kept apart from yours, and removed when you stop.</p>"
+                     f"<form method=post action=/settings/demo>{self._hidden(request)}<button name=do value=start class=quiet>Look around</button></form>")
+        return zone
+
+    def _save_server(self, f: dict) -> Any:
+        zone = f.get("zone", "")
+        if os.environ.get("STAT_CHECK_TZ_FIXED") or zone not in zones():
+            raise Upstream(422, "Choose a time zone from the list.")
+        to = "/settings/done" if f.get("first") else "/settings"
+        if zone == (os.environ.get("HEALTH_METRICS_TZ") or "UTC"):
+            return to
+        return self._again(to, timezone=zone)
+
+    def _again(self, to: str, **given) -> Response:
+        try:
+            kept.change(**given)
+        except OSError:
+            raise Upstream(500, "This server has nowhere to keep that. Give it a data volume.") from None
+        kept.restart()
+        r = _page("Starting again", f"<p>This takes about half a minute. The page then opens by itself.</p><p><a href={to}>Open it now</a></p>")
+        r.headers["Refresh"] = f"25;url={to}"
+        return r
+
+    async def demo(self, request: Request) -> Response:
+        f = await _form(request, MOST, FIELDS)
+
+        def work() -> Response:
+            if not hmac.compare_digest(f.get("mark", "").encode(), self._mark(request).encode()) or not self._demo_possible():
+                return self._frame(request, "That page was old", "<p><a href=/settings>Open settings again</a></p>", 403)
+            on = f.get("do") == "start"
+            return self._again("/settings" if on else "/settings/start", demo=on)
+        return await run_in_threadpool(self._open, request, work)
+
+    # devices
+    def _devices(self, request: Request) -> str:
+        _, account, this = self._who(request) or ("", 0, 0)
+        rows = "".join(f"<li>{esc(d['device'])}{' (this one)' if d['id'] == this else ''}, last used {d['seen_at']:%Y-%m-%d}"
+                       f"<form method=post action=/settings/devices>{self._hidden(request)}<button class=quiet name=id value={d['id']}>Sign it out</button></form></li>"
+                       for d in self.accounts.devices(account))
+        return f"<p>Lost a phone? Sign it out here.</p><ul class=devices>{rows}</ul>"
+
+    def _save_devices(self, f: dict, account: int) -> str:
+        self.accounts.remove_device(account, int(f["id"]) if f.get("id", "").isascii() and f.get("id", "").isdigit() and len(f["id"]) < 10 else 0)
+        return "/settings/devices"

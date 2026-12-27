@@ -1,0 +1,64 @@
+# Stat Check on its own: analysis, food and the app server, with one PostgreSQL.
+# Nothing to fill in. See the README's "Start here".
+#
+# Already running garmin-grafana? Use docker-compose.yml in the folder above
+# instead, which shares its database.
+name: stat-check
+services:
+  # Makes the database's password on the first start, then stops.
+  first-start:
+    image: stat-check
+    build: ..
+    command: ["python", "main.py", "keys"]
+    environment:
+      POSTGRES_PASSWORD_FILE: /db/password
+    volumes:
+      - database-password:/db
+
+  database:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on:
+      first-start:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: stat_check
+      POSTGRES_DB: stat_check
+      POSTGRES_PASSWORD_FILE: /db/password
+    volumes:
+      - database-password:/db:ro
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stat_check -d stat_check"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  stat-check:
+    image: stat-check
+    build: ..
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      STAT_CHECK_PARTS: app
+      DATABASE_BACKEND: postgres
+      POSTGRES_HOST: database
+      POSTGRES_DATABASE: stat_check
+      POSTGRES_USER: stat_check
+      POSTGRES_PASSWORD_FILE: /db/password
+      FOOD_DB_HOST: database
+      FOOD_DB_NAME: stat_check
+      FOOD_DB_USER: stat_check
+      FOOD_DB_PASSWORD_FILE: /db/password
+    volumes:
+      - database-password:/db:ro
+      - data:/data  # the key that encrypts your saved keys: back it up with the database
+    ports:  # this machine only; see docs/SECURE_ADDRESS.md
+      - "127.0.0.1:8018:8018"
+
+volumes:
+  database-password:
+  database:
+  data:

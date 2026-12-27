@@ -23,6 +23,36 @@ Stat Check reads health data you already collect at home. Today that means weara
 - **An MCP server** that turns every read-only endpoint into a tool for Claude, Open WebUI or any MCP client. It reads the API's OpenAPI spec at startup, so new endpoints appear as tools with no extra code. It never exposes the write or delete endpoints. Tools have short names such as `readiness`, `trend` and `sleep_regularity`.
 - **Typed JSON** with data-quality flags (`is_stale`, `is_sparse`, `gap_days`) so an assistant doesn't report thin data with false confidence.
 
+## Start here
+
+Two ways to run it:
+
+- **Everything on its own**, below: health analysis, food, and the server for a phone app, with its own database. Nothing to fill in.
+- **Beside garmin-grafana**, if you already run that: skip to [Requirements](#requirements).
+
+You need Docker with Compose. Get this repository, then:
+
+```bash
+docker compose -f install/compose.yml up -d --build
+```
+
+The first start builds it, which takes a few minutes. Then read the setup code from its log:
+
+```bash
+docker compose -f install/compose.yml logs stat-check | grep "enter this code"
+```
+
+Open `http://127.0.0.1:8018/setup` on the same computer and enter it. The pages after that ask who you are, what you eat and
+what to connect, and you can skip any of them. **Look around with made-up data** fills it with 90 days nobody lived, kept apart from yours.
+
+- Change anything later at `http://127.0.0.1:8018/settings`.
+- Reach it from your phone: [docs/SECURE_ADDRESS.md](docs/SECURE_ADDRESS.md).
+- Back up all three Docker volumes together. One of them holds the key that unlocks your saved keys.
+- To remove it **and all its data**: `docker compose -f install/compose.yml down -v`.
+
+It isn't in a release yet, and can't collect from a watch by itself yet: for that you still need garmin-grafana.
+The phone app is separate and isn't in this repository.
+
 ## Requirements
 
 - A running garmin-grafana stack using **InfluxDB 1.x** (its default) or its **PostgreSQL** backend.

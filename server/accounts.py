@@ -232,8 +232,11 @@ class Accounts:
         return ({"access_token": access, "refresh_token": refresh, "token_type": "bearer", "expires_in": int(ACCESS.total_seconds())},
                 (_digest(access), now + ACCESS, _digest(refresh), now + REFRESH))
 
-    def sign_in(self, account_id: int, device: str) -> dict:
+    def sign_in(self, account_id: int, device: str, once: bool = False) -> dict:
+        """once: for an hour, with nothing to stay signed in with."""
         out, kept = self._tokens()
+        if once:
+            kept = (*kept[:3], kept[1])
         with self._connect() as conn:
             conn.execute("DELETE FROM sign_ins WHERE refresh_until < now()")
             conn.execute("""INSERT INTO sign_ins (account_id, device, access_hash, access_until, refresh_hash, refresh_until)
