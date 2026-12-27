@@ -159,6 +159,29 @@ def get(client, recipe_id):
     }
 
 
+def page(client, recipe_id):
+    """A recipe to cook from: every step with the ingredients it uses."""
+    r = client.request("GET", f"recipe/{recipe_id}/")
+
+    def item(i):
+        food, unit = i.get("food") or {}, i.get("unit") or {}
+        if i.get("is_header"):
+            return {"header": i.get("note") or food.get("name") or ""}
+        amount = None if i.get("no_amount") else float(i.get("amount") or 0) or None
+        return {"amount": amount, "unit": unit.get("name") if amount else None,
+                "units": (unit.get("plural_name") or unit.get("name")) if amount else None,
+                "food": food.get("name") or i.get("original_text") or "", "note": i.get("note") or None}
+
+    steps = [{"text": (s.get("instruction") or "").strip(), "name": s.get("name") or None, "minutes": s.get("time") or None,
+              "ingredients": [item(i) for i in sorted(s.get("ingredients") or [], key=lambda i: i.get("order") or 0)]}
+             for s in sorted(r.get("steps") or [], key=lambda s: s.get("order") or 0)]
+    return {"id": r["id"], "name": r["name"], "servings": float(r.get("servings") or 1),
+            "servings_text": r.get("servings_text") or None, "description": r.get("description") or None,
+            "source_url": r.get("source_url") or None, "working_minutes": r.get("working_time") or None,
+            "waiting_minutes": r.get("waiting_time") or None, "has_picture": bool(r.get("image")),
+            "steps": [s for s in steps if s["text"] or s["ingredients"]]}
+
+
 def import_url(client, url):
     found = client.request("POST", "recipe-from-source/", json={"url": url})
     if found.get("error"):

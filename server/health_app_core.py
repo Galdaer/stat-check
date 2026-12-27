@@ -386,6 +386,16 @@ def with_recipe_urls(plan: dict, tandoor: str) -> dict:
     return plan
 
 
+def recipe_screen(food: Callable, now: datetime, tandoor_id: int, tandoor: str = "") -> dict:
+    """One recipe, to read or cook from."""
+    got = food("GET", f"/api/recipe-page/{tandoor_id}", None, None)
+    key = f"recipe:t{tandoor_id}"
+    link = got.get("source_url") or ""
+    return {**got, "source_url": link if link.startswith("https://") else None, "recipe_url": recipe_url(tandoor, key),
+            "photo": key if got.get("has_picture") else None,
+            "today": now.date().isoformat(), "loaded_at": now.isoformat()}
+
+
 def suggestions_screen(food: Callable, now: datetime, tandoor: str = "") -> dict:
     """What to eat next. The food service picks, checks and ranks; this shows it."""
     base = {"today": now.date().isoformat(), "loaded_at": now.isoformat()}

@@ -543,6 +543,11 @@ def plan(days: int = Query(7, ge=1, le=14)) -> dict:
     return core.with_recipe_urls(dated(change(food, "GET", "/api/week", {"days": days}, None)), os.environ.get("HEALTH_APP_TANDOOR_URL", ""))
 
 
+@app.get("/api/recipe/{tandoor_id}")
+def recipe(tandoor_id: int = Path(ge=1, le=9_999_999_999)) -> dict:
+    return core.recipe_screen(food, now(), tandoor_id, os.environ.get("HEALTH_APP_TANDOOR_URL", ""))
+
+
 @app.get("/api/plan-ideas")
 def plan_ideas(days: int = Query(7, ge=1, le=14), meals: list[str] = Query(["Lunch", "Dinner"], max_length=8),
                use: list[str] = Query([], max_length=8), seed: int = Query(0, ge=0, le=1_000_000)) -> dict:

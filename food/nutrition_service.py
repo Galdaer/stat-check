@@ -445,6 +445,11 @@ class NutritionService:
         return [{**h, "nutrition_recipe_ids": linked.get(int(h["id"]), [])} for h in hits
                 if not (missing_nutrients and linked.get(int(h["id"])))]
 
+    def recipe_page(self, tandoor_id: int) -> dict:
+        from tandoor_client import page
+
+        return page(self._tandoor(), int(tandoor_id))
+
     def tandoor_get(self, tandoor_id: int) -> dict:
         from tandoor_client import get
 

@@ -536,3 +536,11 @@ def test_sleep_from_a_device_that_gives_no_score():
     assert trends["by_time"] and trends["points"][-1]["value"] == 7.5 and trends["range"]["mean"] == 7.5
     scored = stat({"sleepTimeSeconds", "sleepScore"})
     assert "by_time" not in core.slept(scored, "2026-12-21") and "by_time" not in core.trends_screen(scored, NOW, "sleep", 28)
+
+
+def test_a_recipe_opens_from_its_own_server():
+    got = {"id": 14, "name": "Soup", "source_url": "http://not-secure.test", "has_picture": True, "steps": []}
+    food = lambda method, path, *_: got if (method, path) == ("GET", "/api/recipe-page/14") else 1 / 0
+    d = core.recipe_screen(food, NOW, 14, "https://recipes.test/")
+    assert (d["recipe_url"], d["photo"], d["source_url"]) == ("https://recipes.test/recipe/14", "recipe:t14", None)
+    assert core.recipe_screen(food, NOW, 14)["recipe_url"] is None

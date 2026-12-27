@@ -307,6 +307,12 @@ def tandoor_get(tandoor_id: int) -> dict:
     return run(get_service().tandoor_get, tandoor_id)
 
 
+@app.get("/api/recipe-page/{tandoor_id}")
+def recipe_page(tandoor_id: int) -> dict:
+    """A recipe to cook from, from Tandoor or the built-in recipes."""
+    return run(get_service().recipe_page, tandoor_id)
+
+
 class TandoorUrlIn(BaseModel):
     url: str
     link_recipe_id: Optional[int] = None

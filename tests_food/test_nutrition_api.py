@@ -1187,6 +1187,20 @@ class TestTandoorClient:
         with pytest.raises(tc.TandoorError):
             tc.Client("")
 
+    def test_a_page_to_cook_from_keeps_each_steps_ingredients(self):
+        r = {**TANDOOR_RECIPE, "image": None, "steps": [
+            {"instruction": "Serve.", "order": 2, "ingredients": []},
+            *({**x, "order": 1} for x in TANDOOR_RECIPE["steps"]),
+            {"instruction": " ", "order": 3, "ingredients": []}]}
+        r["steps"][1]["ingredients"][0]["unit"] = {"name": "g", "plural_name": None}
+        got = tc.page(FakeTandoor({("GET", "recipe/14/"): r}), 14)
+        assert [x["text"] for x in got["steps"]] == ["Brown the chicken.", "Serve."]
+        assert got["steps"][0]["ingredients"] == [
+            {"amount": 900.0, "unit": "g", "units": "g", "food": "chicken thighs", "note": None},
+            {"header": "Sauce"},
+            {"amount": None, "unit": None, "units": None, "food": "salt", "note": None}]
+        assert (got["servings"], got["has_picture"], got["working_minutes"]) == (4.0, False, 20)
+
     def test_find_follows_pages(self):
         t = FakeTandoor({
             ("GET", "recipe/"): {"results": [{"id": 1, "name": "A", "servings": 2}],
