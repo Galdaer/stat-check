@@ -1290,7 +1290,8 @@ class NutritionService:
         def show(q: dict, so_far: Optional[float], fresh: bool = False) -> dict:
             return {k: q[k] for k in ("kind", "key", "title", "goal", "was", "points", "status")} | {
                 "so_far": None if so_far is None else round(so_far, 1),
-                "how": self._how(q, cards[fresh], sources) if q["status"] == "open" else None}
+                "how": " ".join(filter(None, (self._how(q, cards[fresh], sources) if q["status"] == "open" else None,
+                                              questing.also_needs(q, None if fresh else amounts)))) or None}
 
         rewards = self.store.quest_rewards()
         reward = next(({k: r[k] for k in ("id", "name", "cost")} for r in rewards if r["claimed_at"] is None), None)
@@ -1380,8 +1381,7 @@ class NutritionService:
                 most[what] = most.get(what, 0.0) + e["amounts"].get(key, 0.0)
             top = max(most, key=lambda k: most[k], default=None)
             swap = "Swap some for water or something unsweetened" if key == "added_sugars_g" else "Go lighter on it or swap it"
-            keep = ", and keep eating enough: a low-calorie day doesn't count."
-            return f"Most of it lately was {top}. {swap}{keep}" if top and most[top] > 0 else "Keep eating enough: a low-calorie day doesn't count."
+            return f"Most of it lately was {top}. {swap}." if top and most[top] > 0 else None
         return None
 
     def set_reward(self, name: str, cost: int) -> dict:

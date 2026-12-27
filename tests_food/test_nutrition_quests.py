@@ -66,6 +66,15 @@ class TestWinning:
     def test_a_limit_waits_for_the_day_to_end(self):
         assert q.won(self.LIMIT, {"added_sugars_g": 5, "energy_kcal": 2500}, True, False) is None
 
+    def test_a_limit_says_the_calories_it_needs(self):
+        def say(status, sugar, kcal):
+            return q.also_needs({**self.LIMIT, "status": status}, {"added_sugars_g": sugar, "energy_kcal": kcal})
+        assert say("open", 8, 1200) == "It also needs at least 1,900 calories that day: 1,200 so far."
+        assert q.also_needs({**self.LIMIT, "status": "open"}, None).endswith("1,900 calories that day.")
+        assert "stayed under" in say("missed", 8, 1886) and "Today has 1,886" in say("missed", 8, 1886)
+        assert say("missed", 40, 1200) == say("won", 8, 2000) == ""  # over the limit, or done
+        assert q.also_needs({"kind": "reach", "key": "fiber_g", "goal": 5, "floor": None, "status": "open"}, {}) == ""
+
     def test_a_day_with_meals_missing_wins_no_limit(self):
         assert q.won(self.LIMIT, {"added_sugars_g": 5, "energy_kcal": 2500}, False, True) is False
 

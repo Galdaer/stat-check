@@ -137,6 +137,20 @@ def won(q: dict, amounts: dict[str, float], complete: bool, over: bool) -> Optio
     return False if over else None
 
 
+def also_needs(q: dict, amounts: Optional[dict[str, float]]) -> str:
+    """The calories a limit quest needs too, in words. amounts: the day so
+    far, None for a day that hasn't begun."""
+    if q["kind"] != "limit" or not q["floor"] or q["status"] == "won":
+        return ""
+    least, had = f"at least {q['floor']:,.0f} calories", (amounts or {}).get("energy_kcal", 0.0)
+    if q["status"] == "missed":
+        if (amounts or {}).get(q["key"], 0.0) > q["goal"] or had >= q["floor"]:
+            return ""
+        return (f"You stayed under the limit, but this also needs {least}, so that eating less isn't what wins it. "
+                f"Today has {had:,.0f}. If you eat or log more, it's checked again.")
+    return f"It also needs {least} that day" + (f": {had:,.0f} so far." if amounts is not None else ".")
+
+
 def progress(points: int, reward: Optional[dict], spent: int) -> dict:
     out: dict[str, Any] = {"points": points, **level(points), "purse": max(points - spent, 0), "reward": None}
     if reward:
