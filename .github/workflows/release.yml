@@ -1,9 +1,12 @@
 name: release
-# On a version tag (v1.2.3): check the tag, run every test, then build the API
+# On a version tag (v1.2.3): check the tag, run every test unless this very
+# commit already passed them on main, then build the API
 # image (also used by the R-R extractor) and the MCP image for amd64 and arm64
 # and push them to GitHub's container registry as :1.2.3, :1.2 and :latest.
 # Last, the install file is attached to a draft release, for its notes to be
 # written and published by hand. The README links to the newest one's.
+# What hasn't changed since the last release, such as the installed packages,
+# comes from a saved copy (the :buildcache tags).
 # To retry a failed release by hand, run this workflow on the tag.
 on:
   push:
@@ -16,6 +19,11 @@ permissions:
 jobs:
   check-tag:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,12 +40,25 @@ jobs:
           if ! git merge-base --is-ancestor HEAD origin/main; then
             echo "::error::$GITHUB_REF_NAME isn't on main"; exit 1
           fi
+      # Only a push to main counts, never a pull request. If this can't be told, the tests run.
+      - id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs?head_sha=$(git rev-parse HEAD)&event=push&branch=main&status=success" --jq .total_count || echo 0)
+          if [ "$passed" -gt 0 ] 2>/dev/null; then echo "tested=true"; else echo "tested=false"; fi >> "$GITHUB_OUTPUT"
 
   tests:
+    needs: check-tag
+    if: needs.check-tag.outputs.tested != 'true'
     uses: ./.github/workflows/tests.yml
 
   images:
     needs: [check-tag, tests]
+    # Tests that failed stop it. Tests that were skipped don't, but only because the commit had passed.
+    if: >-
+      !cancelled() && needs.check-tag.result == 'success' &&
+      (needs.tests.result == 'success' || (needs.tests.result == 'skipped' && needs.check-tag.outputs.tested == 'true'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -73,9 +94,12 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=ghcr.io/galdaer/${{ matrix.name }}:buildcache
+          cache-to: type=registry,ref=ghcr.io/galdaer/${{ matrix.name }}:buildcache,mode=max,ignore-error=true
 
   install-file:
     needs: images
+    if: ${{ !cancelled() && needs.images.result == 'success' }}  # the skipped tests would skip this too
     runs-on: ubuntu-latest
     permissions:
       contents: write
