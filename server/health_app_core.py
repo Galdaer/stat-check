@@ -18,6 +18,7 @@ from typing import Any, Callable, Optional
 
 METRICS = {"hrv": "avgOvernightHrv", "rhr": "restingHeartRate",
            "sleep": "sleepScore", "steps": "totalSteps"}
+OTHERWISE = {"hrv": "avgOvernightHrvSdnn", "sleep": "sleepTimeSeconds"}  # for a device without the first
 STAGES = {"deep": "deepSleepSeconds", "rem": "remSleepSeconds", "light": "lightSleepSeconds"}
 PERIODS = (28, 56, 90)
 RANGE_DAYS = 30
@@ -71,10 +72,11 @@ def points_of(stat: Callable, metric: str, days: int) -> list[dict]:
 
 
 def name_of(stat: Callable, metric: str) -> str:
-    """HRV is RMSSD, unless their device only measures the other kind."""
-    if metric != "hrv":
+    """HRV is RMSSD, unless their device only measures the other kind. Sleep is
+    its score, or the time asleep from a device that gives no score."""
+    if metric not in OTHERWISE:
         return METRICS[metric]
-    for name in (METRICS["hrv"], "avgOvernightHrvSdnn"):
+    for name in (METRICS[metric], OTHERWISE[metric]):
         try:
             points_of(stat, name, HEART_DAYS)
             return name
@@ -89,6 +91,20 @@ def reading(stat: Callable, metric: str, today: str) -> dict:
     latest = points[-1] if points else None
     return {"latest": latest, "is_today": latest is not None and latest["date"] == today,
             "range": normal_range(points, latest["date"] if latest else today)}
+
+
+def slept(stat: Callable, today: str) -> dict:
+    """The sleep score, or hours asleep and `by_time` where there is no score."""
+    name = name_of(stat, "sleep")
+    got = reading(stat, name, today)
+    if name == METRICS["sleep"]:
+        return got
+    return {"by_time": True, "is_today": got["is_today"], "latest": got["latest"] and in_hours(got["latest"], "value"),
+            "range": got["range"] and in_hours(got["range"], "mean", "sd", "low", "high")}
+
+
+def in_hours(of: dict, *keys: str) -> dict:
+    return {**of, **{k: round(of[k] / 3600, 3) for k in keys}}
 
 
 def battery(stat: Callable, today: str) -> dict:
@@ -205,7 +221,7 @@ def today_screen(stat: Callable, food: Callable, now: datetime) -> dict:
         readiness=lambda: stat("GET", "/health-readiness", {}, None),
         hrv=lambda: reading(stat, name_of(stat, "hrv"), today),
         rhr=lambda: reading(stat, METRICS["rhr"], today),
-        sleep=lambda: reading(stat, METRICS["sleep"], today),
+        sleep=lambda: slept(stat, today),
         battery=lambda: battery(stat, today),
         food=lambda: food_day(food, today),
         average=lambda: food_average(food, today),
@@ -435,7 +451,7 @@ def sleep_screen(stat: Callable, now: datetime) -> dict:
                 "enough": sum(s >= ENOUGH_SLEEP for s in asleep)}
 
     return {"today": now.date().isoformat(), "loaded_at": now.isoformat(),
-            **together(lately=lately, night=lambda: stat("GET", "/health-sleep-night", {}, None),
+            **together(lately=lately, night=lambda: stat("GET", "/health-sleep-night", {"unscored": True}, None),
                        regularity=lambda: stat("GET", "/health-sleep-regularity", {"days": 30}, None))}
 
 
@@ -461,6 +477,10 @@ def trends_screen(stat: Callable, now: datetime, metric: str, period: int) -> di
         activity=lambda: sleep_by_activity(stat),
         notes=lambda: stat("GET", "/annotations", {"days": period}, None)["annotations"])
     points = got["points"]
+    if name == OTHERWISE["sleep"]:
+        got["by_time"] = True
+        if isinstance(points, list):
+            points = [in_hours(p, "value") for p in points]
     if isinstance(points, list):
         got["range"] = normal_range(points, today)
         got["points"] = [p for p in points if p["date"] >= start]

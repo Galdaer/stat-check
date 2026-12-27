@@ -520,3 +520,19 @@ def test_hrv_from_a_device_that_measures_the_other_kind():
     assert core.name_of(stat({"avgOvernightHrv", "avgOvernightHrvSdnn"}), "hrv") == "avgOvernightHrv"
     assert core.name_of(stat(set()), "hrv") == core.name_of(stat(set(), 502), "hrv") == "avgOvernightHrv"
     assert core.name_of(stat(set()), "steps") == "totalSteps"
+
+
+def test_sleep_from_a_device_that_gives_no_score():
+    def stat(has):
+        def ask(method, path, params, body):
+            if path == "/health-metric" and params["metric"] in has:
+                return {"points": _points([25200, 28800] * 5 + [27000])}
+            raise core.Upstream(404, "none")
+        return ask
+    timed = stat({"sleepTimeSeconds"})
+    got = core.slept(timed, "2026-12-21")
+    assert got["by_time"] and got["is_today"] and got["latest"]["value"] == 7.5 and got["range"]["mean"] == 7.5
+    trends = core.trends_screen(timed, NOW, "sleep", 28)
+    assert trends["by_time"] and trends["points"][-1]["value"] == 7.5 and trends["range"]["mean"] == 7.5
+    scored = stat({"sleepTimeSeconds", "sleepScore"})
+    assert "by_time" not in core.slept(scored, "2026-12-21") and "by_time" not in core.trends_screen(scored, NOW, "sleep", 28)

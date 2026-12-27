@@ -474,7 +474,7 @@ class SleepNightResponse(BaseModel):
     date: str  # local date of waking
     start: str
     end: str
-    sleepScore: float
+    sleepScore: Optional[float]  # null only when asked for unscored nights
     sleepTimeSeconds: Optional[float] = None
     deepSleepSeconds: Optional[float] = None
     lightSleepSeconds: Optional[float] = None
@@ -488,20 +488,26 @@ class SleepNightResponse(BaseModel):
 
 
 @app.get("/health-sleep-night", response_model=SleepNightResponse)
-def get_health_sleep_night():
+def get_health_sleep_night(unscored: bool = False):
     """The latest night in detail: its score, time in each stage, the stages in
     order, and in `garmin` Garmin's own rating of each part of the score with
     its ideal range, and the sleep Garmin says was needed. `garmin` is null
     unless the optional extractor (sleep_scores.py) has stored the ratings.
     Wrist-sensor sleep stages are estimates. 404s without a scored night in
-    the last 3 days."""
+    the last 3 days. With `unscored=true`, a night that has no score counts if
+    none of them has one, and its `sleepScore` is null."""
     rows = [r for r in db.select_rows("SleepSummary", SLEEP_NIGHT_FIELDS, since=timedelta(days=3))
             if r["sleepScore"] is not None]
+    apart = SLEEP_NIGHT_OPTIONAL_FIELDS
+    if not rows and unscored:
+        rows = [{"sleepScore": None, **r} for r in db.select_rows("SleepSummary", ["sleepTimeSeconds"], since=timedelta(days=3))
+                if r["sleepTimeSeconds"]]
+        apart = SLEEP_NIGHT_FIELDS[2:] + apart
     if not rows:
         raise HTTPException(status_code=404, detail="No sleep recorded in the last 3 days.")
     # A night can have several rows, each more complete than the one before.
     row = max(rows, key=lambda r: r["time_ns"])
-    for name in SLEEP_NIGHT_OPTIONAL_FIELDS:
+    for name in apart:
         found = db.select_rows("SleepSummary", [name], start_ns=row["time_ns"], end_ns=row["time_ns"])
         row[name] = next((r[name] for r in found if r[name] is not None), None)
     zone = ZoneInfo(data.LOCAL_TZ)

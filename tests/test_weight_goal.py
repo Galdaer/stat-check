@@ -6,6 +6,7 @@ import types
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from fastapi import HTTPException
 
 from conftest import load_api_module
 
@@ -192,6 +193,20 @@ def test_sleep_night_takes_the_most_complete_row_and_survives_missing_columns(mo
     got = api.get_health_sleep_night()
     assert (got.date, got.sleepScore, got.awakeCount, got.avgSleepStress) == ("2026-12-22", 63.0, 2, None)
     assert [s.stage for s in got.stages] == ["rem"] and got.garmin["need_minutes"] == 470
+
+
+def test_a_night_without_a_score_only_when_asked_for(monkeypatch):
+    end = ns(2026, 12, 22, 12, 0)
+    stored = {"sleepTimeSeconds": 27000.0, "awakeSleepSeconds": 1800.0}  # no other column exists
+
+    def rows(measurement, columns, **k):
+        return [{"time_ns": end, **{c: stored[c] for c in columns}}] if measurement == "SleepSummary" and set(columns) <= set(stored) else []
+    monkeypatch.setattr(api.db, "select_rows", rows)
+    with pytest.raises(HTTPException):
+        api.get_health_sleep_night()
+    got = api.get_health_sleep_night(unscored=True)
+    assert (got.sleepScore, got.sleepTimeSeconds, got.deepSleepSeconds, got.stages, got.garmin) == (None, 27000.0, None, [], None)
+    assert (datetime.fromisoformat(got.end) - datetime.fromisoformat(got.start)).total_seconds() == 28800
 
 
 @pytest.fixture

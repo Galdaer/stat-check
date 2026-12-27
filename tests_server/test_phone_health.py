@@ -43,6 +43,12 @@ def test_a_day_and_its_night():
     assert one(got, "HeartVitalsManual")[1] == {"systolic": 118.0, "diastolic": 76.0, "pulse": 60.0} and one(got, "VO2_Max")[1] == {"VO2_max_value": 41.5}
 
 
+def test_the_first_night_keeps_its_evening():
+    late = {"start": at(3), "end": at(12), "stages": [[at(3), at(6), "light"], [at(6), at(12), "deep"]]}  # 10 PM in Chicago, the day before
+    got = p.collect(p.SentIn.model_validate({"first": "2026-03-10", "last": "2026-03-10", "nights": [late]}), TZ, now=NOW)
+    assert [f["SleepStageLevel"] for _, _, f in got["SleepIntraday"]] == [1.0, 0.0, 0.0]
+
+
 def test_beside_another_watch_only_what_it_cannot_measure():
     for more in ({"garmin": True}, {"taken": frozenset([DAY])}):
         assert set(p.collect(sent(**ALL), TZ, now=NOW, **more)) == {"Glucose", "BodyComposition", "HeartVitalsManual"}

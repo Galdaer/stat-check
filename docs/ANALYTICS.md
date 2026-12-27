@@ -147,7 +147,7 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
 | `GET /health-body-battery-cycle` | Overnight Body Battery charge rate vs daytime drain rate |
 | `GET /health-body-battery-now` | The newest synced Body Battery level and its time |
 | `GET /health-body-battery-history` | Body Battery through the last hours (24 by default, up to 168), one reading per quarter hour |
-| `GET /health-sleep-night` | The latest night in detail: score, stages in order, and Garmin's rating of each part of the score if the optional extractor stored it |
+| `GET /health-sleep-night` | The latest night in detail: score, stages in order, and Garmin's rating of each part of the score if the optional extractor stored it. `unscored=true` also accepts a night from a device that gives no score |
 | `GET /health-calories-burned` | Calories burned on each of the last 7 days and today so far, against your average over 28 full days |
 | `POST /health-weight-goal` | Daily calories and protein to gain, maintain or lose, with likely ranges. Stores nothing |
 | `GET /health-threshold-count` | On how many days a metric met your own threshold (e.g. "resting HR at most 55") |

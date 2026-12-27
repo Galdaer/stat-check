@@ -102,9 +102,9 @@ def collect(sent: SentIn, tz: ZoneInfo, garmin: bool = False, taken: frozenset[d
     another device has filled, only what is measured apart from a watch."""
     now, tag, out = now or datetime.now(timezone.utc), {"Device": DEVICE}, {}
 
-    def add(name: str, at: datetime, tags: dict, fields: dict) -> None:
+    def add(name: str, at: datetime, tags: dict, fields: dict, day: Optional[date] = None) -> None:
         fields = {k: v for k, v in fields.items() if v is not None}
-        if at <= now and fields and sent.first <= at.astimezone(tz).date() <= sent.last:
+        if at <= now and fields and sent.first <= (day or at.astimezone(tz).date()) <= sent.last:
             out.setdefault(name, []).append((_ns(at), tags, fields))
 
     for at, v in sent.glucose:
@@ -160,8 +160,8 @@ def collect(sent: SentIn, tz: ZoneInfo, garmin: bool = False, taken: frozenset[d
             "averageRespirationValue": mean(sent.breaths), "restingHeartRate": resting.get(day)})
         if told:
             for a, b, level in parts:
-                add("SleepIntraday", _at(a), tag, {"SleepStageLevel": float(level), "SleepStageSeconds": b - a})
-            add("SleepIntraday", _at(parts[-1][1]), tag, {"SleepStageLevel": float(parts[-1][2])})
+                add("SleepIntraday", _at(a), tag, {"SleepStageLevel": float(level), "SleepStageSeconds": b - a}, day)  # its evening may be before the first day
+            add("SleepIntraday", _at(parts[-1][1]), tag, {"SleepStageLevel": float(parts[-1][2])}, day)
         else:
             add("SleepWindow", _at(n.end), tag, {"seconds": n.end - n.start})
     return out
