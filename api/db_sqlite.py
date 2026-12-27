@@ -24,10 +24,15 @@ class SqliteBackend:
     def _conn(self):
         c = getattr(self.local, "c", None)
         if c is None:
-            c = self.local.c = sqlite3.connect(os.environ["SQLITE_PATH"], timeout=15, isolation_level=None)
-            c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA synchronous=NORMAL")
+            c = sqlite3.connect(os.environ["SQLITE_PATH"], timeout=15, isolation_level=None)
             # Every zone's midnight falls on a quarter hour, so a day is looked up once per quarter hour.
             c.create_function("localday", 2, lambda t, tz: _day(t // 900_000_000, tz), deterministic=True)
+            try:
+                c.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                pass  # Another page is opening it right now. The file remembers this, so once is enough.
+            c.execute("PRAGMA synchronous=NORMAL")
+            self.local.c = c
         return c
 
     def _run(self, sql, params=(), action="query"):
