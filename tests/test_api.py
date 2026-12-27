@@ -541,6 +541,7 @@ class TestReadiness:
             "restingHeartRate": _points([(d, 50.0 + (i % 3)) for i, d in enumerate(dates)]),
             "avgOvernightHrv": _points([(d, 50.0 + (i % 5)) for i, d in enumerate(dates)]),
             "sleepScore": _points([(d, 70.0 + (i % 4)) for i, d in enumerate(dates)]),
+            "sleepTimeSeconds": [],
         }
         monkeypatch.setattr(api.data, "query_daily", lambda m, meas, days, offset_days=0: series[m])
         r = api.get_health_readiness()

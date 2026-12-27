@@ -101,6 +101,14 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
   label on roughly one day in four or five. A single day is weak evidence in
   any case; weekly averages follow training far better
   ([Plews et al. 2013](https://doi.org/10.1123/ijspp.8.6.688)).
+- **Without a sleep score**, which many devices and Health Connect don't have,
+  readiness uses time asleep at the same weight. That review found sleep duration
+  in 71% of those scores. Wearables measure how long someone slept better than
+  its stages ([Miller et al. 2022](https://doi.org/10.3390/s22166317)), and
+  nights longer than someone's own average were followed by less fatigue
+  ([Shen et al. 2024](https://doi.org/10.1111/jcpp.14076)), though that study was
+  of teenagers. A long night adds at most 1 SD, which is this project's choice.
+  `sleep_source` says which was used. Don't compare scores from the two.
 - **Baseline deviation** needs 1.5 SD on two days running.
 - **Skin temperature** only ever supports that check. It rises with infection
   ([Smarr et al. 2020](https://doi.org/10.1038/s41598-020-78355-6)), and adding
@@ -200,7 +208,7 @@ It's for healthy adults. It won't set a goal to lose weight from or to an underw
 | `GET /health-trend` | Last N days (28 by default) vs the N days before, as increasing, decreasing, stable or inconclusive (VO2 max uses a 28-day window) |
 | `GET /health-outliers` | Unusual individual days within a window |
 | `GET /health-correlation` | Pearson correlation between two metrics, with its 95% interval, optionally testing day lags (e.g. stress today vs sleep in 3 days) |
-| `GET /health-readiness` | Composite of resting HR, HRV and sleep score, each as a z-score against your previous 30 days, for the latest day that has all three (`is_stale` when that isn't today). HRV is the watch's overnight value at half weight, or a morning chest-strap reading at full weight when there's one today and 5+ earlier ones. `well_recovered` or `possible_incomplete_recovery` from 1 SD either way, otherwise `typical` |
+| `GET /health-readiness` | Composite of resting HR, HRV and sleep score, each as a z-score against your previous 30 days, for the latest day that has all three (`is_stale` when that isn't today). Time asleep stands in after 7 days without a sleep score. HRV is the watch's overnight value at half weight, or a morning chest-strap reading at full weight when there's one today and 5+ earlier ones. `well_recovered` or `possible_incomplete_recovery` from 1 SD either way, otherwise `typical` |
 | `GET /health-readiness-history` | The readiness score of each past day (90 by default), each against the 30 days before it, so a day scores the same as it did that morning |
 | `GET /health-baseline-deviation` | Whether resting HR has stayed 1.5+ SD above your own baseline for 2+ days in a row, with respiration, steps and sleep score as context. The baseline ends two weeks before the tested days so a slow shift can't hide in it |
 | `GET /health-drift` | Slow, multi-signal change: the last 7 days vs the 60 before, across resting HR, HRV, sleep score, steps and respiration |

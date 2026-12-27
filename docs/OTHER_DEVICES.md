@@ -11,7 +11,7 @@ ask for your data.
 | **Oura** | Needs an active Oura membership | |
 | **Whoop** | Whoop only works with a membership | When each sleep stage happened. You get how long each lasted |
 | **Polar** | Free | |
-| **Withings** | Free, unless your account was made after October 12, 2026: then it needs a paid Withings+ membership | HRV, and a sleep score, so no readiness |
+| **Withings** | Free, unless your account was made after October 12, 2026: then it needs a paid Withings+ membership | HRV, so no readiness |
 
 A membership is between you and the brand. Stat Check charges nothing for this.
 

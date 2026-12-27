@@ -49,7 +49,7 @@ sends it here. That app isn't in this repository. If you write one,
 ## Good to know
 
 - HRV comes in two kinds, RMSSD and SDNN (Apple's). They are kept as separate metrics and never mixed.
-- Readiness needs a sleep score, which Apple Watch doesn't send.
+- Readiness needs HRV and resting heart rate. Without a sleep score, which Apple Watch doesn't send, it uses time asleep.
 - One of Ultrahuman, Open Wearables and a phone app can be connected at a time. While a Garmin watch is connected directly, only glucose, blood
   pressure and weight are taken from them.
 - Blood pressure counts as taken sitting, and only when the cuff also sent a pulse.

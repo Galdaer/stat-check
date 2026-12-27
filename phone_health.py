@@ -3,7 +3,7 @@
 The phone sends what it has for some days. This decides what counts and turns
 it into our rows. It takes the one place there is for another device
 (wearables.py), so a day is never an average of two. What arrives has no sleep
-score, because Health Connect has none, so readiness can't be worked out from it.
+score, because Health Connect has none, so readiness uses time asleep.
 """
 
 from __future__ import annotations

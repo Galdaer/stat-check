@@ -43,6 +43,7 @@ def _patch_readiness_inputs(monkeypatch):
         "restingHeartRate": [55, 56, 54, 55, 57, 55],
         "avgOvernightHrv": [40, 42, 41, 39, 43, 44],
         "sleepScore": [80, 78, 82, 79, 81, 80],
+        "sleepTimeSeconds": [25000, 26000, 24000, 25500, 26500, 25000],
     }
 
     def fake_query(metric, measurement, days, offset_days=0):
@@ -106,7 +107,7 @@ def test_readiness_today_is_not_stale(monkeypatch):
 
 
 def test_readiness_uses_one_shared_day_and_says_it_is_old(monkeypatch):
-    today = _patch_dated_readiness(monkeypatch, {"sleepScore": 10})
+    today = _patch_dated_readiness(monkeypatch, {"sleepScore": 10, "sleepTimeSeconds": 10})
     r = api.get_health_readiness()
     assert r.date == str(today - timedelta(days=10))
     assert r.is_stale is True
@@ -116,10 +117,56 @@ def test_readiness_uses_one_shared_day_and_says_it_is_old(monkeypatch):
 
 
 def test_readiness_without_a_shared_day_404s(monkeypatch):
-    _patch_dated_readiness(monkeypatch, {"sleepScore": 25})
+    _patch_dated_readiness(monkeypatch, {"sleepScore": 25, "sleepTimeSeconds": 25})
     with pytest.raises(Exception) as exc_info:
         api.get_health_readiness()
     assert getattr(exc_info.value, "status_code", None) == 404
+
+
+def _sleep_series(monkeypatch, score, asleep):
+    """31 days of each, ending today. score and asleep give a day's value from how long ago it was, or None."""
+    today = datetime.now(ZoneInfo(api.data.LOCAL_TZ)).date()
+    of = {"restingHeartRate": lambda ago: 55 + ago % 3, "avgOvernightHrv": lambda ago: 40 + ago % 4, "sleepScore": score, "sleepTimeSeconds": asleep}
+    monkeypatch.setattr(api.data, "query_daily", lambda m, *a, **k: [
+        api.DailyPoint(date=str(today - timedelta(days=ago)), value=float(of[m](ago))) for ago in range(30, -1, -1) if m in of and of[m](ago) is not None])
+    monkeypatch.setattr(api.beats, "collect_morning_hrv", lambda days: [])
+
+
+def test_readiness_without_a_sleep_score_uses_time_asleep(monkeypatch):
+    _sleep_series(monkeypatch, lambda ago: None, lambda ago: 18000 if ago == 0 else 25000 + 600 * (ago % 4))
+    r = api.get_health_readiness()
+    assert (r.sleep_source, r.time_asleep_seconds, r.sleep_score_value, r.sleep_score_z_score) == ("time_asleep", 18000, None, None)
+    assert r.sleep_z_score < -5 and r.interpretation == "possible_incomplete_recovery"  # a short night counts in full
+    assert r.readiness_z_score == pytest.approx((r.resting_hr_z_score + r.sleep_z_score + 0.5 * r.hrv_z_score) / 2.5, abs=0.002)
+    assert api.get_health_readiness_history(days=7).readings[-1].sleep_source == "time_asleep"
+
+
+def test_a_very_long_night_adds_only_so_much(monkeypatch):
+    _sleep_series(monkeypatch, lambda ago: None, lambda ago: 43000 if ago == 0 else 25000 + 600 * (ago % 4))
+    assert api.get_health_readiness().sleep_z_score == 1.0
+
+
+def test_readiness_keeps_the_sleep_score_when_there_is_one(monkeypatch):
+    _sleep_series(monkeypatch, lambda ago: 70 + ago % 5, lambda ago: 10 if ago == 0 else 25000)
+    r = api.get_health_readiness()
+    assert (r.sleep_source, r.sleep_score_value, r.time_asleep_seconds) == ("sleep_score", 70, None) and r.sleep_z_score == r.sleep_score_z_score
+
+
+def test_a_missing_sleep_score_waits_a_week_before_time_asleep_takes_over(monkeypatch):
+    _sleep_series(monkeypatch, lambda ago: 70 + ago % 5 if ago >= 3 else None, lambda ago: 25000 + 600 * (ago % 4))
+    r = api.get_health_readiness()
+    assert r.sleep_source == "sleep_score" and r.is_stale and "sleepScore" in r.data_quality_note
+    _sleep_series(monkeypatch, lambda ago: 70 + ago % 5 if ago >= 7 else None, lambda ago: 25000 + 600 * (ago % 4))
+    r = api.get_health_readiness()
+    assert r.sleep_source == "time_asleep" and not r.is_stale and r.data_quality_note is None
+    assert {d.sleep_source for d in api.get_health_readiness_history(days=20).readings} == {"sleep_score", "time_asleep"}
+
+
+def test_readiness_with_no_sleep_at_all_404s(monkeypatch):
+    _sleep_series(monkeypatch, lambda ago: None, lambda ago: None)
+    with pytest.raises(Exception) as e:
+        api.get_health_readiness()
+    assert getattr(e.value, "status_code", None) == 404
 
 
 def test_blood_pressure_metrics_are_built_in():

@@ -30,6 +30,15 @@ READINESS_WEIGHT_SLEEP = 1.0
 READINESS_WEIGHT_HRV_WRIST = 0.5
 READINESS_WEIGHT_HRV_CHEST = 1.0
 READINESS_CHEST_MIN_BASELINE = 5
+# Not every device gives a sleep score, and Health Connect has no place for one.
+# After this many days without one, time asleep is used at the same weight.
+# Wearables measure how long someone slept better than its stages (Miller et al.
+# 2022, 10.3390/s22166317), and a night longer than one's own average goes with
+# less fatigue the next day (Shen et al. 2024, 10.1111/jcpp.14076).
+READINESS_SLEEP_SCORE_GAP_DAYS = 7
+# A long night can raise the score by this many SD at most, so one lie-in can't
+# outvote a high resting heart rate. The limit is this project's choice.
+READINESS_TIME_ASLEEP_MAX_Z = 1.0
 # How far from your own average a day must be to get a label. One SD is the
 # published rule for acting on a single morning: Kiviniemi et al. (2007)
 # trained easy when HRV fell below the recent mean minus one SD. The 0.5 SD
@@ -45,8 +54,12 @@ class ReadinessIndexResponse(BaseModel):
     resting_hr_z_score: float
     hrv_value: float
     hrv_z_score: float
-    sleep_score_value: float
-    sleep_score_z_score: float
+    # sleep_z_score is what counted. The sleep_score_* pair is null when that was time asleep.
+    sleep_source: Literal["sleep_score", "time_asleep"] = "sleep_score"
+    sleep_z_score: float
+    sleep_score_value: Optional[float] = None
+    sleep_score_z_score: Optional[float] = None
+    time_asleep_seconds: Optional[float] = None
     baseline_days: int
     baseline_point_count: int
     hrv_source: Literal["wrist_overnight", "chest_strap_morning"] = "wrist_overnight"
@@ -264,24 +277,38 @@ READINESS_SIGNALS = {
     "restingHeartRate": (True, False),
     "avgOvernightHrv": (False, True),
     "sleepScore": (False, False),
+    "sleepTimeSeconds": (False, False),
 }
+Points = dict[str, list[DailyPoint]]
 
 
-def _readiness_points(days: int) -> dict[str, list[DailyPoint]]:
-    """Each signal's daily values, or a 404 naming the one that has none."""
+def _readiness_points(days: int) -> Points:
+    """Each signal's daily values, or a 404 naming the one that has none. Sleep
+    needs only one of its two."""
     points_by_metric = {m: data.query_daily(m, MEASUREMENT_BY_METRIC[m], days) for m in READINESS_SIGNALS}
     if not points_by_metric["avgOvernightHrv"]:
         # A device that measures SDNN instead. Each day is compared only with the
         # person's own SDNN, and the two kinds are never in one baseline.
         points_by_metric["avgOvernightHrv"] = data.query_daily("avgOvernightHrvSdnn", MEASUREMENT_BY_METRIC["avgOvernightHrvSdnn"], days)
     for metric, points in points_by_metric.items():
-        if not points:
+        if not points and not (metric == "sleepTimeSeconds" or metric == "sleepScore" and points_by_metric["sleepTimeSeconds"]):
             raise HTTPException(status_code=404, detail=f"No data found for {metric} - can't compute readiness without it.")
     return points_by_metric
 
 
-def _shared_days(points_by_metric: dict[str, list[DailyPoint]]) -> set[str]:
-    return set.intersection(*({p.date for p in points} for points in points_by_metric.values()))
+def _sleep_signal(points_by_metric: Points, day: str) -> str:
+    """The sleep score, unless there has been none for a while up to that day."""
+    since = str(date.fromisoformat(day) - timedelta(days=READINESS_SLEEP_SCORE_GAP_DAYS))
+    return "sleepScore" if any(since < p.date <= day for p in points_by_metric["sleepScore"]) else "sleepTimeSeconds"
+
+
+def _signals(points_by_metric: Points, day: str) -> list[str]:
+    return ["restingHeartRate", "avgOvernightHrv", _sleep_signal(points_by_metric, day)]
+
+
+def _shared_days(points_by_metric: Points) -> set[str]:
+    dates = {m: {p.date for p in points} for m, points in points_by_metric.items()}
+    return {d for d in dates["restingHeartRate"] & dates["avgOvernightHrv"] if d in dates[_sleep_signal(points_by_metric, d)]}
 
 
 def _chest_readings(days: int) -> list[beats.MorningHrvReading]:
@@ -291,14 +318,16 @@ def _chest_readings(days: int) -> list[beats.MorningHrvReading]:
         return []  # R-R data unavailable - fall back to wrist HRV, never fail readiness
 
 
-def _score_day(points_by_metric: dict[str, list[DailyPoint]], morning: list[beats.MorningHrvReading], day: str) -> dict:
+def _score_day(points_by_metric: Points, morning: list[beats.MorningHrvReading], day: str) -> dict:
     """The score for one day, against the 30 days before it. Days after it
     never count, so a past day scores the same as it did that morning."""
     start = str(date.fromisoformat(day) - timedelta(days=READINESS_BASELINE_DAYS))
     values: dict[str, float] = {}
     z: dict[str, float] = {}
     counts: dict[str, int] = {}
-    for metric, (lower_is_better, log_transform) in READINESS_SIGNALS.items():
+    sleep = _sleep_signal(points_by_metric, day)
+    for metric in _signals(points_by_metric, day):
+        lower_is_better, log_transform = READINESS_SIGNALS[metric]
         points = points_by_metric[metric]
         baseline = [p.value for p in points if start <= p.date < day]
         if len(baseline) < 2:
@@ -313,6 +342,9 @@ def _score_day(points_by_metric: dict[str, list[DailyPoint]], morning: list[beat
         score = _zscore_against_baseline(values[metric], baseline, log_transform=log_transform)
         z[metric] = -score if lower_is_better else score
         counts[metric] = len(baseline)
+    scored = sleep == "sleepScore"
+    if not scored:
+        z[sleep] = min(z[sleep], READINESS_TIME_ASLEEP_MAX_Z)
 
     hrv_value, hrv_z = values["avgOvernightHrv"], z["avgOvernightHrv"]
     hrv_source: Literal["wrist_overnight", "chest_strap_morning"] = "wrist_overnight"
@@ -326,7 +358,7 @@ def _score_day(points_by_metric: dict[str, list[DailyPoint]], morning: list[beat
         hrv_weight = READINESS_WEIGHT_HRV_CHEST
         counts["avgOvernightHrv"] = len(chest_baseline)
 
-    weighted = READINESS_WEIGHT_RHR * z["restingHeartRate"] + READINESS_WEIGHT_SLEEP * z["sleepScore"] + hrv_weight * hrv_z
+    weighted = READINESS_WEIGHT_RHR * z["restingHeartRate"] + READINESS_WEIGHT_SLEEP * z[sleep] + hrv_weight * hrv_z
     readiness_z = weighted / (READINESS_WEIGHT_RHR + READINESS_WEIGHT_SLEEP + hrv_weight)
     interpretation: Literal["well_recovered", "typical", "possible_incomplete_recovery"] = "typical"
     if readiness_z <= -READINESS_LABEL_SD:
@@ -341,8 +373,11 @@ def _score_day(points_by_metric: dict[str, list[DailyPoint]], morning: list[beat
         resting_hr_z_score=round(z["restingHeartRate"], 3),
         hrv_value=hrv_value,
         hrv_z_score=round(hrv_z, 3),
-        sleep_score_value=values["sleepScore"],
-        sleep_score_z_score=round(z["sleepScore"], 3),
+        sleep_source="sleep_score" if scored else "time_asleep",
+        sleep_z_score=round(z[sleep], 3),
+        sleep_score_value=values[sleep] if scored else None,
+        sleep_score_z_score=round(z[sleep], 3) if scored else None,
+        time_asleep_seconds=None if scored else values[sleep],
         baseline_point_count=min(counts.values()),
         hrv_source=hrv_source,
         hrv_weight=hrv_weight,
@@ -361,7 +396,9 @@ def get_health_readiness():
     watch's overnight value at weight 0.5 (wrist HRV is unreliable as an
     absolute number), unless that day has a morning chest-strap reading and at
     least 5 earlier ones exist, in which case that ECG lnRMSSD is used at
-    weight 1 (hrv_source says which). readiness_z_score <= -1 =
+    weight 1 (hrv_source says which). With no sleep score in the last 7 days,
+    time asleep takes its place (sleep_source says which), and a long night adds
+    at most 1 SD. Don't compare scores from the two. readiness_z_score <= -1 =
     possible_incomplete_recovery, >= +1 = well_recovered, else typical (most
     days). One day says little: check whether the next days agree.
     404s if any metric has no data or no day has all three; 422s if fewer than 2 baseline points."""
@@ -373,7 +410,7 @@ def get_health_readiness():
     if not shared_dates:
         raise HTTPException(
             status_code=404,
-            detail=f"No day in the last {READINESS_BASELINE_DAYS} has all of " + ", ".join(points_by_metric) + ".",
+            detail=f"No day in the last {READINESS_BASELINE_DAYS} has all of " + ", ".join(_signals(points_by_metric, str(datetime.now(ZoneInfo(data.LOCAL_TZ)).date()))) + ".",
         )
     latest_date = max(shared_dates)
     scored = _score_day(points_by_metric, _chest_readings(READINESS_BASELINE_DAYS + 1), latest_date)
@@ -382,7 +419,7 @@ def get_health_readiness():
     age_days = (today - datetime.strptime(latest_date, "%Y-%m-%d").date()).days
     quality_note: Optional[str] = None
     if age_days > 0:
-        missing = [m for m, points in points_by_metric.items() if points[-1].date < str(today)]
+        missing = [m for m in _signals(points_by_metric, latest_date) if points_by_metric[m][-1].date < str(today)]
         quality_note = f"This is readiness for {latest_date}, {age_days} day(s) ago, not today."
         if missing:
             quality_note += " No reading yet today for: " + ", ".join(missing) + "."
@@ -397,6 +434,7 @@ class ReadinessDay(BaseModel):
     readiness_z_score: float
     interpretation: Literal["well_recovered", "typical", "possible_incomplete_recovery"]
     hrv_source: Literal["wrist_overnight", "chest_strap_morning"]
+    sleep_source: Literal["sleep_score", "time_asleep"]
     baseline_point_count: int
 
 
@@ -410,7 +448,7 @@ class ReadinessHistoryResponse(BaseModel):
 def get_health_readiness_history(days: int = Query(90, ge=7, le=365, description="Look-back window in days")):
     """The readiness score of each past day, oldest first, worked out exactly as
     /health-readiness does it: against the 30 days before that day. Days missing
-    resting HR, HRV or sleep score are left out, and so are days with fewer than
+    resting HR, HRV or sleep are left out, and so are days with fewer than
     2 baseline points. A low baseline_point_count makes a day's score shaky. 404s if there is
     nothing to score."""
     points_by_metric = _readiness_points(days + READINESS_BASELINE_DAYS + 1)
