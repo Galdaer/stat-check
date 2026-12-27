@@ -115,3 +115,32 @@ to.write_points([{"measurement": "SleepSummary", "time": (now - datetime.timedel
                   "fields": {"sleepScore": 70 + n, "sleepTimeSeconds": 25000}} for n in range(1, 26)])
 """)
     assert nights() > 20
+
+
+def rows(table):
+    there = compose("exec", "-T", "database", "psql", "-U", "stat_check", "-d", "stat_check", "-Atc", f"SELECT to_regclass('\"{table}\"') IS NOT NULL")
+    return int(compose("exec", "-T", "database", "psql", "-U", "stat_check", "-d", "stat_check", "-Atc", f'SELECT count(*) FROM "{table}"')) if there == "t" else 0
+
+
+def asked_and_restarted(change):
+    inside(f"import kept; kept.change({change})")
+    compose("restart", "stat-check")
+    wait()
+    return inside("import kept; print(kept.read()['data_said'])")
+
+
+def test_a_copy_brings_everything_back_after_it_is_deleted(installed):
+    compose("exec", "-T", "database", "psql", "-U", "stat_check", "-d", "stat_check", "-c",
+            "INSERT INTO foods (id, description, source) VALUES (1, 'Rice', 'custom'); INSERT INTO intake_log (eaten_on, food_id, grams) VALUES (current_date, 1, 100)")
+    inside("""
+import os, main, backup
+main.settings(os.environ)
+with open('/data/mine.zip', 'wb') as f:
+    backup.save(os.environ, f)""")
+    slept = nights()
+    assert slept > 20 and "deleted" in asked_and_restarted("delete=True")
+    assert (nights(), rows("intake_log"), rows("SleepSummary")) == (0, 0, 0)
+    inside("import os; os.replace('/data/mine.zip', '/data/restore.zip')")
+    assert "is back" in asked_and_restarted("restore=True")
+    assert (nights(), rows("intake_log")) == (slept, 1)
+    assert "restore.zip" not in inside("import os; print(os.listdir('/data'))")

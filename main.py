@@ -205,6 +205,10 @@ def main(argv: list[str]) -> int:
         return 0 if kept.secret(Path(os.environ["POSTGRES_PASSWORD_FILE"]), 0o644) else 1
     settings(os.environ, any(p.name == "food" for p in parts))
     if not argv:
+        import backup
+
+        backup.tidy()
+        backup.finish(os.environ)
         demo(os.environ)
         if garmin := os.environ.get("GARMIN_FOLDER"):
             kept.write(Path(garmin) / "timezone", os.environ["HEALTH_METRICS_TZ"])

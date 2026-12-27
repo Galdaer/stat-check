@@ -47,7 +47,10 @@ what to connect, and you can skip any of them. **Look around with made-up data**
 
 - Change anything later at `http://127.0.0.1:8018/settings`.
 - Reach it from your phone: [docs/SECURE_ADDRESS.md](docs/SECURE_ADDRESS.md).
-- Back up all the Docker volumes together. One of them holds the key that unlocks your saved keys.
+- **Back up** under Settings, **Your data**. It saves one zip of spreadsheet files with everything you logged and everything from your
+  watch, and the same page puts it back, also on another computer. Your password, saved keys and Garmin sign-in aren't in it. The file
+  holds health information and isn't locked, so keep it somewhere private, and not only on the same computer.
+- **Delete everything** is on the same settings menu.
 - To remove it **and all its data**: `docker compose -f install/compose.yml down -v`.
 
 **Garmin watches:** connect yours under **Your watch**. Your password goes to Garmin once and isn't kept. It fetches your last 90

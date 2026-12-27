@@ -12,31 +12,37 @@ from __future__ import annotations
 import hashlib
 import hmac
 import html
+import logging
 import os
 import secrets
+import tempfile
 import threading
 import time
+from datetime import date
 from typing import Any, Callable, Optional
 from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+import backup
 import kept
 from accounts import Throttle, Unavailable
 from garmin_link import CantSignIn, GarminLink
 from health_app_core import Upstream
 from sign_in import SignIn, _form, _page, _wrong
 
+log = logging.getLogger("stat-check-app")
 COOKIE = "stat_check_settings"
 STEPS = ("about", "diet", "pages", "watch", "keys", "server")
 NAMES = {"about": "About you", "diet": "What you eat", "pages": "Pages in the app", "watch": "Your watch", "keys": "Connections",
-         "server": "This server", "devices": "Signed-in devices"}
+         "server": "This server", "devices": "Signed-in devices", "data": "Your data", "delete": "Delete everything"}
 PAGES = {"quests": "Castle and quests", "food": "Food", "water": "Water", "supplements": "Supplements", "weight": "Weight goal",
          "pressure": "Blood pressure", "strap": "Chest strap", "butler": "Notes to Claude"}
 LEVELS = (("off", "Off"), ("prefer", "Prefer not"), ("strict", "Strict"))
 MOST, FIELDS = 20_000, 60
+MOST_FILE = 2 * 2**30
 
 
 def esc(x: Any) -> str:
@@ -79,20 +85,20 @@ def zones() -> list[str]:
 
 
 class SettingsPages:
-    PATHS = {"/settings", "/settings/sign-in", "/settings/sign-out", "/settings/keys/stores", "/settings/demo", "/settings/start", "/settings/done",
+    PATHS = {"/settings", "/settings/sign-in", "/settings/sign-out", "/settings/keys/stores", "/settings/demo", "/settings/start", "/settings/done", "/settings/data/restore",
              *(f"/settings/{p}" for p in NAMES)}
 
     def __init__(self, login: SignIn, food: Callable, garmin: Optional[GarminLink] = None):
         self.login, self.accounts, self.food, self.garmin = login, login.accounts, food, garmin
         self.garmin_tries = Throttle(each=5, overall=5)  # Garmin locks accounts that are tried too often
         self._waiting: dict[str, tuple] = {}  # sign-ins that need Garmin's code: ticket -> (account, sign-in, until)
-        self._lock = threading.Lock()
+        self._lock, self._busy = threading.Lock(), threading.Lock()
         login.after_setup = lambda account, https: self._signed_in(account, "/settings/start", https)
         self.router = APIRouter()
         for path, method, fn in (
                 ("/settings", "GET", self.menu), ("/settings/sign-in", "POST", self.sign_in), ("/settings/sign-out", "POST", self.sign_out),
                 ("/settings/start", "GET", self.start), ("/settings/done", "GET", self.done), ("/settings/demo", "POST", self.demo),
-                ("/settings/keys/stores", "POST", self.stores),
+                ("/settings/keys/stores", "POST", self.stores), ("/settings/data/restore", "POST", self.restore),
                 *((f"/settings/{p}", "GET", self.show) for p in NAMES), *((f"/settings/{p}", "POST", self.save) for p in NAMES)):
             self.router.add_api_route(path, fn, methods=[method], include_in_schema=False, response_model=None)
 
@@ -196,7 +202,8 @@ class SettingsPages:
             f"<form method=post action=/settings/demo>{self._hidden(request)}<button name=do value=start class=quiet>Look around with made-up data first</button>"
             "<small>It is kept apart from yours, and removed when you stop.</small></form>")
         return self._open(request, lambda: self._frame(request, "Your account is ready", "<p>A few short pages come next. You can skip any of them and "
-                                                       "change everything later, here or in the app.</p><p><a class=button href='/settings/about?first=yes'>Set it up</a></p>" + demo))
+                                                       "change everything later, here or in the app.</p><p><a class=button href='/settings/about?first=yes'>Set it up</a></p>"
+                                                       + ("<p>Moving from another computer? <a href=/settings/data>Put a backup back</a></p>" if self._data_here() else "") + demo))
 
     def done(self, request: Request) -> Response:
         return self._open(request, lambda: self._frame(request, "You're set up", "<p>Open the app and sign in with your name and password. Its address has to "
@@ -230,6 +237,7 @@ class SettingsPages:
             try:
                 who = self._who(request) or ("", 0, 0)
                 to = (self._save_devices(f, who[1]) if page == "devices" else self._save_watch(request, f, who[1]) if page == "watch"
+                      else self._save_delete(request, f, who) if page == "delete"
                       else getattr(self, "_save_" + page)(f))
             except Upstream as e:
                 return self._page(request, page, e.detail, 422)
@@ -443,13 +451,13 @@ class SettingsPages:
             return to
         return self._again(to, timezone=zone)
 
-    def _again(self, to: str, **given) -> Response:
+    def _again(self, to: str, told: str = "This takes about half a minute.", **given) -> Response:
         try:
             kept.change(**given)
         except OSError:
             raise Upstream(500, "This server has nowhere to keep that. Give it a data volume.") from None
         kept.restart()
-        r = _page("Starting again", f"<p>This takes about half a minute. The page then opens by itself.</p><p><a href={to}>Open it now</a></p>")
+        r = _page("Starting again", f"<p>{esc(told)} The page then opens by itself.</p><p><a href={to}>Open it now</a></p>")
         r.headers["Refresh"] = f"25;url={to}"
         return r
 
@@ -462,6 +470,109 @@ class SettingsPages:
             on = f.get("do") == "start"
             return self._again("/settings" if on else "/settings/start", demo=on)
         return await run_in_threadpool(self._open, request, work)
+
+    # their data
+    @staticmethod
+    def _data_here() -> bool:
+        return backup.possible(os.environ) and not os.environ.get("STAT_CHECK_DEMO")
+
+    @staticmethod
+    def _not_here() -> str:
+        if os.environ.get("STAT_CHECK_DEMO"):
+            return "<p>Stop the made-up data first.</p>"
+        return "<p>This install keeps its data in databases of your own, so back those up instead.</p>"
+
+    def _data(self, request: Request) -> str:
+        if not self._data_here():
+            return self._not_here()
+        now = kept.read()
+        told = now.get("data_said") or {}
+        said = _wrong(told.get("problem", "")) + (f"<p role=status>{esc(told['done'])}</p>" if told.get("done") else "")
+        last = f"<p>Last saved from here on {esc(now['saved_on'])}.</p>" if now.get("saved_on") else "<p>Nothing has been saved from here yet.</p>"
+        return (f"{said}<h2>Save a copy</h2><p>One zip file with everything you logged and everything from your watch. The files inside open in a spreadsheet "
+                f"program.</p>{last}<form method=post action=/settings/data>{self._hidden(request)}<button>Save a copy</button>"
+                "<small>It holds health information and isn't locked, so keep it somewhere private, and not only on this computer. Your password, saved "
+                "keys and Garmin sign-in are left out.</small></form>"
+                "<h2>Put a copy back</h2><p>This <b>replaces</b> everything here with what is in the file. Your account stays as it is.</p>"
+                f"<form method=post action=/settings/data/restore enctype=multipart/form-data>{self._hidden(request)}"
+                "<label for=file>The zip file</label><input id=file name=file type=file accept=.zip required>"
+                + text("password", "Your password here", "", "type=password autocomplete=current-password required")
+                + "<button class=quiet>Replace everything with this copy</button></form>")
+
+    def _save_data(self, f: dict) -> Response:
+        if not self._data_here():
+            raise Upstream(409, "There is nothing to save from here.")
+        if not self._busy.acquire(blocking=False):
+            raise Upstream(409, "A copy is being made already. Wait for that one.")
+        try:
+            # It has no name on the disk, so nothing is left if the browser goes away.
+            made = tempfile.TemporaryFile(dir=kept.folder())
+            backup.save(os.environ, made)
+            size = made.seek(0, 2)
+            made.seek(0)
+            kept.change(saved_on=date.today().isoformat(), data_said=None)
+        except Exception as e:  # noqa: BLE001 - the database or the disk
+            log.warning("a copy couldn't be made: %s", type(e).__name__)
+            raise Upstream(500, "The copy couldn't be made. This server's log has the details.") from None
+        finally:
+            self._busy.release()
+        return StreamingResponse(iter(lambda: made.read(backup.CHUNK), b""), media_type="application/zip", headers={
+            "Content-Length": str(size), "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="stat-check-{date.today().isoformat()}.zip"'})
+
+    def _is_them(self, request: Request, who: tuple, password: str) -> None:
+        address = self.login.address(request)
+        if not self.login.throttle.take(address):
+            raise Upstream(429, self.login.BUSY)
+        if self.accounts.check_password(who[0], password) != who[1]:
+            raise Upstream(403, "That isn't your password. Nothing was changed.")
+        self.login.throttle.right(address)
+
+    async def restore(self, request: Request) -> Response:
+        size = request.headers.get("content-length", "")
+        if not size.isdigit() or int(size) > MOST_FILE:
+            return _page("That's too big", "<p>A copy can be up to 2 GB here. <a href=/settings/data>Back</a></p>", 413)
+        # Before anything is read: only someone signed in may send that much.
+        ok = await run_in_threadpool(self._open, request, lambda: Response(status_code=204))
+        if ok.status_code != 204:
+            return ok
+        async with request.form(max_files=1, max_fields=5) as f:
+            def work() -> Response:
+                if not hmac.compare_digest(str(f.get("mark", "")).encode(), self._mark(request).encode()):
+                    return self._frame(request, "That page was old", "<p><a href=/settings/data>Open it again</a></p>", 403)
+                if not self._data_here():
+                    return self._page(request, "data", "A copy can't be put back here.", 409)
+                try:
+                    self._is_them(request, self._who(request) or ("", 0, 0), str(f.get("password", "")))
+                    if not hasattr(f.get("file"), "file"):
+                        raise Upstream(422, "Choose the zip file first.")
+                    told = backup.keep(f["file"].file)
+                except backup.Bad as e:
+                    return self._page(request, "data", e.said + " Nothing was changed.", 422)
+                except Upstream as e:
+                    return self._page(request, "data", e.detail, 422)
+                return self._again("/settings/data", f"Putting back your data from {told['saved'][:10]}. A big one can take a few minutes.",
+                                   restore=True, data_said=None)
+            return await run_in_threadpool(self._open, request, work)
+
+    def _delete(self, request: Request) -> str:
+        if not self._data_here():
+            return self._not_here()
+        return ("<p>This deletes everything you logged, everything from your watch, your settings and saved keys, and disconnects Garmin. <b>It can't be "
+                "undone.</b> Your account and signed-in devices stay.</p><p>Copies you saved aren't touched. <a href=/settings/data>Save one first</a></p>"
+                f"<form method=post action=/settings/delete>{self._hidden(request)}" + text("word", "Type DELETE", "", "autocomplete=off required")
+                + text("password", "Your password here", "", "type=password autocomplete=current-password required")
+                + "<button>Delete everything</button></form>")
+
+    def _save_delete(self, request: Request, f: dict, who: tuple) -> Response:
+        if not self._data_here():
+            raise Upstream(409, "There is nothing to delete here.")
+        if f.get("word", "").strip().upper() != "DELETE":
+            raise Upstream(422, "Type DELETE to go on. Nothing was deleted.")
+        self._is_them(request, who, f.get("password", ""))
+        if self.garmin:
+            self.garmin.forget()
+        return self._again("/settings/data", delete=True, restore=None, data_said=None)
 
     # devices
     def _devices(self, request: Request) -> str:
