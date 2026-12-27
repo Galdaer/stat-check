@@ -84,9 +84,13 @@ def _detect_sleep_sessions(days: int) -> list[tuple[datetime, datetime]]:
     queries real SleepIntraday.SleepStageLevel transitions and splits them
     into sessions wherever the gap to the next point exceeds
     SLEEP_SESSION_GAP_HOURS. Each session's first/last point are that
-    session's sleep onset/wake time. Returns [] if no SleepIntraday data
+    session's sleep onset/wake time. Only nights that began in the last
+    `days` days count. Returns [] if no SleepIntraday data
     exists at all in the window (callers decide whether that's a 404)."""
-    stage_points = db.series("SleepIntraday", "SleepStageLevel", since=timedelta(days=days), min_value=0)
+    # A day extra, so the oldest night's real start is known. Without it, a
+    # window edge in the middle of a night made half a night look like a whole one.
+    since = timedelta(days=days)
+    stage_points = db.series("SleepIntraday", "SleepStageLevel", since=since + timedelta(days=1), min_value=0)
     if not stage_points:
         return []
 
@@ -101,7 +105,8 @@ def _detect_sleep_sessions(days: int) -> list[tuple[datetime, datetime]]:
             session_start = p
         prev_point = p
     sessions.append((session_start, prev_point))
-    return sessions
+    cutoff = datetime.now(timezone.utc) - since
+    return [(onset, wake) for onset, wake in sessions if onset >= cutoff]
 
 
 @app.get("/health-sleep-regularity", response_model=SleepRegularityResponse)

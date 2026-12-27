@@ -131,7 +131,8 @@ def test_the_last_releases_answers_survive_the_update(images):
     assert [s for s, _ in wrote] == [200, 200], wrote
     questions = [["GET", p, None] for p in (
         "/annotations", "/heart-vitals-history?days=30", "/health-metrics/available", "/health-summary", "/health-readiness", "/health-drift",
-        "/health-lifestyle-effects", "/health-sleep-regularity", "/health-circadian-rhythm",
+        "/health-lifestyle-effects", "/health-sleep-regularity?days=180",  # all the demo has: half a night at the edge no longer counts
+        "/health-circadian-rhythm",
         "/health-sleep-night", "/health-calories-burned", "/health-weekend-pattern?metric=totalSteps&days=60",
         "/health-correlation?metric_a=totalSteps&metric_b=sleepScore&days=60",
         *(f"/health-trend?metric={m}&period_days=28" for m in ("restingHeartRate", "sleepScore", "avgOvernightHrv", "totalSteps")),
