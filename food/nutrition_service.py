@@ -720,11 +720,16 @@ class NutritionService:
             self._tandoor_lock.release()
 
     def warm_up(self) -> None:
-        """Read the recipes before anyone asks."""
+        """Read the recipes before anyone asks, and what they have for today's
+        quests, so the first page after a start isn't missing its hints."""
         try:
             self._originals()
         except Exception as e:  # noqa: BLE001 - Tandoor is optional
             log.info("Tandoor's recipes not read at start: %s", type(e).__name__)
+        try:
+            self._ideas_for(self.store.quests(today(), today()), False)
+        except Exception as e:  # noqa: BLE001 - the page looks for itself
+            log.info("no food ideas at start: %s", type(e).__name__)
 
     def forget_tandoor(self) -> None:
         """Read the recipes again, after a new token or recipe."""

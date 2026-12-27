@@ -241,8 +241,10 @@ def run(fn, *args, **kwargs) -> Any:
         raise HTTPException(status_code=400, detail=words(e))
     except FdcError as e:
         raise HTTPException(status_code=e.status_code, detail=words(e))
+    except BookError as e:  # the built-in recipes, so a 404 is theirs and not another program's
+        raise HTTPException(status_code=404 if e.status_code == 404 else 502, detail=e.said)
     except TandoorError as e:
-        raise HTTPException(status_code=502, detail=e.said if isinstance(e, BookError) else f"Tandoor: {e.said}")
+        raise HTTPException(status_code=502, detail=f"Tandoor: {e.said}")
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=words(e))
 

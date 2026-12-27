@@ -71,14 +71,24 @@ def now() -> datetime:
     return datetime.now(TZ)
 
 
+def passed_on(e: core.Upstream) -> HTTPException:
+    """Its 4xx explains what was wrong with the entry; anything else is a
+    failure between the services."""
+    return HTTPException(e.status if 400 <= e.status < 500 and e.status not in (401, 403) else 502, e.detail)
+
+
 def change(fn, *args):
     try:
         return fn(*args)
     except core.Upstream as e:
-        # Its 4xx explains what was wrong with the entry; anything else is a
-        # failure between the services.
-        raise HTTPException(e.status if 400 <= e.status < 500 and e.status not in (401, 403)
-                            else 502, e.detail) from None
+        raise passed_on(e) from None
+
+
+@app.exception_handler(core.Upstream)
+def not_answered(_request: Request, e: core.Upstream) -> JSONResponse:
+    """For a page that is nothing without this one answer, such as a recipe."""
+    said = passed_on(e)
+    return JSONResponse({"detail": said.detail}, said.status_code)
 
 
 @app.exception_handler(RequestValidationError)

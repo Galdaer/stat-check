@@ -558,3 +558,37 @@ def test_an_ingredient_is_sent_on_the_way_it_came(monkeypatch):
     for bad in ({"amount": -1}, {"amount": float("nan")}, {"food": "x" * 129}, {"original": "x"}):
         with pytest.raises(ValidationError):
             app_api.IngredientChangeIn(**bad)
+
+
+def test_a_recipe_that_is_gone_says_so_and_is_not_a_crash(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app_api
+
+    def answers(status):
+        def food(*_):
+            raise core.Upstream(status, "That isn't in your recipes")
+        monkeypatch.setattr(app_api, "food", food)
+        # Straight to the pages, past the sign-in.
+        monkeypatch.setattr(app_api.app, "user_middleware", [])
+        monkeypatch.setattr(app_api.app, "middleware_stack", None)
+        r = TestClient(app_api.app, raise_server_exceptions=False).get("/api/recipe/14")
+        return r.status_code, r.json()["detail"]
+    assert answers(404) == (404, "That isn't in your recipes")
+    assert answers(500)[0] == answers(401)[0] == 502
+
+
+def test_a_missing_recipe_is_not_an_outage():
+    import food_api
+    from fastapi import HTTPException
+    from recipe_book import BookError
+    from tandoor_client import TandoorError
+
+    def fails(e):
+        def fn():
+            raise e
+        with pytest.raises(HTTPException) as got:
+            food_api.run(fn)
+        return got.value.status_code
+    assert fails(BookError("gone", 404)) == 404
+    # Tandoor's own 404 can also mean its address is wrong.
+    assert fails(BookError("no")) == fails(TandoorError("gone", 404)) == 502
