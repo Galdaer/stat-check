@@ -20,9 +20,9 @@ from nutrition_match_names import NAMES, PIECES
 
 WEIGHT = {"g": 1.0, "gram": 1.0, "kg": 1000.0, "oz": 28.35, "ounce": 28.35, "lb": 453.6, "pound": 453.6}
 VOLUME = {"cup": 236.6, "tbsp": 14.79, "tablespoon": 14.79, "tsp": 4.93, "teaspoon": 4.93, "quart": 946.0, "pint": 473.0,
-          "ml": 1.0, "liter": 1000.0}
+          "ml": 1.0, "liter": 1000.0, "l": 1000.0, "fl oz": 29.57}
 _W = r"(g|grams?|kg|oz|ounces?|lbs?|pounds?)\b"
-_V = r"(cups?|tbsps?|tablespoons?|tsps?|teaspoons?|quarts?|pints?|ml|liters?)\b"
+_V = r"(cups?|tbsps?|tablespoons?|tsps?|teaspoons?|quarts?|pints?|ml|l|liters?|fl oz)\b"
 NUM = r"(\d+\s+\d+/\d+|\d+/\d+|\d*\.\d+|\d+)"
 # Words that say how a food is cut or bought, not which food it is.
 FILLER = set("fresh freshly finely thinly roughly chopped minced diced sliced grated shredded peeled crushed ground large medium small "

@@ -133,6 +133,10 @@ class Book:
             raise BookError("That page doesn't list its recipe in a way this can read. Add the recipe by hand instead")
         return {"recipe": found, "images": []}
 
+    def _get_unit(self, _params: dict) -> list[dict]:
+        names = {i["unit"]["name"] for r in self.store.book_rows("recipe") for s in r["steps"] for i in s["ingredients"] if i.get("unit")}
+        return [{"name": n} for n in sorted(names)]
+
     def _get_recipe_book(self, _params: dict) -> list[dict]:
         return []
 

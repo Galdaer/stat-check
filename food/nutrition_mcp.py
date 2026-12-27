@@ -212,7 +212,9 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
         means to taste), {"ingredient_id": 813, "remove": true}, or a new one
         {"food", "amount", "unit", "note", "after": 812}. "after" is the
         ingredient it follows, 0 for first; without it, it goes last in
-        "step_id" or the first step. {"header": "Sauce"} is a heading.
+        "step_id" or the first step. {"ingredient_id": 812, "step_id": 6} moves
+        one to another step, and "position" puts one at that place in its step,
+        0 for first. {"header": "Sauce"} is a heading.
         steps works the same: {"step_id": 5, "text": "..."}, {"step_id": 6,
         "remove": true} (its ingredients stay in the recipe), or new
         {"text": "...", "after": 5}.

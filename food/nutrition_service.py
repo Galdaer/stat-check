@@ -382,14 +382,16 @@ class NutritionService:
         """Tandoor recipes whose nutrients aren't worked out yet."""
         rows = self._originals()
         linked = self.store.recipes_for_tandoor([int(o["id"]) for o in rows])
-        return sorted(({"tandoor_id": int(o["id"]), "name": o["name"]} for o in rows if not linked.get(int(o["id"]))),
+        old = self.store.outdated_recipes()
+        return sorted(({"tandoor_id": int(o["id"]), "name": o["name"], "outdated": int(o["id"]) in old}
+                       for o in rows if int(o["id"]) in old or not linked.get(int(o["id"]))),
                       key=lambda x: x["name"].casefold())
 
     def _to_match(self, tandoor_id: int) -> dict:
         recipe = next((o for o in self._originals() if int(o["id"]) == int(tandoor_id)), None)
         if recipe is None:
             raise Missing("That recipe isn't in your recipes.")
-        if self.store.recipes_for_tandoor([int(tandoor_id)]).get(int(tandoor_id)):
+        if int(tandoor_id) not in self.store.outdated_recipes() and self.store.recipes_for_tandoor([int(tandoor_id)]).get(int(tandoor_id)):
             raise Wrong(f"{recipe['name']} has its nutrients already")
         return recipe
 
@@ -448,7 +450,24 @@ class NutritionService:
     def recipe_page(self, tandoor_id: int) -> dict:
         from tandoor_client import page
 
-        return page(self._tandoor(), int(tandoor_id))
+        return {**page(self._tandoor(), int(tandoor_id)), "nutrients_old": int(tandoor_id) in self.store.outdated_recipes()}
+
+    def recipe_units(self) -> dict:
+        """What an ingredient can be measured in, spelled the way the recipes already do."""
+        from tandoor_client import unit_names
+
+        return unit_names(self._tandoor())
+
+    def change_ingredients(self, tandoor_id: int, seen: list[int], changes: list[dict]) -> dict:
+        """Several ingredient changes as one save. seen is every ingredient the
+        page showed, so an old page, or a second try of a save that went
+        through, is refused and not applied on top."""
+        now = [i["id"] for s in self.recipe_page(tandoor_id)["steps"] for i in s["ingredients"]]
+        if sorted(now) != sorted(seen):
+            raise Wrong("The recipe has changed since you opened it. Go back and open it again to see how it is now.")
+        out = self.tandoor_edit(tandoor_id, ingredients=changes)
+        lost = [i.get("food") or i.get("header") for i in out.get("lost", {}).get("ingredients", [])]
+        return {**self.recipe_page(tandoor_id), "changed": out["changed"], "lost": [x for x in lost if x]}
 
     def tandoor_get(self, tandoor_id: int) -> dict:
         from tandoor_client import get
@@ -497,6 +516,7 @@ class NutritionService:
         # The nutrients saved on it were worked out per serving from grams.
         if out["changed"] and (recipe["nutrition_recipe_ids"] or recipe["nutrients_per_serving"]) and (
                 "servings" in out["was"] or self._food_changed(out["was"], changes.get("ingredients"))):
+            self.store.recipe_outdated(int(tandoor_id))
             out["next_step"] = ("The nutrients on this recipe are from before this change. Save it again with "
                                 "add_recipe and this tandoor_id, with today's grams and servings; the newest wins.")
         return {"tandoor_id": int(tandoor_id), **out, "recipe": recipe}

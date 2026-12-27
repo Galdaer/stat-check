@@ -166,13 +166,13 @@ def page(client, recipe_id):
     def item(i):
         food, unit = i.get("food") or {}, i.get("unit") or {}
         if i.get("is_header"):
-            return {"header": i.get("note") or food.get("name") or ""}
+            return {"id": i.get("id"), "header": i.get("note") or food.get("name") or ""}
         amount = None if i.get("no_amount") else float(i.get("amount") or 0) or None
-        return {"amount": amount, "unit": unit.get("name") if amount else None,
+        return {"id": i.get("id"), "amount": amount, "unit": unit.get("name") if amount else None,
                 "units": (unit.get("plural_name") or unit.get("name")) if amount else None,
                 "food": food.get("name") or i.get("original_text") or "", "note": i.get("note") or None}
 
-    steps = [{"text": (s.get("instruction") or "").strip(), "name": s.get("name") or None, "minutes": s.get("time") or None,
+    steps = [{"id": s.get("id"), "text": (s.get("instruction") or "").strip(), "name": s.get("name") or None, "minutes": s.get("time") or None,
               "ingredients": [item(i) for i in sorted(s.get("ingredients") or [], key=lambda i: i.get("order") or 0)]}
              for s in sorted(r.get("steps") or [], key=lambda s: s.get("order") or 0)]
     return {"id": r["id"], "name": r["name"], "servings": float(r.get("servings") or 1),
@@ -180,6 +180,21 @@ def page(client, recipe_id):
             "source_url": r.get("source_url") or None, "working_minutes": r.get("working_time") or None,
             "waiting_minutes": r.get("waiting_time") or None, "has_picture": bool(r.get("image")),
             "steps": [s for s in steps if s["text"] or s["ingredients"]]}
+
+
+UNIT_KINDS = {"count": ("piece", "clove", "can", "slice", "bunch", "pinch"), "weight": ("g", "kg", "oz", "lb"),
+              "volume": ("tsp", "tbsp", "cup", "fl oz", "ml", "l")}
+UNIT_WORDS = {"piece": ("pieces", "pcs", "pc"), "clove": ("cloves",), "can": ("cans",), "slice": ("slices",), "bunch": ("bunches",),
+              "pinch": ("pinches",), "g": ("gram", "grams"), "kg": ("kilogram", "kilograms"), "oz": ("ounce", "ounces"),
+              "lb": ("lbs", "pound", "pounds"), "tsp": ("teaspoon", "teaspoons"), "tbsp": ("tablespoon", "tablespoons"), "cup": ("cups",),
+              "fl oz": ("fluid ounce", "fluid ounces"), "ml": ("milliliter", "milliliters"), "l": ("liter", "liters", "litre")}
+
+
+def unit_names(client):
+    """The everyday units by kind. One the recipes already have goes by their
+    name for it, so choosing "tsp" doesn't add a second teaspoon."""
+    have = {str(u["name"]).strip().casefold(): u["name"] for u in client.list("unit/")}
+    return {kind: [next((have[w] for w in (n, *UNIT_WORDS[n]) if w in have), n) for n in names] for kind, names in UNIT_KINDS.items()}
 
 
 def import_url(client, url):

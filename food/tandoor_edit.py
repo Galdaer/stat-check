@@ -21,7 +21,7 @@ TEXTS = {"name": ("name", 128), "description": ("description", 512), "servings_t
          "source_url": ("source_url", 1024)}
 NUMBERS = {"servings": ("servings", 1), "working_time_min": ("working_time", 0),
            "waiting_time_min": ("waiting_time", 0)}
-INGREDIENT_KEYS = {"ingredient_id", "amount", "unit", "food", "note", "header", "after", "step_id", "remove"}
+INGREDIENT_KEYS = {"ingredient_id", "amount", "unit", "food", "note", "header", "after", "step_id", "position", "remove"}
 STEP_KEYS = {"step_id", "text", "after", "remove"}
 Node = dict[str, Any]  # {"id", "raw": as Tandoor has it, "patch": what changes, "items": a step's ingredients}
 
@@ -104,6 +104,13 @@ def _ingredient_patch(entry: dict, raw: Optional[dict]) -> dict:
     return {k: v for k, v in out.items() if k not in same or not same[k](v)}
 
 
+def _number(nodes: list[Node]) -> None:
+    for order, n in enumerate(nodes):
+        n["patch"].pop("order", None)  # from an earlier placing
+        if n["raw"].get("order") != order:
+            n["patch"]["order"] = order
+
+
 def _place(nodes: list[Node], node: Node, after: Optional[int]) -> None:
     """Put a node after the one with this id (0: first, None: last), and
     number them all, since Tandoor sorts by number."""
@@ -117,9 +124,19 @@ def _place(nodes: list[Node], node: Node, after: Optional[int]) -> None:
             at += 1
     node["after"] = after
     nodes.insert(at, node)
-    for order, n in enumerate(nodes):
-        if n["raw"].get("order") != order:
-            n["patch"]["order"] = order
+    _number(nodes)
+
+
+def _put_at(step: Node) -> None:
+    """Puts the ones that say where they go there, counted from 0 in the step
+    as it ends up, with the others around them in the order they had."""
+    placed = sorted((n for n in step["items"] if n.get("position") is not None), key=lambda n: n["position"])
+    items = [n for n in step["items"] if n.get("position") is None]
+    for n in placed:
+        items.insert(n["position"], n)
+    if [id(n) for n in items] != [id(n) for n in step["items"]]:
+        step["items"], step["touched"] = items, True
+        _number(items)
 
 
 def _edit_ingredients(steps: list[Node], entries: list, was: dict, gone: set[int]) -> None:
@@ -142,26 +159,34 @@ def _edit_ingredients(steps: list[Node], entries: list, was: dict, gone: set[int
                 step = next(s for s in steps if s["id"] == int(e["step_id"]))
             if step is None:
                 raise Wrong("this recipe has no steps to hold ingredients; add a step first")
-            step["touched"] = True
+            step["touched"], node["position"] = True, e.get("position")
             _place(step["items"], node, int(after) if after is not None else None)
             continue
         if iid not in where:
             raise Missing(f"This recipe has no ingredient {iid}")
-        if after is not None or e.get("step_id") is not None:
-            raise Wrong("after and step_id are for new ingredients; to move one, remove it and add it again")
+        if after is not None:
+            raise Wrong("after is for new ingredients")
         step, node = where[iid]
+        to = next((s for s in steps if s["id"] == int(e["step_id"])), step) if e.get("step_id") is not None else step
         if e.get("remove"):
             removed.append((step, node))
             gone.add(iid)
         else:
-            patch = _ingredient_patch(e, node["raw"])
-            if not patch:
+            patch, node["position"] = _ingredient_patch(e, node["raw"]), e.get("position")
+            if not patch and to is step:
                 continue
             node["patch"].update(patch)
         step["touched"] = True
-        was.setdefault("ingredients", []).append(shown_ingredient(node["raw"]))
+        old = shown_ingredient(node["raw"])
+        if to is not step and not e.get("remove"):  # the same ingredient, listed under the other step
+            step["items"].remove(node)
+            _place(to["items"], node, None)
+            to["touched"], old["step_id"] = True, step["id"]
+        was.setdefault("ingredients", []).append(old)
     for step, node in removed:  # last, so "after" can name one that goes away
         step["items"].remove(node)
+    for step in steps:
+        _put_at(step)
 
 
 def _edit_steps(steps: list[Node], entries: list, was: dict, gone: set[int]) -> bool:

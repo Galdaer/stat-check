@@ -504,6 +504,14 @@ class MemoryStore:
         newest = {r["tandoor_id"]: r for r in self.recipes.values() if r.get("tandoor_id")}
         return [newest[k] for k in sorted(newest)]
 
+    def recipe_outdated(self, tandoor_id):
+        for r in self.recipes.values():
+            r["outdated"] = r.get("outdated", False) or r.get("tandoor_id") == tandoor_id
+
+    def outdated_recipes(self):
+        newest = {r["tandoor_id"]: r for r in self.recipes.values() if r.get("tandoor_id")}
+        return {k for k, r in newest.items() if r.get("outdated")}
+
     def recipes_for_tandoor(self, ids):
         out = {}
         for r in self.recipes.values():
@@ -1195,7 +1203,7 @@ class TestTandoorClient:
         r["steps"][1]["ingredients"][0]["unit"] = {"name": "g", "plural_name": None}
         got = tc.page(FakeTandoor({("GET", "recipe/14/"): r}), 14)
         assert [x["text"] for x in got["steps"]] == ["Brown the chicken.", "Serve."]
-        assert got["steps"][0]["ingredients"] == [
+        assert [{k: v for k, v in i.items() if k != "id"} for i in got["steps"][0]["ingredients"]] == [
             {"amount": 900.0, "unit": "g", "units": "g", "food": "chicken thighs", "note": None},
             {"header": "Sauce"},
             {"amount": None, "unit": None, "units": None, "food": "salt", "note": None}]

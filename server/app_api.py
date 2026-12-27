@@ -543,6 +543,36 @@ def plan(days: int = Query(7, ge=1, le=14)) -> dict:
     return core.with_recipe_urls(dated(change(food, "GET", "/api/week", {"days": days}, None)), os.environ.get("HEALTH_APP_TANDOOR_URL", ""))
 
 
+class IngredientChangeIn(BaseModel):
+    """One ingredient: only what changes about it, or a new one without an id."""
+    model_config = ConfigDict(extra="forbid")
+    ingredient_id: Optional[int] = None
+    step_id: Optional[int] = None
+    food: Optional[str] = Field(None, max_length=128)
+    amount: Optional[float] = Field(None, ge=0, le=100_000, allow_inf_nan=False)
+    unit: Optional[str] = Field(None, max_length=128)
+    note: Optional[str] = Field(None, max_length=256)
+    header: Optional[str] = Field(None, max_length=256)
+    position: Optional[int] = Field(None, ge=0, le=500)
+    remove: bool = False
+
+
+class IngredientsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seen: list[int] = Field(max_length=500)
+    changes: list[IngredientChangeIn] = Field(min_length=1, max_length=200)
+
+
+@app.get("/api/recipe-units")
+def recipe_units() -> dict:
+    return change(food, "GET", "/api/recipe-units", None, None)
+
+
+@app.post("/api/recipe/{tandoor_id}/ingredients")
+def change_ingredients(body: IngredientsIn, tandoor_id: int = Path(ge=1, le=9_999_999_999)) -> dict:
+    return change(food, "POST", f"/api/recipe-page/{tandoor_id}/ingredients", None, body.model_dump(exclude_unset=True))
+
+
 @app.get("/api/recipe/{tandoor_id}")
 def recipe(tandoor_id: int = Path(ge=1, le=9_999_999_999)) -> dict:
     return core.recipe_screen(food, now(), tandoor_id, os.environ.get("HEALTH_APP_TANDOOR_URL", ""))

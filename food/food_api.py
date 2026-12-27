@@ -313,6 +313,37 @@ def recipe_page(tandoor_id: int) -> dict:
     return run(get_service().recipe_page, tandoor_id)
 
 
+@app.get("/api/recipe-units")
+def recipe_units() -> dict:
+    return run(get_service().recipe_units)
+
+
+class IngredientChangeIn(BaseModel):
+    """One ingredient: only what changes about it, or a new one without an id."""
+    model_config = ConfigDict(extra="forbid")
+    ingredient_id: Optional[int] = None
+    step_id: Optional[int] = None
+    food: Optional[str] = Field(None, max_length=128)
+    amount: Optional[float] = Field(None, ge=0, le=100_000, allow_inf_nan=False)
+    unit: Optional[str] = Field(None, max_length=128)
+    note: Optional[str] = Field(None, max_length=256)
+    header: Optional[str] = Field(None, max_length=256)
+    position: Optional[int] = Field(None, ge=0, le=500)
+    remove: bool = False
+
+
+class IngredientsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seen: list[int] = Field(max_length=500)
+    changes: list[IngredientChangeIn] = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/recipe-page/{tandoor_id}/ingredients")
+def change_ingredients(tandoor_id: int, body: IngredientsIn) -> dict:
+    # Only what was sent: an amount of null means "to taste", and one left out means no change.
+    return run(get_service().change_ingredients, tandoor_id, body.seen, [c.model_dump(exclude_unset=True) for c in body.changes])
+
+
 class TandoorUrlIn(BaseModel):
     url: str
     link_recipe_id: Optional[int] = None

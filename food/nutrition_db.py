@@ -102,6 +102,8 @@ ALTER TABLE intake_log ADD COLUMN IF NOT EXISTS retention_code text;
 -- The Tandoor recipe a nutrition recipe was made from (Tandoor holds the
 -- recipe itself: steps, notes; this service holds grams and nutrients).
 ALTER TABLE recipes ADD COLUMN IF NOT EXISTS tandoor_id integer;
+-- Its ingredients were changed after these nutrients were worked out.
+ALTER TABLE recipes ADD COLUMN IF NOT EXISTS outdated boolean NOT NULL DEFAULT false;
 
 -- What each restaurant's own allergen chart said when this server read it.
 CREATE TABLE IF NOT EXISTS restaurant_charts (
@@ -523,6 +525,14 @@ class PostgresStore:
                               ORDER BY id""", (list(tandoor_ids),)):
             out.setdefault(int(r["tandoor_id"]), []).append(int(r["id"]))
         return out
+
+    def recipe_outdated(self, tandoor_id: int) -> None:
+        self._all("UPDATE recipes SET outdated = true WHERE tandoor_id = %s RETURNING id", (tandoor_id,))
+
+    def outdated_recipes(self) -> set[int]:
+        """Tandoor recipes whose newest nutrients are from before a change."""
+        return {int(r["tandoor_id"]) for r in self._all("""SELECT DISTINCT ON (tandoor_id) tandoor_id, outdated FROM recipes
+                  WHERE tandoor_id IS NOT NULL ORDER BY tandoor_id, id DESC""", ()) if r["outdated"]}
 
     def linked_recipes(self) -> list[dict]:
         """The newest recipe behind each linked Tandoor recipe."""

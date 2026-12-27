@@ -544,3 +544,17 @@ def test_a_recipe_opens_from_its_own_server():
     d = core.recipe_screen(food, NOW, 14, "https://recipes.test/")
     assert (d["recipe_url"], d["photo"], d["source_url"]) == ("https://recipes.test/recipe/14", "recipe:t14", None)
     assert core.recipe_screen(food, NOW, 14)["recipe_url"] is None
+
+
+def test_an_ingredient_is_sent_on_the_way_it_came(monkeypatch):
+    """An amount of null means "to taste", and one left out means no change, so the two can't be mixed up."""
+    from pydantic import ValidationError
+    import app_api
+    sent = []
+    monkeypatch.setattr(app_api, "food", lambda *a: sent.append(a) or {})
+    app_api.change_ingredients(app_api.IngredientsIn(seen=[1, 2], changes=[{"ingredient_id": 1, "amount": None}, {"ingredient_id": 2, "position": 0}]), 14)
+    assert sent == [("POST", "/api/recipe-page/14/ingredients", None, {
+        "seen": [1, 2], "changes": [{"ingredient_id": 1, "amount": None}, {"ingredient_id": 2, "position": 0}]})]
+    for bad in ({"amount": -1}, {"amount": float("nan")}, {"food": "x" * 129}, {"original": "x"}):
+        with pytest.raises(ValidationError):
+            app_api.IngredientChangeIn(**bad)

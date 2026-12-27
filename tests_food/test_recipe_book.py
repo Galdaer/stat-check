@@ -127,3 +127,16 @@ def test_adding_from_an_address(home, monkeypatch):
 def test_everything_kept_is_plain_json(home):
     home.tandoor_add(SOUP)
     assert json.loads(json.dumps(home.store.book_rows("recipe")))
+
+
+def test_ingredients_change_from_the_app(home):
+    made = home.tandoor_add(SOUP)["id"]
+    page = home.recipe_page(made)
+    ids = {i["food"]: i["id"] for s in page["steps"] for i in s["ingredients"]}
+    second = page["steps"][1]["id"]
+    now = home.change_ingredients(made, list(ids.values()), [
+        {"ingredient_id": ids["olive oil"], "step_id": second}, {"ingredient_id": ids["leeks"], "amount": 1},
+        {"food": "leeks", "amount": 1, "unit": None, "note": "", "step_id": second}])
+    assert [i["food"] for i in now["steps"][1]["ingredients"]][-2:] == ["olive oil", "leeks"]
+    assert sum(i["amount"] or 0 for s in now["steps"] for i in s["ingredients"] if i["food"] == "leeks") == 2
+    assert home.recipe_units()["volume"][1] == "tbsp"

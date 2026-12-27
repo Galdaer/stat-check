@@ -195,6 +195,24 @@ class TestEdit:
                                                ("sugar", 0.3333, "g")]
         assert out["was"]["ingredients"][0]["food"] == "soy sauce"
 
+    def test_one_moves_to_another_step_as_itself(self, box):
+        out = te.edit_recipe(box, 50, ingredients=[{"ingredient_id": 22, "step_id": 12, "amount": 2}, {"ingredient_id": 24, "step_id": 11}])
+        assert [r[:2] for r in rows(box)] == [(21, "flour"), (23, "Topping"), (24, "salt"), (25, "sugar"), (22, "soy sauce")]
+        assert rows(box)[4][2] == 2 and "lost" not in out and [i["step_id"] for i in out["was"]["ingredients"]] == [11]
+        te.edit_recipe(box, 50, ingredients=[{k: v for k, v in out["was"]["ingredients"][0].items()}])
+        assert [r[0] for r in rows(box)] == [21, 23, 24, 22, 25]
+
+    def test_the_order_in_a_step_can_change(self, box):
+        out = te.edit_recipe(box, 50, ingredients=[{"ingredient_id": i, "position": n} for n, i in enumerate((24, 22, 21, 23))])
+        assert [r[0] for r in rows(box)] == [24, 22, 21, 23, 25] and rows(box)[2][1:5] == ("flour", 200, "g", "sifted")
+        assert out["changed"] and out["was"] == {} and "lost" not in out
+        # A new one and one from another step, placed among the rest while another goes away.
+        te.edit_recipe(box, 50, ingredients=[{"food": "rum", "step_id": 11, "position": 1}, {"ingredient_id": 25, "step_id": 11, "position": 0},
+                                             {"ingredient_id": 22, "remove": True}, {"ingredient_id": 24, "position": 2}])
+        assert [r[1] for r in rows(box)] == ["sugar", "rum", "salt", "flour", "Topping"]
+        box.writes.clear()
+        assert te.edit_recipe(box, 50, ingredients=[{"ingredient_id": 25, "position": 0}])["changed"] is False and not box.writes
+
     def test_new_ones_keep_their_order_and_can_open_a_step(self, box):
         te.edit_recipe(box, 50, ingredients=[{"header": "Dry", "after": 0}, {"food": "cocoa", "amount": 5, "unit": "g", "after": 25},
                                              {"food": "rum", "amount": 1, "unit": "tbsp", "step_id": 12}])
@@ -281,6 +299,22 @@ class TestEditService:
         cook.store.add_recipe("Shortbread", 20, None, None, [{"food_id": CHICKEN["fdcId"], "grams": 1}], tandoor_id=50)
         assert ("add_recipe" in cook.tandoor_edit(50, **change).get("next_step", "")) is stale
 
+    def test_changing_it_in_the_app(self, cook, box):
+        cook.store.add_recipe("Shortbread", 20, None, None, [{"food_id": CHICKEN["fdcId"], "grams": 1}], tandoor_id=50)
+        seen = [21, 22, 23, 24, 25]
+        moved = cook.change_ingredients(50, seen, [{"ingredient_id": 21, "step_id": 12}])
+        assert [[i.get("food") or i["header"] for i in s["ingredients"]] for s in moved["steps"]] == [
+            ["soy sauce", "Topping", "salt"], ["sugar", "flour"], []]
+        assert moved["nutrients_old"] is False and moved["lost"] == []  # the same food, so the same nutrients
+        changed = cook.change_ingredients(50, seen, [
+            {"ingredient_id": 22, "amount": 0.5}, {"food": "soy sauce", "amount": 0.5, "unit": "tbsp", "note": "", "step_id": 13}])
+        assert changed["nutrients_old"] is True and changed["steps"][2]["ingredients"][0]["amount"] == 0.5
+        # The first answer was lost and the phone sends it again: nothing is added twice.
+        with pytest.raises(ValueError, match="changed since you opened it"):
+            cook.change_ingredients(50, seen, [{"food": "soy sauce", "amount": 0.5, "unit": "tbsp", "note": "", "step_id": 13}])
+        cook.store.add_recipe("Shortbread", 20, None, None, [{"food_id": CHICKEN["fdcId"], "grams": 2}], tandoor_id=50)
+        assert cook.recipe_page(50)["nutrients_old"] is False
+
     def test_suggestions_read_the_recipe_again(self, cook):
         cook._tandoor_cache = (1e12, [])
         cook.tandoor_edit(50, name="Cookies")
@@ -325,3 +359,9 @@ class TestTools:
         monkeypatch.setattr(cook, "tandoor_picture", lambda tandoor_id: b"jpeg")
         assert found["tandoor_set_picture"](50, copy_from=52) == (50, None, 52)
         assert found["tandoor_get_picture"](50) == {"data": b"jpeg", "format": "jpeg"}
+
+
+def test_units_go_by_the_name_the_recipes_use():
+    box = types.SimpleNamespace(list=lambda path: [{"name": "Teaspoon"}, {"name": "cup"}, {"name": "kosher"}])
+    got = tc.unit_names(box)
+    assert got["volume"][:3] == ["Teaspoon", "tbsp", "cup"] and "kosher" not in str(got) and set(got) == {"count", "weight", "volume"}
