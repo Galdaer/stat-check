@@ -62,7 +62,9 @@ def demo_points(now):
         for beat in range(200):
             points.append(("HRV_RR_Intervals", {"ActivityID": str(8000 + days_ago)},
                            {"RRInterval": 1.0 + rng.gauss(0, 0.04)}, first + beat))
-    return points
+    # Before about 6 in the morning, the demo's last night isn't over. A watch
+    # never sends that, and the two databases treat the future differently.
+    return [p for p in points if p[3] <= now.timestamp()]
 
 
 def snapshot(points_file, **env):

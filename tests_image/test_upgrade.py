@@ -48,16 +48,16 @@ def docker(*args, given=None, ok=True):
     return run.stdout.strip()
 
 
-def start(image, env_file):
-    docker("run", "-d", "--name", f"{NAME}-api", "--network", NAME, "--env-file", str(env_file), image)
+def start(image, env_file, name):
+    docker("run", "-d", "--name", name, "--network", NAME, "--env-file", str(env_file), image)
     until = time.monotonic() + 90
-    while subprocess.run(["docker", "exec", f"{NAME}-api", "curl", "-fs", "http://127.0.0.1:8011/health"], capture_output=True).returncode:
-        assert time.monotonic() < until, docker("logs", "--tail", "60", f"{NAME}-api", ok=False)
+    while subprocess.run(["docker", "exec", name, "curl", "-fs", "http://127.0.0.1:8011/health"], capture_output=True).returncode:
+        assert time.monotonic() < until, docker("logs", "--tail", "60", name, ok=False)
         time.sleep(1)
 
 
-def ask(calls):
-    said = docker("exec", "-i", f"{NAME}-api", "python", "-c", ASK, given=json.dumps(calls))
+def ask(name, calls):
+    said = docker("exec", "-i", name, "python", "-c", ASK, given=json.dumps(calls))
     return [json.loads(line) for line in said.splitlines()]
 
 
@@ -102,29 +102,32 @@ def images(tmp_path_factory):
             time.sleep(1)
         yield *names, env_file
     finally:
-        docker("rm", "-fv", f"{NAME}-api", f"{NAME}-db", ok=False)
+        docker("rm", "-fv", f"{NAME}-was", f"{NAME}-is", f"{NAME}-db", ok=False)
         docker("network", "rm", NAME, ok=False)
         docker("rmi", *names, ok=False)
 
 
 def test_the_last_releases_answers_survive_the_update(images):
     old, new, env_file = images
+    was, now_is = f"{NAME}-was", f"{NAME}-is"
     sys.path[:0] = [str(ROOT / "demo")]
     import generate_demo_data as demo
-    now, points = datetime.now(timezone.utc), []
+    now = datetime.now(timezone.utc)
     demo.line = lambda name, fields, when: (name, {"Device": "demo-watch"}, fields, int(when.timestamp()))
     demo.journal_line = lambda behavior, category, status, value, day: (
         "LifestyleJournal", {"behavior": behavior, "category": category}, {"status": status, "value": float(value)},
         int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp()))
-    points = demo.build(SETTINGS["HEALTH_METRICS_TZ"])
+    # Before about 6 in the morning, the demo's last night isn't over. A watch never sends
+    # that, and the release then compared readiness with 31 days instead of 30.
+    points = [p for p in demo.build(SETTINGS["HEALTH_METRICS_TZ"]) if p[3] <= now.timestamp()]
 
-    start(old, env_file)
-    docker("exec", "-i", f"{NAME}-api", "python", "-c", FILL, given=json.dumps(points))
-    docker("restart", f"{NAME}-api")  # nothing it remembers from before there was data
+    start(old, env_file, was)
+    docker("exec", "-i", was, "python", "-c", FILL, given=json.dumps(points))
+    docker("restart", was)  # nothing it remembers from before there was data
     time.sleep(5)
     day = (now - timedelta(days=4)).date().isoformat()
-    wrote = ask([["POST", "/annotation", {"text": "travel week", "date": day}],
-                 ["POST", "/heart-vitals", {"posture": "sitting", "systolic": 121, "diastolic": 79, "pulse": 60, "timestamp": (now - timedelta(days=3)).isoformat()}]])
+    wrote = ask(was, [["POST", "/annotation", {"text": "travel week", "date": day}],
+                      ["POST", "/heart-vitals", {"posture": "sitting", "systolic": 121, "diastolic": 79, "pulse": 60, "timestamp": (now - timedelta(days=3)).isoformat()}]])
     assert [s for s, _ in wrote] == [200, 200], wrote
     questions = [["GET", p, None] for p in (
         "/annotations", "/heart-vitals-history?days=30", "/health-metrics/available", "/health-summary", "/health-readiness", "/health-drift",
@@ -134,11 +137,23 @@ def test_the_last_releases_answers_survive_the_update(images):
         *(f"/health-trend?metric={m}&period_days=28" for m in ("restingHeartRate", "sleepScore", "avgOvernightHrv", "totalSteps")),
         *(f"/health-metric?metric={m}&days=60" for m in ("restingHeartRate", "sleepScore", "avgOvernightHrv", "totalSteps", "bp_systolic_sitting")))]
     questions.append(["POST", "/health-weight-goal", {"kind": "lose", "rate_pct_per_week": 0.5, "sex": "male", "birth_year": 1988, "height": 180}])
-    before = ask(questions)
+    before = ask(was, questions)
     answered = sum(status == 200 for status, _ in before)
     assert answered >= len(questions) - 2, [(q[1], s) for q, (s, _) in zip(questions, before) if s != 200]
-    docker("rm", "-f", f"{NAME}-api")
+    docker("stop", was)
 
-    start(new, env_file)
-    wrong = {q[1]: missing(a, b)[:5] for q, a, b in zip(questions, before, ask(questions)) if missing(a, b)}
+    start(new, env_file, now_is)
+
+    def wrong_with(before, after):
+        return {q[1]: missing(a, b)[:5] for q, a, b in zip(questions, before, after) if missing(a, b)}
+
+    wrong = wrong_with(before, ask(now_is, questions))
+    # "The last 30 days" moves on by the second, so an old night can drop out between the
+    # two answers. Asked together, only a real change still differs, and it does every time.
+    if wrong:
+        docker("start", was)
+        time.sleep(5)
+    for _ in range(3):
+        if wrong:
+            wrong = wrong_with(ask(was, questions), ask(now_is, questions))
     assert not wrong, json.dumps(wrong, indent=1)
