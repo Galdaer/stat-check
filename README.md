@@ -47,11 +47,15 @@ what to connect, and you can skip any of them. **Look around with made-up data**
 
 - Change anything later at `http://127.0.0.1:8018/settings`.
 - Reach it from your phone: [docs/SECURE_ADDRESS.md](docs/SECURE_ADDRESS.md).
-- Back up all three Docker volumes together. One of them holds the key that unlocks your saved keys.
+- Back up all the Docker volumes together. One of them holds the key that unlocks your saved keys.
 - To remove it **and all its data**: `docker compose -f install/compose.yml down -v`.
 
-It isn't in a release yet, and can't collect from a watch by itself yet: for that you still need garmin-grafana.
-The phone app is separate and isn't in this repository.
+**Garmin watches:** connect yours under **Your watch**. Your password goes to Garmin once and isn't kept. It fetches your last 90
+days first, which can take an hour or more, then new data every few minutes. This runs
+[garmin-grafana](https://github.com/arpanghosh8453/garmin-grafana)'s collector in a container of its own. Garmin doesn't
+offer or support reading data this way, and could stop it. Other watches aren't supported yet.
+
+It isn't in a release yet. The phone app is separate and isn't in this repository.
 
 ## Requirements
 

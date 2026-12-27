@@ -1,19 +1,22 @@
-# Stat Check on its own: analysis, food and the app server, with one PostgreSQL.
+# Stat Check on its own: analysis, food and the app server, with one PostgreSQL
+# and garmin-grafana's collector for a Garmin watch.
 # Nothing to fill in. See the README's "Start here".
 #
 # Already running garmin-grafana? Use docker-compose.yml in the folder above
 # instead, which shares its database.
 name: stat-check
 services:
-  # Makes the database's password on the first start, then stops.
+  # Gets the others ready, then stops: makes the database's password once.
   first-start:
     image: stat-check
     build: ..
     command: ["python", "main.py", "keys"]
     environment:
       POSTGRES_PASSWORD_FILE: /db/password
+      GARMIN_FOLDER: /garmin
     volumes:
       - database-password:/db
+      - garmin:/garmin
 
   database:
     image: postgres:16-alpine
@@ -42,7 +45,8 @@ services:
       database:
         condition: service_healthy
     environment:
-      STAT_CHECK_PARTS: app
+      STAT_CHECK_PARTS: app garmin
+      GARMIN_FOLDER: /garmin
       DATABASE_BACKEND: postgres
       POSTGRES_HOST: database
       POSTGRES_DATABASE: stat_check
@@ -54,11 +58,36 @@ services:
       FOOD_DB_PASSWORD_FILE: /db/password
     volumes:
       - database-password:/db:ro
+      - garmin:/garmin
       - data:/data  # the key that encrypts your saved keys: back it up with the database
     ports:  # this machine only; see docs/SECURE_ADDRESS.md
       - "127.0.0.1:8018:8018"
 
+  # garmin-grafana's own collector, unchanged (BSD license):
+  # https://github.com/arpanghosh8453/garmin-grafana. It waits until you sign in
+  # to Garmin on the settings page. collector.py looks after it.
+  garmin:
+    image: thisisarpanghosh/garmin-fetch-data:v0.6.0
+    restart: unless-stopped
+    depends_on:
+      first-start:
+        condition: service_completed_successfully
+      database:
+        condition: service_healthy
+    command: ["python", "-u", "/garmin/collector.py"]
+    environment:
+      GARMIN_FOLDER: /garmin
+      DATABASE_BACKEND: postgres
+      POSTGRES_HOST: database
+      POSTGRES_DATABASE: stat_check
+      POSTGRES_USER: stat_check
+      POSTGRES_PASSWORD_FILE: /db/password
+    volumes:
+      - database-password:/db:ro
+      - garmin:/garmin
+
 volumes:
   database-password:
   database:
+  garmin:
   data:

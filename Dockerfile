@@ -8,12 +8,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py kept.py demo/generate_demo_data.py api/*.py food/*.py server/*.py ./
+COPY main.py kept.py collector.py demo/generate_demo_data.py api/*.py food/*.py server/*.py ./
 COPY api/statcheck ./statcheck
 
 # uid 1000 is also garmin-grafana's appuser, which owns its token files: the
 # optional R-R extractor reads them through a read-only mount.
-RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin app && mkdir /data /db && chown app /data /db
+RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin app && mkdir /data /db /garmin && chown app /data /db /garmin && chmod 700 /garmin
 USER app
 ENV FASTMCP_HOME=/data PYTHONUNBUFFERED=1
 

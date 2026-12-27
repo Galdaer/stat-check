@@ -34,6 +34,17 @@ def wait():
         time.sleep(1)
 
 
+def garmin(code):
+    return compose("exec", "-T", "garmin", "python", "-c", code)
+
+
+def garmin_says(state):
+    until = time.monotonic() + 90
+    while state not in garmin("import pathlib; p = pathlib.Path('/garmin/status.json'); print(p.read_text() if p.exists() else '')"):
+        assert time.monotonic() < until, compose("logs", "--tail", "30", "garmin", ok=False)
+        time.sleep(1)
+
+
 def databases():
     return compose("exec", "-T", "database", "psql", "-U", "stat_check", "-d", "stat_check", "-Atc", "SELECT datname FROM pg_database").split()
 
@@ -80,3 +91,27 @@ def test_made_up_data_is_apart_and_goes_away(installed):
         wait()
         assert ("stat_check_demo" in databases()) is on
         assert (nights() > 20) is on
+
+
+def test_the_collector_waits_for_a_sign_in_and_notices_one_that_is_no_good(installed):
+    garmin_says("waiting")
+    # As the settings page leaves it, but with nothing in it that Garmin could be asked with.
+    inside("import pathlib; g = pathlib.Path('/garmin'); (g / 'garmin_tokens.json').write_text('{}'); (g / 'signed-in').write_text('x')")
+    garmin_says("refused")
+    inside("import pathlib; (pathlib.Path('/garmin') / 'signed-in').unlink()")
+    garmin_says("waiting")
+
+
+def test_what_the_collector_writes_is_what_the_analysis_reads(installed):
+    """Through garmin-grafana's own database code, in its own container."""
+    garmin("""
+import datetime, os, sys
+sys.path.insert(0, "/app/garmin_grafana")
+import postgres_backend as p
+made = next(v for v in vars(p).values() if isinstance(v, type) and hasattr(v, "write_points"))
+to = made(os.environ["POSTGRES_HOST"], 5432, os.environ["POSTGRES_USER"], open(os.environ["POSTGRES_PASSWORD_FILE"]).read().strip(), os.environ["POSTGRES_DATABASE"])
+now = datetime.datetime.now(datetime.timezone.utc).replace(hour=5, minute=0, second=0, microsecond=0)
+to.write_points([{"measurement": "SleepSummary", "time": (now - datetime.timedelta(days=n)).isoformat(), "tags": {"Device": "Test"},
+                  "fields": {"sleepScore": 70 + n, "sleepTimeSeconds": 25000}} for n in range(1, 26)])
+""")
+    assert nights() > 20

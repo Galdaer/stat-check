@@ -13,6 +13,9 @@ import hashlib
 import hmac
 import html
 import os
+import secrets
+import threading
+import time
 from typing import Any, Callable, Optional
 from zoneinfo import available_timezones
 
@@ -21,13 +24,14 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 import kept
-from accounts import Unavailable
+from accounts import Throttle, Unavailable
+from garmin_link import CantSignIn, GarminLink
 from health_app_core import Upstream
 from sign_in import SignIn, _form, _page, _wrong
 
 COOKIE = "stat_check_settings"
-STEPS = ("about", "diet", "pages", "keys", "server")
-NAMES = {"about": "About you", "diet": "What you eat", "pages": "Pages in the app", "keys": "Connections",
+STEPS = ("about", "diet", "pages", "watch", "keys", "server")
+NAMES = {"about": "About you", "diet": "What you eat", "pages": "Pages in the app", "watch": "Your watch", "keys": "Connections",
          "server": "This server", "devices": "Signed-in devices"}
 PAGES = {"quests": "Castle and quests", "food": "Food", "water": "Water", "supplements": "Supplements", "weight": "Weight goal",
          "pressure": "Blood pressure", "strap": "Chest strap", "butler": "Notes to Claude"}
@@ -78,8 +82,11 @@ class SettingsPages:
     PATHS = {"/settings", "/settings/sign-in", "/settings/sign-out", "/settings/keys/stores", "/settings/demo", "/settings/start", "/settings/done",
              *(f"/settings/{p}" for p in NAMES)}
 
-    def __init__(self, login: SignIn, food: Callable):
-        self.login, self.accounts, self.food = login, login.accounts, food
+    def __init__(self, login: SignIn, food: Callable, garmin: Optional[GarminLink] = None):
+        self.login, self.accounts, self.food, self.garmin = login, login.accounts, food, garmin
+        self.garmin_tries = Throttle(each=5, overall=5)  # Garmin locks accounts that are tried too often
+        self._waiting: dict[str, tuple] = {}  # sign-ins that need Garmin's code: ticket -> (account, sign-in, until)
+        self._lock = threading.Lock()
         login.after_setup = lambda account, https: self._signed_in(account, "/settings/start", https)
         self.router = APIRouter()
         for path, method, fn in (
@@ -179,7 +186,7 @@ class SettingsPages:
     def menu(self, request: Request) -> Response:
         def build() -> Response:
             said = "<p role=status>Saved.</p>" if request.query_params.get("saved") else ""
-            links = "".join(f"<li><a href=/settings/{p}>{esc(n)}</a></li>" for p, n in NAMES.items())
+            links = "".join(f"<li><a href=/settings/{p}>{esc(n)}</a></li>" for p, n in NAMES.items() if p != "watch" or self.garmin)
             return self._frame(request, "Settings", f"{said}<ul>{links}</ul><form method=post action=/settings/sign-out>{self._hidden(request)}"
                                                     "<button class=quiet>Sign out</button></form>")
         return self._open(request, build)
@@ -188,7 +195,7 @@ class SettingsPages:
         demo = "" if not self._demo_possible() or os.environ.get("STAT_CHECK_DEMO") else (
             f"<form method=post action=/settings/demo>{self._hidden(request)}<button name=do value=start class=quiet>Look around with made-up data first</button>"
             "<small>It is kept apart from yours, and removed when you stop.</small></form>")
-        return self._open(request, lambda: self._frame(request, "Your account is ready", "<p>Five short pages come next. You can skip any of them and "
+        return self._open(request, lambda: self._frame(request, "Your account is ready", "<p>A few short pages come next. You can skip any of them and "
                                                        "change everything later, here or in the app.</p><p><a class=button href='/settings/about?first=yes'>Set it up</a></p>" + demo))
 
     def done(self, request: Request) -> Response:
@@ -204,14 +211,14 @@ class SettingsPages:
                 "<p role=status>It answered. That connection works.</p>" if request.query_params.get("works") else "")
         body = getattr(self, "_" + page)(request)
         first = _first(request)
-        after = (f"<p><a href='{self._after(page)}'>{'Next' if page == 'keys' else 'Skip'}</a></p>" if first and page in STEPS
+        after = (f"<p><a href='{self._after(page)}'>{'Next' if page in ('keys', 'watch') else 'Skip'}</a></p>" if first and page in STEPS
                  else "<p><a href=/settings>All settings</a></p>")
         return self._frame(request, NAMES[page], _wrong(message) + said + body + after, status)
 
-    @staticmethod
-    def _after(page: str) -> str:
-        at = STEPS.index(page) + 1
-        return f"/settings/{STEPS[at]}?first=yes" if at < len(STEPS) else "/settings/done"
+    def _after(self, page: str) -> str:
+        steps = [s for s in STEPS if s != "watch" or self.garmin]
+        at = steps.index(page) + 1 if page in steps else 0
+        return f"/settings/{steps[at]}?first=yes" if at < len(steps) else "/settings/done"
 
     async def save(self, request: Request) -> Response:
         f, page = await _form(request, MOST, FIELDS), request.url.path.rsplit("/", 1)[-1]
@@ -221,7 +228,9 @@ class SettingsPages:
             if not hmac.compare_digest(f.get("mark", "").encode(), self._mark(request).encode()):
                 return self._frame(request, "That page was old", "<p><a href=/settings>Open settings again</a></p>", 403)
             try:
-                to = (self._save_devices(f, self._who(request)[1]) if page == "devices" else getattr(self, "_save_" + page)(f))
+                who = self._who(request) or ("", 0, 0)
+                to = (self._save_devices(f, who[1]) if page == "devices" else self._save_watch(request, f, who[1]) if page == "watch"
+                      else getattr(self, "_save_" + page)(f))
             except Upstream as e:
                 return self._page(request, page, e.detail, 422)
             if isinstance(to, Response):
@@ -284,6 +293,69 @@ class SettingsPages:
 
     def _save_pages(self, f: dict) -> None:
         self.food("PUT", "/api/settings", None, {"pages_off": [k for k in PAGES if k not in f]})
+
+    # the watch
+    def _watch(self, request: Request) -> str:
+        if not self.garmin:
+            return "<p>This install doesn't collect from a watch itself.</p>"
+        if os.environ.get("STAT_CHECK_DEMO"):
+            return "<p>Stop the made-up data first, then connect your watch.</p>"
+        on, said = self.garmin.status()
+        form = f"<form method=post action=/settings/watch>{self._hidden(request)}"
+        off = f"{form}<button name=do value=off class=quiet>Disconnect</button><small>What was collected is kept.</small></form>" if on else ""
+        return (f"<p>Garmin watches only, for now. <b>{esc(said)}</b></p>{form}"
+                + text("email", "Garmin Connect email", "", "type=email autocomplete=off required")
+                + text("password", "Garmin Connect password", "", "type=password autocomplete=off required",
+                       "It goes to Garmin once and isn't kept. Garmin may then send you a code.")
+                + f"<button name=do value=on>{'Sign in again' if on else 'Connect'}</button><small>Signing in can take a minute. This reads your own data "
+                  "the way Garmin's app does. Garmin doesn't offer or support it, and could stop it.</small></form>" + off)
+
+    def _save_watch(self, request: Request, f: dict, account: int) -> Any:
+        if not self.garmin or os.environ.get("STAT_CHECK_DEMO"):
+            raise Upstream(409, "A watch can't be connected here.")
+        back = "/settings/watch?" + ("first=yes" if f.get("first") else "saved=yes")
+        if f.get("do") == "off":
+            self.garmin.forget()
+            return back
+        if not self.garmin_tries.take("garmin"):
+            raise Upstream(429, "Too many tries. Wait 15 minutes, so Garmin doesn't lock your account.")
+        try:
+            if f.get("do") == "code":
+                return self._garmin_code(request, f, account, back)
+            if not f.get("email", "").strip() or not f.get("password"):
+                raise Upstream(422, "Type your Garmin email and password.")
+            waiting = self.garmin.start(f["email"].strip(), f["password"])
+        except CantSignIn as e:
+            raise Upstream(422, e.said) from None
+        if waiting is None:
+            self.garmin_tries.right("garmin")
+            return back
+        ticket, now = secrets.token_urlsafe(32), time.monotonic()
+        with self._lock:
+            self._waiting = {k: v for k, v in self._waiting.items() if v[-1] > now}
+            self._waiting[ticket] = (account, waiting, now + 600)
+        return self._code_page(request, ticket)
+
+    def _code_page(self, request: Request, ticket: str, message: str = "", status: int = 200) -> Response:
+        return self._frame(request, "Garmin sent you a code", _wrong(message) + f"<form method=post action=/settings/watch>{self._hidden(request)}"
+                           f"<input type=hidden name=ticket value=\"{esc(ticket)}\">"
+                           + text("code", "The code from Garmin's email or text", "", "inputmode=numeric autocomplete=one-time-code maxlength=12 required")
+                           + "<button name=do value=code>Continue</button></form><p><a href=/settings/watch>Start again</a></p>", status)
+
+    def _garmin_code(self, request: Request, f: dict, account: int, back: str) -> Any:
+        ticket = f.get("ticket", "")
+        with self._lock:
+            kept_one = self._waiting.get(ticket)
+        if not kept_one or kept_one[0] != account or kept_one[2] < time.monotonic():
+            raise Upstream(410, "That took too long. Sign in to Garmin again.")
+        try:
+            self.garmin.finish(kept_one[1], "".join(f.get("code", "").split()))
+        except CantSignIn as e:
+            return self._code_page(request, ticket, e.said, 422)
+        with self._lock:
+            self._waiting.pop(ticket, None)
+        self.garmin_tries.right("garmin")
+        return back
 
     # keys
     def _keys(self, request: Request, stores: Optional[list] = None) -> str:

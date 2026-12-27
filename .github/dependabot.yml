@@ -11,6 +11,10 @@ updates:
     directories: ["/", "/mcp"]
     schedule:
       interval: weekly
+  - package-ecosystem: docker-compose
+    directory: "/install"
+    schedule:
+      interval: weekly
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

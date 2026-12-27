@@ -1,13 +1,15 @@
 """Stat Check as one program.
 
-Up to three parts, each with a port of its own, in one process:
+Up to four parts, each with a port of its own, in one process:
 
     analysis  8011  readiness, HRV, trends and the rest (api.py), always on
     food      8016  meals, recipes, pantry and suggestions (food_api.py)
     app       8018  what a phone app talks to, with its login (app_api.py)
+    garmin    8014  chest-strap beats and sleep score details, read from Garmin
+                    with the collector's sign-in (sleep_scores.py)
 
-STAT_CHECK_PARTS says which of the last two to run: "food", or "app", which
-needs food and turns it on.
+STAT_CHECK_PARTS says which of the rest to run: "food", "garmin", or "app",
+which needs food and turns it on.
 
 It also watches itself. A part that stops answering for a few minutes, or
 stops, ends the whole program, and Docker starts it again. That needs no
@@ -15,7 +17,7 @@ access to Docker, unlike a separate repair tool.
 
     python main.py                         run it
     python main.py check                   is every part answering? (Docker's health check)
-    python main.py keys                    makes the database's password, before the database starts
+    python main.py keys                    what the other containers need, before they start
     python main.py load-foods <zip files>  USDA's generic foods
     python main.py reset-password          a new password for the built-in login
 """
@@ -25,6 +27,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import shutil
 import signal
 import sys
 import threading
@@ -48,7 +51,8 @@ class Part:
     proxy_headers: bool = True
 
 
-PARTS = {p.name: p for p in (Part("analysis", "api", 8011), Part("food", "food_api", 8016), Part("app", "app_api", 8018, False))}
+PARTS = {p.name: p for p in (Part("analysis", "api", 8011), Part("food", "food_api", 8016), Part("app", "app_api", 8018, False),
+                              Part("garmin", "sleep_scores", 8014))}
 CHECK_EVERY, ANSWER_WITHIN = 30, 10
 MISSES = 5  # in a row, so a slow minute isn't mistaken for a stop
 STARTING = 300  # what a slow machine may need before its first answer
@@ -57,7 +61,7 @@ STARTING = 300  # what a slow machine may need before its first answer
 def wanted(given: str) -> list[Part]:
     names = {n.strip().lower() for n in given.replace(",", " ").split()}
     if unknown := names - PARTS.keys():
-        raise SystemExit(f"STAT_CHECK_PARTS has {', '.join(sorted(unknown))}. Use food, app or both.")
+        raise SystemExit(f"STAT_CHECK_PARTS has {', '.join(sorted(unknown))}. Use food, app or garmin.")
     return [p for p in PARTS.values() if p.name == "analysis" or p.name in names or (p.name == "food" and "app" in names)]
 
 
@@ -86,6 +90,7 @@ def settings(env, food: bool = True) -> None:
     give("HEALTH_APP_TANDOOR_URL", env.get("TANDOOR_URL"))
     if food:  # its daily totals, as metrics beside sleep and HRV
         give("HEALTH_API_EXTENSION", "food_metrics")
+    give("TOKEN_DIR", env.get("GARMIN_FOLDER"), "/tokens")
     give("HEALTH_API_URL", f"http://127.0.0.1:{PARTS['analysis'].port}")
     give("NUTRITION_API_URL", f"http://127.0.0.1:{PARTS['food'].port}")
 
@@ -115,6 +120,10 @@ def demo(env) -> None:
             kept.change(demo_day=None)
             raise SystemExit(f"The made-up data couldn't be loaded ({type(e).__name__}). Trying again.") from None
         log.warning("the made-up data isn't ready (%s)", type(e).__name__)
+
+
+def demo_on() -> bool:
+    return bool(kept.read().get("demo_day"))
 
 
 def answers(port: int, within: float = ANSWER_WITHIN) -> bool:
@@ -191,16 +200,24 @@ def main(argv: list[str]) -> int:
     parts = wanted(os.environ.get("STAT_CHECK_PARTS", ""))
     if argv == ["keys"]:
         # Read by the database's container, which runs as somebody else.
+        if garmin := os.environ.get("GARMIN_FOLDER"):
+            shutil.copy(Path(__file__).with_name("collector.py"), garmin)
         return 0 if kept.secret(Path(os.environ["POSTGRES_PASSWORD_FILE"]), 0o644) else 1
     settings(os.environ, any(p.name == "food" for p in parts))
     if not argv:
         demo(os.environ)
+        if garmin := os.environ.get("GARMIN_FOLDER"):
+            kept.write(Path(garmin) / "timezone", os.environ["HEALTH_METRICS_TZ"])
+        if os.environ.get("STAT_CHECK_DEMO"):  # Garmin's data mustn't land among the made-up
+            parts = [p for p in parts if p.name != "garmin"]
         log.info("Starting: %s", ", ".join(p.name for p in parts))
         code = run(parts)
         logging.shutdown()
         sys.stdout.flush()
         os._exit(code)  # a stuck thread mustn't keep it alive
     if argv == ["check"]:
+        if demo_on():
+            parts = [p for p in parts if p.name != "garmin"]
         return 0 if all(answers(p.port, 4) for p in parts) else 1
     if argv[0] == "load-foods" and len(argv) > 1:
         import nutrition_fdc_import

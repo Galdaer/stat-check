@@ -29,6 +29,12 @@ Nearly all are MIT, BSD, Apache 2.0, ISC or similar. The two others:
 - **certifi** (Mozilla Public License 2.0): only changes to its own files would
   have to be shared. There are none.
 
+## A separate program
+
+`install/compose.yml` also runs the collector from
+[garmin-grafana](https://github.com/arpanghosh8453/garmin-grafana) (BSD 3-Clause, Copyright (c)
+2025, Arpan Ghosh), as its own published image and unchanged. None of it is copied here.
+
 ## Services you connect yourself
 
 Tandoor, Kroger, Logo.dev, Garmin and Claude aren't part of Stat Check. Your

@@ -22,6 +22,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 import health_app_core as core
 from accounts import Accounts, Refused, Unavailable, new_secret
+from garmin_link import GarminLink
 from health_app_guard import Guard
 from health_app_token import SignInUnavailable, TokenCheck
 from settings_pages import SettingsPages
@@ -799,7 +800,7 @@ if accounts:
     login = SignIn(accounts, os.environ.get("HEALTH_APP_CLIENT_ID") or "stat-check-app",
                    (os.environ.get("HEALTH_APP_REDIRECT_URIS") or "statcheck:/signed-in").split(), came_from)
     app.include_router(login.router)
-    pages = SettingsPages(login, food)
+    pages = SettingsPages(login, food, GarminLink(os.environ["GARMIN_FOLDER"]) if os.environ.get("GARMIN_FOLDER") else None)
     app.include_router(pages.router)
     login.announce()
 

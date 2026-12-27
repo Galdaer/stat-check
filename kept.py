@@ -21,7 +21,7 @@ def folder() -> Path:
     return Path(os.environ.get("STAT_CHECK_DATA") or "/data")
 
 
-def _write(path: Path, text: str, mode: int) -> None:
+def write(path: Path, text: str, mode: int = 0o600) -> None:
     """All of it or none: a power cut mustn't leave half a key."""
     new = path.with_name(path.name + ".new")
     fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
@@ -37,7 +37,7 @@ def secret(path: Path, mode: int = 0o600) -> str:
     changed at each start would lock away everything it had encrypted."""
     try:
         if not path.exists():
-            _write(path, secrets.token_hex(32), mode)
+            write(path, secrets.token_hex(32), mode)
         return path.read_text().strip()
     except OSError as e:
         log.warning("%s can't be kept here (%s).", path.name, type(e).__name__)
@@ -54,7 +54,7 @@ def read() -> dict:
 
 def change(**given) -> None:
     with _lock:
-        _write(folder() / "server.json", json.dumps({**read(), **given}), 0o600)
+        write(folder() / "server.json", json.dumps({**read(), **given}), 0o600)
 
 
 def restart(after: float = 1.0) -> None:
