@@ -65,6 +65,32 @@ def _since(measurement: str, columns: list[str], since: date) -> list[tuple[date
             for r in db.select_rows(measurement, columns, start_ns=start)]
 
 
+# The weight table every other source shares, in its names and units: grams, percent, kcal.
+COMPOSITION = {"body_fat_pct": "bodyFat", "body_water_pct": "bodyWater", "muscle_mass_lb": "muscleMass", "bone_mass_lb": "boneMass",
+               "bmi": "bmi", "visceral_fat": "visceralFat", "bmr_kcal": "bmr"}
+GRAMS_PER_LB = 453.59237
+
+
+def weigh_ins(since: date, tz: str) -> list[dict]:
+    """The FitDays scale's readings, or without that scale, whatever else has weighed them."""
+    return scale_rows(since) or composition_rows(since, tz)
+
+
+def composition_rows(since: date, tz: str) -> list[dict]:
+    """As scale_rows, from the table a watch's app, Health Connect and the rest write to."""
+    rows = {t: {"weight_lb": float(r["weight"]) / GRAMS_PER_LB} for t, r in _since("BodyComposition", ["weight"], since) if r["weight"]}
+    if not rows:
+        return []
+    # One by one: on PostgreSQL, naming a column that doesn't exist yet empties the whole answer.
+    for key, column in COMPOSITION.items():
+        for t, r in _since("BodyComposition", [column], since):
+            if t in rows and r[column] is not None:
+                rows[t][key] = float(r[column]) / (GRAMS_PER_LB if key.endswith("_lb") else 1)
+    return [{"day": at.date(), "time": f"{at:%H:%M}", "weight_lb": round(r["weight_lb"], 2), "bmi": r.get("bmi"),
+             "body": {k: round(r[k], 1) if k in r else None for k in BODY_FIELDS}}
+            for t, r in sorted(rows.items()) for at in [t.astimezone(ZoneInfo(tz))]]
+
+
 def scale_rows(since: date) -> list[dict]:
     """The FitDays scale's weigh-ins, oldest first: [{"day", "time",
     "weight_lb", "bmi", "body"}], where body is what else it measured. Its

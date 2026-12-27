@@ -49,6 +49,28 @@ def test_the_first_night_keeps_its_evening():
     assert [f["SleepStageLevel"] for _, _, f in got["SleepIntraday"]] == [1.0, 0.0, 0.0]
 
 
+def test_one_step_onto_the_scale_is_one_row():
+    got = p.collect(sent(weight=[[at(13), 80.0], [at(20, day=9), 81.0]], fat=[[at(13, 1), 20.0]], water=[[at(13, 1), 44.0]], bone=[[at(13, 1), 3.2]], lean=[[at(13), 64.0]],
+                         bmr=[[at(13), 1700]]), TZ, now=NOW)
+    rows = {ns // 10**9: f for ns, _, f in got["BodyComposition"]}
+    assert rows == {at(13): {"weight": 80000.0, "bodyFat": 20.0, "bodyWater": 55.0, "boneMass": 3200.0, "leanMass": 64000.0, "muscleMass": 60800.0, "bmr": 1700.0},
+                    at(20, day=9): {"weight": 81000.0}}
+
+
+def test_skin_temperature_is_the_nights_average_change():
+    got = p.collect(sent(nights=[NIGHT], skin=[[at(5), 0.4], [at(6), 0.21], [at(16), 5.0]]), TZ, now=NOW)
+    assert one(got, "SleepSummary")[1]["avgSkinTempDeviationC"] == 0.3  # the afternoon's isn't sleep
+
+
+def test_workouts():
+    run = {"start": at(15), "end": at(15, 45), "kind": "running", "meters": 7000, "kcal": 500, "average": 150, "high": 171}
+    got = p.collect(sent(workouts=[run, {"start": at(17, 30), "end": at(18, 30)}, {"start": at(15), "end": at(15)}]), TZ, now=NOW)
+    assert one(got, "Workouts") == (at(15), {"kind": "running", "seconds": 2700, "distance": 7000.0, "calories": 500.0, "averageHR": 150.0, "maxHR": 171.0})
+    assert not p.collect(sent(workouts=[run]), TZ, now=NOW, garmin=True) and not p.collect(sent(workouts=[run]), TZ, now=NOW, taken=frozenset([DAY]))
+    with pytest.raises(ValueError):
+        sent(workouts=[{**run, "kind": "<b>Run</b>"}])
+
+
 def test_beside_another_watch_only_what_it_cannot_measure():
     for more in ({"garmin": True}, {"taken": frozenset([DAY])}):
         assert set(p.collect(sent(**ALL), TZ, now=NOW, **more)) == {"Glucose", "BodyComposition", "HeartVitalsManual"}

@@ -252,6 +252,52 @@ def list_annotations(
     return AnnotationsListResponse(days=days, annotations=annotations)
 
 
+class Workout(BaseModel):
+    date: str  # local
+    start: str
+    kind: str  # as the device names it, such as running or strength_training
+    seconds: Optional[float] = None
+    distance_m: Optional[float] = None
+    calories: Optional[float] = None  # the device's estimate
+    average_hr: Optional[float] = None
+    max_hr: Optional[float] = None
+
+
+class WorkoutsResponse(BaseModel):
+    days: int
+    workouts: list[Workout]
+
+
+# Where workouts are: garmin-grafana's table, and the one for other devices.
+WORKOUTS = {
+    "ActivitySummary": ("activityType", "elapsedDuration"),
+    "Workouts": ("kind", "seconds"),
+}
+
+
+@app.get("/health-workouts", response_model=WorkoutsResponse)
+def get_health_workouts(days: int = Query(30, gt=0, le=365, description="How many days back to list")):
+    """Recorded workouts, newest first: what kind, how long, distance and heart
+    rate. Calories are the device's own estimate. Across 60 studies those
+    differed in accuracy by activity (O'Driscoll et al. 2020, British Journal
+    of Sports Medicine, 10.1136/bjsports-2018-099643), so use them to compare
+    your own sessions and not as food to eat back."""
+    zone, found = ZoneInfo(data.LOCAL_TZ), []
+    for table, (kind, seconds) in WORKOUTS.items():
+        rows = {r["time_ns"]: {"kind": r[kind]} for r in db.select_rows(table, [kind], since=timedelta(days=days))
+                if r[kind] and r[kind] != "No Activity"}  # garmin-grafana marks each end with one
+        # One by one: on PostgreSQL, naming a column that doesn't exist yet empties the whole answer.
+        for name, column in (("seconds", seconds), ("distance_m", "distance"), ("calories", "calories"),
+                             ("average_hr", "averageHR"), ("max_hr", "maxHR")):
+            for r in db.select_rows(table, [column], since=timedelta(days=days)) if rows else []:
+                if r["time_ns"] in rows and r[column]:
+                    rows[r["time_ns"]][name] = float(r[column])
+        for at, row in rows.items():
+            start = datetime.fromtimestamp(at / 1e9, tz=timezone.utc).astimezone(zone)
+            found.append(Workout(date=start.date().isoformat(), start=start.isoformat(), **row))
+    return WorkoutsResponse(days=days, workouts=sorted(found, key=lambda w: datetime.fromisoformat(w.start), reverse=True))
+
+
 class ActiveRecentlyResponse(BaseModel):
     was_active_recently: bool
     lookback_minutes: int

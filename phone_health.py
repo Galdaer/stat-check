@@ -60,6 +60,16 @@ class PressureIn(Strict):
     posture: Literal["sitting", "standing", "lying", ""] = ""
 
 
+class WorkoutIn(Strict):
+    start: Moment
+    end: Moment
+    kind: Annotated[str, Field(pattern=r"^[a-z][a-z_]{0,39}$")] = "workout"
+    meters: Optional[number(0, 1_000_000)] = None
+    kcal: Optional[number(0, 20_000)] = None
+    average: Optional[Beats] = None
+    high: Optional[Beats] = None
+
+
 def readings(low: float, high: float) -> Any:
     return Annotated[list[tuple[Moment, number(low, high)]], Field(max_length=20_000)]
 
@@ -77,6 +87,12 @@ class SentIn(Strict):
     glucose: readings(10, 1000) = []  # mg/dL
     weight: readings(2, 500) = []  # kg
     fat: readings(1, 80) = []
+    water: readings(1, 300) = []  # kg, as are bone and lean
+    bone: readings(0.2, 20) = []
+    lean: readings(2, 300) = []
+    bmr: readings(300, 6000) = []  # kcal a day, as the scale works it out
+    skin: readings(-10, 10) = []  # degrees C from the device's own baseline
+    workouts: list[WorkoutIn] = Field(default=[], max_length=300)
     vo2: readings(5, 100) = []
 
 
@@ -97,6 +113,12 @@ def _asleep(night: NightIn) -> int:
     return parts or night.end - night.start
 
 
+def _beside(at: int, of: list[tuple[int, float]]) -> Optional[float]:
+    """What was measured on the same step onto the scale: apps save each number apart."""
+    near = min(of, key=lambda x: abs(x[0] - at), default=None)
+    return near[1] if near and abs(near[0] - at) <= 120 else None
+
+
 def collect(sent: SentIn, tz: ZoneInfo, garmin: bool = False, taken: frozenset[date] = frozenset(), now: Optional[datetime] = None) -> Points:
     """What was sent, as measurement -> points. With a Garmin watch connected here, or on days
     another device has filled, only what is measured apart from a watch."""
@@ -109,9 +131,12 @@ def collect(sent: SentIn, tz: ZoneInfo, garmin: bool = False, taken: frozenset[d
 
     for at, v in sent.glucose:
         add("Glucose", _at(at), {**tag, "Source": "sensor"}, {"mg_dl": v})
-    fat = dict(sent.fat)
     for at, v in sent.weight:
-        add("BodyComposition", _at(at), {**tag, "Frequency": "Intraday", "SourceType": DEVICE}, {"weight": v * 1000, "bodyFat": fat.get(at)})
+        fat, water, bone, lean, bmr = (_beside(at, x) for x in (sent.fat, sent.water, sent.bone, sent.lean, sent.bmr))
+        muscle = lean - bone if lean and bone and lean > bone else None  # lean mass is everything but fat
+        add("BodyComposition", _at(at), {**tag, "Frequency": "Intraday", "SourceType": DEVICE}, {
+            "weight": v * 1000, "bodyFat": fat, "bodyWater": round(water / v * 100, 1) if water and water < v else None,
+            "boneMass": bone and bone * 1000, "leanMass": lean and lean * 1000, "muscleMass": muscle and round(muscle * 1000, 1), "bmr": bmr})
     for p in sent.pressure:
         if p.pulse and p.posture != "lying" and p.systolic > p.diastolic:  # the sitting and standing comparison needs both
             add("HeartVitalsManual", _at(p.at), {"posture": p.posture or "sitting"}, {"systolic": p.systolic, "diastolic": p.diastolic, "pulse": p.pulse})
@@ -133,6 +158,9 @@ def collect(sent: SentIn, tz: ZoneInfo, garmin: bool = False, taken: frozenset[d
     for at, v in sent.steps:
         if _at(at).astimezone(tz).date() not in taken:
             add("StepsIntraday", _at(at), tag, {"StepsCount": round(v)})
+    for x in sent.workouts:
+        if 0 < x.end - x.start < 86_400 and _at(x.end) <= now and _at(x.start).astimezone(tz).date() not in taken:
+            add("Workouts", _at(x.start), tag, {"kind": x.kind, "seconds": x.end - x.start, "distance": x.meters, "calories": x.kcal, "averageHR": x.average, "maxHR": x.high})
     for at, v in sent.vo2:
         day = _at(at).astimezone(tz).date()
         if day not in taken:
@@ -147,9 +175,9 @@ def collect(sent: SentIn, tz: ZoneInfo, garmin: bool = False, taken: frozenset[d
         if day in taken or not sent.first <= day <= sent.last or _at(n.end) > now:
             continue
 
-        def mean(of: list[tuple[int, float]]) -> Optional[float]:
+        def mean(of: list[tuple[int, float]], places: int = 1) -> Optional[float]:
             during = [v for at, v in of if n.start <= at <= n.end]
-            return round(sum(during) / len(during), 1) if during else None
+            return round(sum(during) / len(during), places) if during else None
 
         parts = sorted((a, b, STAGES[stage]) for a, b, stage in n.stages if stage in STAGES and b > a)
         told = any(level != STAGES["awake"] for _, _, level in parts)  # some apps only know asleep or awake
@@ -157,7 +185,8 @@ def collect(sent: SentIn, tz: ZoneInfo, garmin: bool = False, taken: frozenset[d
         add("SleepSummary", _at(n.end), tag, {
             "sleepTimeSeconds": _asleep(n), **({"deepSleepSeconds": length[0], "lightSleepSeconds": length[1], "remSleepSeconds": length[2]} if told else {}),
             "awakeSleepSeconds": length[3] if n.stages else None, "avgOvernightHrv": mean(sent.hrv), "averageSpO2Value": mean(sent.oxygen),
-            "averageRespirationValue": mean(sent.breaths), "restingHeartRate": resting.get(day)})
+            "averageRespirationValue": mean(sent.breaths),
+            "avgSkinTempDeviationC": mean(sent.skin, 2), "restingHeartRate": resting.get(day)})
         if told:
             for a, b, level in parts:
                 add("SleepIntraday", _at(a), tag, {"SleepStageLevel": float(level), "SleepStageSeconds": b - a}, day)  # its evening may be before the first day

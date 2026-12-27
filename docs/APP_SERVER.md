@@ -60,6 +60,8 @@ from your phone. In order of preference:
   day to send from, and `POST` takes up to 15 days at a time. The fields are in
   [`phone_health.py`](../phone_health.py). Health Connect has no sleep score, so
   readiness can't be worked out from it.
+  Workouts, skin temperature at night and a scale's lean mass, bone, water and
+  resting calories come in too. See [the research behind them](ANALYTICS.md).
 - `/app/api/second-step` turns the second step on or off, with the password and a
   code.
 - A name passed on by a reverse proxy (`Remote-User`) is ignored. Only the login

@@ -171,7 +171,7 @@ _service = NutritionService(
     totals_delete=lambda days: day_totals.delete_days(days, LOCAL_TZ),
     retention_fetch=fetch_retention,
     # Tandoor is optional: without a token the built-in recipe book answers.
-    tandoor=_tandoor_now, kroger=LiveKroger(), scale=day_totals.scale_rows,
+    tandoor=_tandoor_now, kroger=LiveKroger(), scale=lambda since: day_totals.weigh_ins(since, LOCAL_TZ),
     burned=lambda since: day_totals.burn_rows(since, LOCAL_TZ),
     announce=butler if HA_URL and HA_TOKEN and HA_SAY_SCRIPT else None,
     wake=_wake_claude, awake=lambda: _keys.ready("claude"), logo_key=lambda: _keys.get("logos")["key"], checkin_write=_copy_checkin,

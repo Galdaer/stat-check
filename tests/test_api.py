@@ -430,6 +430,36 @@ class TestBaselineDeviationGappedBaseline:
         assert r.baseline_days == 28
 
 
+class TestSkinTemperature:
+    def _with(self, monkeypatch, rhr_end, skin_end):
+        dates = _recent_dates(44)
+        by = {"restingHeartRate": [50.0 + (i % 3) for i in range(42)] + [rhr_end] * 2,
+              "avgSkinTempDeviationC": [0.1 * (i % 3) for i in range(42)] + [skin_end] * 2}
+        monkeypatch.setattr(api.data, "query_daily", lambda m, meas, days, offset_days=0: _points(list(zip(dates, by[m]))) if m in by else [])
+        return api.get_health_baseline_deviation()
+
+    def test_it_supports_a_raised_heart_rate(self, monkeypatch):
+        r = self._with(monkeypatch, 60.0, 0.9)
+        assert r.flagged and r.skin_temperature_corroborating and "skin temperature at night is up" in r.note
+        r = self._with(monkeypatch, 60.0, 0.1)
+        assert r.flagged and r.skin_temperature_corroborating is False
+
+    def test_it_never_flags_by_itself(self, monkeypatch):
+        r = self._with(monkeypatch, 51.0, 3.0)
+        assert not r.flagged and r.skin_temperature_corroborating is None
+
+
+def test_workouts_from_either_table(monkeypatch):
+    noon, later = 1_773_158_400, 1_773_240_000
+    stored = {"ActivitySummary": {noon: {"activityType": "running", "elapsedDuration": 1800.0, "averageHR": 150.0, "distance": 5000.0},
+                                  noon + 1800: {"activityType": "No Activity"}},
+              "Workouts": {later: {"kind": "yoga", "seconds": 3600.0, "distance": 0.0}}}
+    monkeypatch.setattr(api.db, "select_rows", lambda table, columns, **k: [
+        {"time_ns": t * 10**9, **{c: row.get(c) for c in columns}} for t, row in stored[table].items()])
+    got = api.get_health_workouts(days=30).workouts
+    assert [(w.kind, w.seconds, w.distance_m, w.average_hr) for w in got] == [("yoga", 3600.0, None, None), ("running", 1800.0, 5000.0, 150.0)]
+
+
 class TestDrift:
     def test_two_signals_worse(self, monkeypatch):
         dates = _recent_dates(67)

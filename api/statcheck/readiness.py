@@ -82,6 +82,12 @@ def _zscore_against_baseline(latest_value: float, baseline_values: list[float], 
 # baselines (e.g. Mishra et al. 2020, Nature Biomedical Engineering,
 # PMC9020268), but this endpoint only reports a deviation from YOUR OWN
 # history - it does not detect, diagnose or predict any condition.
+# Skin temperature is context too. It does rise with infection, and adding it
+# improved detection a little (AUC 4.9% higher, Mason et al. 2022, Scientific
+# Reports, 10.1038/s41598-022-07314-0), but that study's whole model was right
+# about only 63% of healthy people. A menstrual cycle also moves it, by about
+# 0.3 C (Maijala et al. 2019, BMC Women's Health, 10.1186/s12905-019-0844-9).
+# So it never flags anything by itself, and it isn't part of readiness.
 # Respiration (up), steps (down) and sleep score (down) are reported as
 # context only; they don't change `flagged`.
 # Baseline gap: the baseline ends RHR_DEVIATION_BASELINE_GAP_DAYS before the
@@ -134,6 +140,7 @@ class BaselineDeviationResponse(BaseModel):
     respiration_corroborating: Optional[bool] = None
     steps_drop_corroborating: Optional[bool] = None
     sleep_score_drop_corroborating: Optional[bool] = None
+    skin_temperature_corroborating: Optional[bool] = None
     baseline_start: Optional[str] = None
     baseline_end: Optional[str] = None
     note: str
@@ -147,7 +154,7 @@ def get_health_baseline_deviation():
     tested day (with today as day 0: days -43 to -16), so a slowly
     building shift can't hide inside it; baseline_start /
     baseline_end report the exact dates and baseline_days the point count.
-    When flagged, respiration (up), steps (down) and sleep score (down) are
+    When flagged, respiration (up), skin temperature (up), steps (down) and sleep score (down) are
     each reported as corroborating if any recent day is >= 1 SD from its own
     gapped baseline in that direction - context only, they don't change
     `flagged`. Detailed rationale: consecutive days - see the module comment above for why persistence
@@ -206,7 +213,9 @@ def get_health_baseline_deviation():
     respiration_corroborating: Optional[bool] = None
     steps_drop_corroborating: Optional[bool] = None
     sleep_score_drop_corroborating: Optional[bool] = None
+    skin_temperature_corroborating: Optional[bool] = None
     if flagged:
+        skin_temperature_corroborating = _corroborating("avgSkinTempDeviationC", recent_dates, total_days_needed, +1)
         respiration_corroborating = _corroborating("averageRespirationValue", recent_dates, total_days_needed, +1)
         steps_drop_corroborating = _corroborating("totalSteps", recent_dates, total_days_needed, -1)
         sleep_score_drop_corroborating = _corroborating("sleepScore", recent_dates, total_days_needed, -1)
@@ -221,6 +230,7 @@ def get_health_baseline_deviation():
         also = [
             label for label, hit in (
                 ("respiration rate is elevated", respiration_corroborating),
+                ("skin temperature at night is up", skin_temperature_corroborating),
                 ("steps are down", steps_drop_corroborating),
                 ("sleep score is down", sleep_score_drop_corroborating),
             ) if hit
@@ -242,6 +252,7 @@ def get_health_baseline_deviation():
         respiration_corroborating=respiration_corroborating,
         steps_drop_corroborating=steps_drop_corroborating,
         sleep_score_drop_corroborating=sleep_score_drop_corroborating,
+        skin_temperature_corroborating=skin_temperature_corroborating,
         baseline_start=str(baseline_start_date),
         baseline_end=str(baseline_end_date),
         note=note,

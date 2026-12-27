@@ -560,7 +560,8 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
                 "history": {k: v for k, v in body.get("history", {}).items() if k in keys}}
 
     return {"today": today, "loaded_at": now.isoformat(), **together(
-        rhr=lambda: nightly("rhr"), hrv=lambda: nightly("hrv"), mornings=mornings, pressure=pressure, scale=scale)}
+        rhr=lambda: nightly("rhr"), hrv=lambda: nightly("hrv"), mornings=mornings, pressure=pressure, scale=scale,
+        workouts=lambda: stat("GET", "/health-workouts", {"days": 30}, None)["workouts"])}
 
 
 def delete_reading(stat: Callable, posture: str, timestamp: str) -> dict:

@@ -102,6 +102,28 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
   any case; weekly averages follow training far better
   ([Plews et al. 2013](https://doi.org/10.1123/ijspp.8.6.688)).
 - **Baseline deviation** needs 1.5 SD on two days running.
+- **Skin temperature** only ever supports that check. It rises with infection
+  ([Smarr et al. 2020](https://doi.org/10.1038/s41598-020-78355-6)), and adding
+  it to a model improved detection a little
+  ([Mason et al. 2022](https://doi.org/10.1038/s41598-022-07314-0)), though that
+  model still wrongly flagged over a third of healthy people. A menstrual cycle
+  also moves it by about 0.3 °C
+  ([Maijala et al. 2019](https://doi.org/10.1186/s12905-019-0844-9)). So it
+  never raises a flag alone, and it isn't part of readiness.
+
+## Scales and workouts
+
+- **Body composition from a scale** is an estimate. Fifteen home devices were
+  off by -3.5 to 11.7 points of body fat against a lab, but came closer on
+  change over 12 to 16 weeks
+  ([Siedler et al. 2023](https://doi.org/10.1017/S0007114522003749)). Weighing
+  in under different conditions blurs change further
+  ([Tinsley et al. 2022](https://doi.org/10.1017/S0007114521002579)). So change
+  is only given over two weeks or more, and none of it sets a calorie target.
+- **Workout calories** are the device's own estimate, whose accuracy depends on
+  the activity
+  ([O'Driscoll et al. 2020](https://doi.org/10.1136/bjsports-2018-099643)). They
+  are listed, and never added to food targets.
 
 ## Weight goal
 
@@ -147,6 +169,7 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
 | `GET /health-body-battery-cycle` | Overnight Body Battery charge rate vs daytime drain rate |
 | `GET /health-body-battery-now` | The newest synced Body Battery level and its time |
 | `GET /health-body-battery-history` | Body Battery through the last hours (24 by default, up to 168), one reading per quarter hour |
+| `GET /health-workouts` | Recorded workouts, newest first: kind, length, distance, heart rate and the device's estimate of calories |
 | `GET /health-sleep-night` | The latest night in detail: score, stages in order, and Garmin's rating of each part of the score if the optional extractor stored it. `unscored=true` also accepts a night from a device that gives no score |
 | `GET /health-calories-burned` | Calories burned on each of the last 7 days and today so far, against your average over 28 full days |
 | `POST /health-weight-goal` | Daily calories and protein to gain, maintain or lose, with likely ranges. Stores nothing |

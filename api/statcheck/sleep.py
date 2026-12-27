@@ -461,7 +461,7 @@ SLEEP_STAGES = {0: "deep", 1: "light", 2: "rem", 3: "awake"}
 SLEEP_NIGHT_FIELDS = ["sleepScore", "sleepTimeSeconds", "deepSleepSeconds", "lightSleepSeconds", "remSleepSeconds"]
 # Asked for one by one: on PostgreSQL a column garmin-grafana never had a
 # value for doesn't exist, and naming it would empty the whole answer.
-SLEEP_NIGHT_OPTIONAL_FIELDS = ["awakeSleepSeconds", "awakeCount", "restlessMomentsCount", "avgSleepStress"]
+SLEEP_NIGHT_OPTIONAL_FIELDS = ["awakeSleepSeconds", "awakeCount", "restlessMomentsCount", "avgSleepStress", "avgSkinTempDeviationC"]
 
 
 class SleepStage(BaseModel):
@@ -483,6 +483,7 @@ class SleepNightResponse(BaseModel):
     awakeCount: Optional[float] = None
     restlessMomentsCount: Optional[float] = None
     avgSleepStress: Optional[float] = None
+    avgSkinTempDeviationC: Optional[float] = None  # from the device's own baseline
     stages: list[SleepStage]
     garmin: Optional[dict] = None  # {"rating", "parts": [{"key", "rating", "value", "low", "high"}], "need_minutes"}
 

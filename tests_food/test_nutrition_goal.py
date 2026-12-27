@@ -144,6 +144,20 @@ def test_scale_rows_keep_the_scales_own_clock(monkeypatch):
     assert got["body"]["body_fat_pct"] == 22.4
 
 
+def test_without_that_scale_the_shared_weight_table_is_used(monkeypatch):
+    monkeypatch.setenv("INFLUXDB_URL", "http://influx")
+    at = int(datetime.fromisoformat("2026-12-21T03:30:00+00:00").timestamp()) * 10**9
+    row = {"weight": 80000.0, "bodyFat": 20.0, "muscleMass": 60800.0, "bmr": 1700.0}
+
+    def rows(measurement, columns, **_k):  # a column nobody has written yet empties the answer, as on PostgreSQL
+        return [{"time_ns": at, **{c: row[c] for c in columns}}] if measurement == "BodyComposition" and set(columns) <= set(row) else []
+    monkeypatch.setattr(nutrition_totals.db, "select_rows", rows)
+    [got] = nutrition_totals.weigh_ins(date(2026, 12, 1), "America/New_York")
+    assert (got["day"], got["time"], got["weight_lb"], got["bmi"]) == (date(2026, 12, 20), "22:30", 176.37, None)
+    assert {k: v for k, v in got["body"].items() if v is not None} == {"body_fat_pct": 20.0, "muscle_mass_lb": 134.0, "bmr_kcal": 1700.0}
+    assert [p["key"] for p in nutrition_body.body([got])["parts"]] == ["body_fat_pct", "muscle_mass_lb", "bmr_kcal"]
+
+
 def reading(day, lb, fat, muscle):
     return {"day": day, "time": "08:00", "weight_lb": lb, "bmi": 20.0, "body": {"body_fat_pct": fat, "muscle_mass_lb": muscle}}
 
