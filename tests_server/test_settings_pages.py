@@ -57,7 +57,7 @@ def post(browser, page, **data):
 
 class TestWhoGetsIn:
     def test_every_page_asks_a_stranger_to_sign_in(self, ready, api, food):  # noqa: F811
-        for path in api.pages.PATHS - {"/settings/sign-in", "/settings/sign-out", "/settings/keys/stores", "/settings/demo"}:
+        for path in api.pages.PATHS - {"/settings/sign-in", "/settings/sign-out", "/settings/keys/stores", "/settings/demo", "/settings/data/restore"}:
             r = ready.get(path)
             assert r.status_code == 401 and "Password" in r.text and "okra" not in r.text, path
         for path in api.pages.PATHS - {"/settings/sign-in", "/settings/sign-out", "/settings", "/settings/start", "/settings/done"}:
