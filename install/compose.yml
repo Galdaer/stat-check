@@ -19,7 +19,7 @@ services:
       - garmin:/garmin
 
   database:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     restart: unless-stopped
     depends_on:
       first-start:
