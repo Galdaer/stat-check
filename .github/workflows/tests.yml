@@ -39,6 +39,31 @@ jobs:
       - run: python -m pytest -q tests_food
       - run: docker build -f food/Dockerfile .
 
+  # What a phone app talks to: its screens, and the login on a real database.
+  app-server:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r server/requirements.txt pytest httpx2
+      - run: python -m pytest -q tests_server
+        env:
+          APP_DB_HOST: localhost
+          APP_DB_USER: postgres
+          APP_DB_PASSWORD: test
+      - run: docker build ./server
+
   # The same demo data in both databases must give the same answers.
   databases:
     runs-on: ubuntu-latest

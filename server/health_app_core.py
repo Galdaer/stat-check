@@ -1,0 +1,538 @@
+"""What an app's screens show, built from Stat Check and the food service.
+
+No FastAPI import, so the unit tests can load it directly. `stat` and `food`
+are callables: (method, path, params, body) -> parsed JSON. They raise
+Upstream on any failure. Each block of a screen fails on its own: a block
+that couldn't load is {"error": ...}, never an empty result.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import statistics
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
+from datetime import date, datetime, timedelta
+from typing import Any, Callable, Optional
+
+METRICS = {"hrv": "avgOvernightHrv", "rhr": "restingHeartRate",
+           "sleep": "sleepScore", "steps": "totalSteps"}
+STAGES = {"deep": "deepSleepSeconds", "rem": "remSleepSeconds", "light": "lightSleepSeconds"}
+PERIODS = (28, 56, 90)
+RANGE_DAYS = 30
+# Fewer readings than this don't describe a normal range.
+RANGE_MIN_POINTS = 7
+FOOD_DAYS = 7
+ACTIVE_REST_DAYS = 60
+ACTIVE_DAYS = 14  # what "a usual day" of moving is averaged over
+ACTIVE_MIN_DAYS = 4
+
+
+# Quests won by the request being answered, as the food service sent them.
+WINS: ContextVar[Optional[list]] = ContextVar("wins", default=None)
+
+
+class Upstream(Exception):
+    """status is the other service's HTTP status, or 0 if it didn't answer."""
+
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
+def block(fn: Callable, *args) -> Any:
+    try:
+        return fn(*args)
+    except Upstream as e:
+        # Stat Check answers 404 for no data and 422 for too little of it.
+        return {"error": "no_data" if e.status in (404, 422) else "unavailable", "detail": e.detail}
+
+
+def together(**jobs: Callable[[], Any]) -> dict:
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        futures = {k: pool.submit(copy_context().run, block, fn) for k, fn in jobs.items()}
+        return {k: f.result() for k, f in futures.items()}
+
+
+def normal_range(points: list[dict], before: str) -> Optional[dict]:
+    """Mean +/- 1 SD of the 30 days before `before`. That day is left out, so
+    it can't widen its own range (Stat Check's readiness does the same)."""
+    start = (date.fromisoformat(before) - timedelta(days=RANGE_DAYS)).isoformat()
+    values = [p["value"] for p in points if start <= p["date"] < before]
+    if len(values) < RANGE_MIN_POINTS:
+        return None
+    mean, sd = statistics.fmean(values), statistics.stdev(values)
+    return {"mean": mean, "sd": sd, "low": mean - sd, "high": mean + sd, "n": len(values)}
+
+
+def points_of(stat: Callable, metric: str, days: int) -> list[dict]:
+    return stat("GET", "/health-metric", {"metric": metric, "days": days}, None)["points"]
+
+
+def reading(stat: Callable, metric: str, today: str) -> dict:
+    points = points_of(stat, metric, RANGE_DAYS + 5)
+    latest = points[-1] if points else None
+    return {"latest": latest, "is_today": latest is not None and latest["date"] == today,
+            "range": normal_range(points, latest["date"] if latest else today)}
+
+
+def battery(stat: Callable, today: str) -> dict:
+    wake = reading(stat, "bodyBatteryAtWakeTime", today)
+    low = points_of(stat, "bodyBatteryLowestValue", 3)
+    # The level now is what a battery gauge means; waking is only context.
+    wake["now"] = block(lambda: stat("GET", "/health-body-battery-now", {}, None))
+    wake["low_today"] = next((p["value"] for p in low if p["date"] == today), None)
+    return wake
+
+
+def tidy_food(what: str) -> str:
+    """"1 portion(s) of Chili (batch 2)" -> "Chili", "118 g Bananas, raw" ->
+    "Bananas, raw": the name alone, the way the meal list shows it."""
+    what = re.sub(r"\s*\(batch \d+\)$", "", what)
+    return re.sub(r"^[\d.]+ (?:portion\(s\) of|g) ", "", what)
+
+
+def food_amount(what: str) -> str:
+    m = re.match(r"^([\d.]+) (portion\(s\) of|g) ", what)
+    if not m:
+        return ""
+    if m[2] == "g":
+        return f"{m[1]} g"
+    return f"{m[1]} portion" + ("" if float(m[1]) == 1 else "s")
+
+
+def food_day(food: Callable, day: str) -> dict:
+    raw = food("GET", "/api/day", {"date": day, "by_food": "true"}, None)
+    return {"date": day, "nutrients": raw["nutrients"], "finished": raw.get("finished"), "counts": raw.get("counts", True),
+            "supplements": raw.get("supplements", []), "planned": raw.get("planned"),
+            "entries": [{"id": e.get("entry_id"), "meal": e.get("meal") or "other", "name": tidy_food(e["what"]),
+                         "amount": food_amount(e["what"]), "kcal": e["kcal"],
+                         "amounts": e.get("amounts", {})} for e in raw["entries"]]}
+
+
+def targets(stat: Callable, food: Callable, today: str) -> dict:
+    """The day's calorie target: resting, what the watch says they burn moving,
+    and the extra they set to gain weight. Early in the day the watch has counted
+    little, so a usual day's burn stands in until today's passes it. kcal is
+    None until they have set their resting calories."""
+    theirs = food("GET", "/api/settings", None, None)
+    try:
+        got = food("GET", "/api/goal", None, None)
+    except Upstream:  # what they typed in Settings still works
+        got = {}
+    plan = got.get("plan") or {}
+    last = {"last_lb": got["days"][-1]["lb"] if got.get("days") else None, "units": theirs.get("units", "us"),
+            "pages_off": theirs.get("pages_off", [])}
+    if plan.get("calories"):
+        return {**goal_targets(stat, theirs, got["goal"]["kind"], plan, today, got.get("watch")), **last}
+    out = {"kcal": None, "resting": theirs["resting_kcal"], "gain": theirs["gain_kcal"] or 0, "active": None, "usual": None,
+           "protein_low": theirs["protein_low_g"], "protein_high": theirs["protein_high_g"], "by_day": {}, "burned": got.get("watch"), **last}
+    if plan:  # a goal, but no recent weight to work from
+        out["goal"] = {"kind": got["goal"]["kind"], "status": plan["status"]}
+    if out["resting"] is None:
+        return out
+    try:
+        burned = {p["date"]: p["value"] for p in points_of(stat, "activeKilocalories", ACTIVE_DAYS + 1)}
+    except Upstream as e:
+        return {**out, "detail": e.detail}
+    before = [v for d, v in burned.items() if d < today]
+    usual = statistics.fmean(before) if len(before) >= ACTIVE_MIN_DAYS else None
+    if usual is None and today not in burned:
+        return out
+    active = max(burned.get(today, 0), usual or 0)
+    base = out["resting"] + out["gain"]
+    out.update(kcal=round(base + active), active=round(active), usual=usual and round(usual),
+               by_day={**{d: round(base + v) for d, v in burned.items() if d < today}, today: round(base + active)})
+    return out
+
+
+def goal_targets(stat: Callable, theirs: dict, kind: str, plan: dict, today: str, watch: Optional[dict] = None) -> dict:
+    """The same shape from the weight goal. Its calories are for a usual day,
+    so the watch only adds what they moves beyond that; adding all of it would
+    count their usual movement twice."""
+    out = {"kcal": plan["calories"], "resting": plan["burn"], "gain": plan["extra"], "active": None, "usual": None,
+           "protein_low": theirs["protein_low_g"] or plan["protein_g"], "protein_high": theirs["protein_high_g"],
+           "by_day": {today: plan["calories"]}, "burned": watch, "goal": {"kind": kind, "status": plan["status"]}}
+    try:
+        # The same four weeks the goal's calories came from, when it has them.
+        burned = {d["date"]: d["active"] for d in watch["days"]} if watch and watch["ready"] else {
+            p["date"]: p["value"] for p in points_of(stat, "activeKilocalories", ACTIVE_DAYS + 1)}
+    except Upstream as e:
+        return {**out, "detail": e.detail}
+    before = [v for d, v in burned.items() if d < today]
+    if watch and watch["ready"]:
+        usual = watch["usual_active"]
+    elif len(before) >= ACTIVE_MIN_DAYS:
+        usual = statistics.fmean(before)
+    else:
+        return out
+    active = max(burned.get(today, 0), usual)
+    rest = plan["burn"] - usual
+    base = rest + plan["extra"]
+    out.update(kcal=round(base + active), resting=round(rest), active=round(active), usual=round(usual),
+               by_day={**{d: round(base + max(v, usual)) for d, v in burned.items() if d < today}, today: round(base + active)})
+    return out
+
+
+def food_average(food: Callable, today: str) -> dict:
+    """The complete days among the seven before today. Today is still being eaten, and counting
+    it would pull every average down until dinner."""
+    end = date.fromisoformat(today) - timedelta(days=1)
+    start = end - timedelta(days=FOOD_DAYS - 1)
+    raw = food("GET", "/api/period", {"start": start.isoformat(), "end": end.isoformat()}, None)
+    return {"days_logged": raw["days_logged"],
+            "nutrients": raw["daily_average"] if raw["days_logged"] else []}
+
+
+def today_screen(stat: Callable, food: Callable, now: datetime) -> dict:
+    today = now.date().isoformat()
+    return {"today": today, "loaded_at": now.isoformat(), **together(
+        readiness=lambda: stat("GET", "/health-readiness", {}, None),
+        hrv=lambda: reading(stat, METRICS["hrv"], today),
+        rhr=lambda: reading(stat, METRICS["rhr"], today),
+        sleep=lambda: reading(stat, METRICS["sleep"], today),
+        battery=lambda: battery(stat, today),
+        food=lambda: food_day(food, today),
+        average=lambda: food_average(food, today),
+        target=lambda: targets(stat, food, today),
+        water=lambda: food("GET", "/api/water", {"days": 7}, None),
+        supplements=lambda: food("GET", "/api/supplements", {"date": today}, None),
+        quests=lambda: food("GET", "/api/quests", None, None))}
+
+
+def readiness_screen(stat: Callable, now: datetime) -> dict:
+    """This morning's score, what it's made of, and every morning's score lately."""
+    return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), **together(
+        readiness=lambda: stat("GET", "/health-readiness", {}, None),
+        history=lambda: stat("GET", "/health-readiness-history", {"days": 90}, None))}
+
+
+def battery_screen(stat: Callable, now: datetime) -> dict:
+    """Body Battery now, through the last week, and at waking each day."""
+    today = now.date().isoformat()
+    return {"today": today, "loaded_at": now.isoformat(), **together(
+        battery=lambda: battery(stat, today),
+        week=lambda: stat("GET", "/health-body-battery-history", {"hours": 168}, None),
+        waking=lambda: {"points": points_of(stat, "bodyBatteryAtWakeTime", 90)})}
+
+
+def _weight(lb: float, units: str = "us") -> str:
+    """Without its sign. Weights come in pounds. Under a kilogram gets a second decimal."""
+    v = abs(lb) * (0.45359237 if units == "metric" else 1)
+    text = f"{v:.{2 if units == 'metric' and v < 1 else 1}f}".rstrip("0").rstrip(".")
+    return f"{text} {'kg' if units == 'metric' else 'lb'}"
+
+
+def _moving(v: float, units: str = "us") -> str:
+    return "no change" if abs(v) < 0.05 else f"{_weight(v, units)} {'up' if v > 0 else 'down'}"
+
+
+GOING = {"on_track": "That fits your goal.", "wrong_way": "That's the opposite of your goal, so eat closer to the target.",
+         "too_slow": "That's slower than your goal.", "too_fast": "That's faster than your goal.",
+         "unclear": "It varies too much to say whether that fits your goal yet.",
+         "holding": "Your weight is holding steady.", "gaining": "You're gaining.", "losing": "You're losing."}
+
+
+def goal_words(got: dict) -> dict:
+    """The goal in sentences, so the phone and the web page can't disagree."""
+    goal, plan, units = got["goal"], got["plan"], got.get("units", "us")
+    if goal is None:
+        return {"title": "Set a weight goal", "lead": "Gain, maintain or lose. The app works out the calories and protein "
+                "for it, and corrects them as you log food and weight.", "lines": [], "trend": None, "learning": None}
+    if plan["status"] == "needs_weight":
+        last = got["days"][-1]["date"] if got["days"] else None
+        when = f"Your last weigh-in was {date.fromisoformat(last):%B} {date.fromisoformat(last).day}, which is too old " \
+            "to work from." if last else "There are no weigh-ins yet."
+        return {"title": "Log your weight to start", "lead": when, "lines": [], "trend": None, "learning": None}
+    rate, status = plan["lb_per_week"], plan["status"]
+    aim = f"gain about {_weight(rate, units)} a week" if rate > 0 else f"lose about {_weight(rate, units)} a week" if rate < 0 else "hold your weight"
+    lines = []
+    if status == "reached":
+        lines.append(f"You've reached {_weight(goal['target_lb'], units)}, so these calories hold you there. Set a new goal to keep going.")
+    if status == "stopped":
+        lines.append("You're at the bottom of the healthy range for your height, so these calories hold your weight instead.")
+    if plan["at_floor"]:
+        lines.append(f"{plan['calories']:,} is the least this app will suggest, so you may lose more slowly than you chose.")
+    if plan.get("log_short"):
+        lines.append("Your finished days add up to less than your body burns at rest, so some food is probably missing "
+                     f"from the log. These calories come from {plan['burn_from']} until that's fixed.")
+    elif plan["burn_from"] == "your watch":
+        w = got["watch"]
+        lines.append(f"Your watch has you burning about {w['usual']:,} a day over the last 4 weeks"
+                     + (f", and {w['week']:,} over the last 7 days" if w["week"] else "")
+                     + f". Watches are often off, so it could really be anywhere from {plan['burn_low']:,} to {plan['burn_high']:,}.")
+    elif plan["burn_from"] == "an equation":
+        lines.append(f"This is a first estimate. An equation puts what you burn at about {plan['burn']:,} a day, but it "
+                     f"could be anywhere from {plan['burn_low']:,} to {plan['burn_high']:,}.")
+    else:
+        lines.append(f"Going by your own food and weight, you burn about {plan['burn']:,} a day, probably between "
+                     f"{plan['burn_low']:,} and {plan['burn_high']:,}.")
+    if plan["weeks_left"]:
+        n = plan["weeks_left"]
+        lines.append(f"At that rate, {_weight(goal['target_lb'], units)} is about {n} week{'' if n == 1 else 's'} away.")
+    if plan["underweight"]:
+        lines.append(f"The healthy range for your height starts at about {_weight(plan['healthy_from_lb'], units)}."
+                     + (" If you've lost weight without trying to, tell your doctor." if got.get("weight_note", True) else ""))
+    if goal["kind"] == "gain" and not goal["trains"]:
+        lines.append("Without strength training, more of what you gain will be fat.")
+    lines.append("On days you move more than usual, the target on Today goes up by what your watch counts.")
+    t, s = plan["trend"], plan["learning"]
+    trend = f"{t['weighins']} of the {t['weighins_needed']} weigh-ins a trend needs, over at least two weeks." if not t["ready"] \
+        else f"Each week, probably between {_moving(t['low'], units)} and {_moving(t['high'], units)}. {GOING[plan['progress']]}"
+    learning = None if s["ready"] else {
+        "text": "Once both bars are full and cover the same four weeks, your own numbers start correcting the estimate.",
+        "bars": [{"label": "Days you weighed in", "have": s["weighins"], "need": s["weighins_needed"]},
+                 {"label": "Finished days of food", "have": s["food_days"], "need": s["food_days_needed"]}]}
+    return {"title": f"Eat about {plan['calories']:,} calories a day",
+            "lead": f"To {aim}, with at least {plan['protein_g']:.0f} g of protein.", "lines": lines, "trend": trend,
+            "learning": learning}
+
+
+def goal_screen(food: Callable, now: datetime) -> dict:
+    base = {"today": now.date().isoformat(), "loaded_at": now.isoformat()}
+    try:
+        got = food("GET", "/api/goal", None, None)
+        return {**got, "words": goal_words(got), **base}
+    except Upstream as e:
+        return {**base, "error": "unavailable", "detail": e.detail}
+
+
+def food_screen(food: Callable, now: datetime, stat: Optional[Callable] = None) -> dict:
+    today = now.date()
+    days = [(today - timedelta(days=i)).isoformat() for i in range(FOOD_DAYS - 1, -1, -1)]
+    got = together(average=lambda: food_average(food, today.isoformat()),
+                   **{f"d{i}": (lambda d=d: food_day(food, d)) for i, d in enumerate(days)})
+    # Without the targets the days are still worth showing.
+    target = block(lambda: targets(stat, food, today.isoformat())) if stat else None
+    pills = block(lambda: food("GET", "/api/supplements", None, None))
+    # Seven bars with one missing would look like a day nothing was eaten.
+    failed = next((v for v in got.values() if "error" in v), None)
+    base = {"today": today.isoformat(), "loaded_at": now.isoformat()}
+    if failed:
+        return {**base, "error": "unavailable", "detail": failed.get("detail", "")}
+    return {**base, "average": got["average"], "target": target, "supplements": pills, "days": [got[f"d{i}"] for i in range(len(days))]}
+
+
+def plain_serving(portion: dict) -> dict:
+    """USDA names some portions in its own shorthand: RACC is the serving
+    size its label rules use, and NLEA serving means the same."""
+    name = re.sub(r"\b(?:RACC|NLEA serving)\b", "standard serving", portion.get("description") or "serving")
+    return {**portion, "description": name}
+
+
+def recent_foods(food: Callable, now: datetime) -> dict:
+    """What can be logged again in a tap."""
+    got = food("GET", "/api/recent", None, None)
+    for x in got["foods"]:
+        if x["item"].get("serving"):
+            x["item"]["serving"] = plain_serving(x["item"]["serving"])
+    return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), **got}
+
+
+def find_foods(food: Callable, q: str) -> dict:
+    """Their own foods first, then USDA's plain ones."""
+    got = food("GET", "/api/foods/search", {"q": q, "limit": 15}, None)
+    return {"foods": [{"food_id": f["food_id"], "name": f["description"]}
+                      for f in [*got["own_foods"], *got["fdc_foods"]]]}
+
+
+def one_food(food: Callable, food_id: int) -> dict:
+    got = food("GET", f"/api/foods/{food_id}", None, None)
+    kcal = (got["per_100g"].get("energy_kcal") or {}).get("amount")
+    return {"food_id": food_id, "name": got["description"], "kcal_per_100g": kcal,
+            "servings": [plain_serving(p) for p in got["portions"] if p.get("grams")][:6]}
+
+
+def recipe_url(tandoor: str, key: str) -> Optional[str]:
+    """The recipe's own page. Keys of recipes that are in Tandoor are "recipe:t<id>"."""
+    m = re.fullmatch(r"recipe:t(\d+)", key)
+    return f"{tandoor.rstrip('/')}/recipe/{m[1]}" if m and tandoor.startswith("https://") else None
+
+
+def with_recipe_urls(plan: dict, tandoor: str) -> dict:
+    for m in plan.get("meals") or []:
+        m["recipe_url"] = recipe_url(tandoor, f"recipe:t{m.get('tandoor_id')}")
+    return plan
+
+
+def suggestions_screen(food: Callable, now: datetime, tandoor: str = "") -> dict:
+    """What to eat next. The food service picks, checks and ranks; this shows it."""
+    base = {"today": now.date().isoformat(), "loaded_at": now.isoformat()}
+    try:
+        got = food("GET", "/api/suggestions", None, None)
+        for c in [*(got.get("eat_now") or []), *(got.get("cook") or [])]:
+            c["recipe_url"] = recipe_url(tandoor, c["key"])
+            c["photo"] = c["key"] if re.fullmatch(r"recipe:t\d+", c["key"]) else None
+        for c in [*(got.get("on_sale") or []), *(got.get("everyday") or [])]:
+            c["photo"] = c["key"] if c.get("image") else None
+        return {**got, **base}
+    except Upstream as e:
+        return {**base, "error": "unavailable", "detail": e.detail}
+
+
+def settings_screen(stat: Callable, food: Callable, now: datetime, account: str) -> dict:
+    return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), "account": account, **together(
+        food=lambda: food("GET", "/api/settings", None, None),
+        connections=lambda: food("GET", "/api/connections", None, None),
+        target=lambda: targets(stat, food, now.date().isoformat()))}
+
+
+def service_check(stat: Callable, food: Callable, service: str) -> dict:
+    """Stat Check's and the nutrition service's keys stay in the server's
+    config: a wrong one saved from here would leave no way back in."""
+    name, call = {"stat": ("Stat Check", lambda: points_of(stat, METRICS["steps"], 3)),
+                  "food": ("The nutrition service", lambda: food("GET", "/api/ready", None, None))}[service]
+    try:
+        call()
+    except Upstream as e:
+        if e.status not in (404, 422):  # it answered, with no data
+            return {"id": service, "ok": False, "said": f"{name} refused the server's key."
+                    if e.status in (401, 403) else f"{name} didn't answer."}
+    return {"id": service, "ok": True, "said": f"{name} answered."}
+
+
+def sleep_by_activity(stat: Callable) -> dict:
+    """Stat Check's comparison, plus the nights behind it for the dots. The
+    grouping follows its rule: active = active calories above the median it
+    returns, and each night is matched with the day before it."""
+    params = {"outcome_metric": METRICS["sleep"], "lag_days": 1, "days": ACTIVE_REST_DAYS}
+    result = stat("GET", "/health-active-rest-comparison", params, None)
+    active = {p["date"]: p["value"]
+              for p in points_of(stat, "activeKilocalories", ACTIVE_REST_DAYS)}
+    nights: dict[str, list] = {"active": [], "rest": []}
+    for p in points_of(stat, METRICS["sleep"], ACTIVE_REST_DAYS):
+        before = (date.fromisoformat(p["date"]) - timedelta(days=1)).isoformat()
+        if before in active:
+            group = "active" if active[before] > result["active_day_threshold_kcal"] else "rest"
+            nights[group].append(p["value"])
+    return {**result, "nights": nights}
+
+
+ENOUGH_SLEEP = 7 * 3600  # the 7 hours or more advised for adults
+
+
+def sleep_screen(stat: Callable, now: datetime) -> dict:
+    """Last night, stage by stage, and what Garmin made of each part."""
+    def lately() -> dict:
+        start = (now.date() - timedelta(days=29)).isoformat()
+        asleep = [sum(n[k] for k in STAGES) for n in sleep_stages(stat, 30, start)]
+        return {"nights": len(asleep), "average_seconds": round(sum(asleep) / len(asleep)) if asleep else None,
+                "enough": sum(s >= ENOUGH_SLEEP for s in asleep)}
+
+    return {"today": now.date().isoformat(), "loaded_at": now.isoformat(),
+            **together(lately=lately, night=lambda: stat("GET", "/health-sleep-night", {}, None),
+                       regularity=lambda: stat("GET", "/health-sleep-regularity", {"days": 30}, None))}
+
+
+def sleep_stages(stat: Callable, days: int, start: str) -> list[dict]:
+    """Seconds in each stage per night, for the nights that have all three."""
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        got = dict(zip(STAGES, pool.map(lambda m: points_of(stat, m, days), STAGES.values())))
+    by = {k: {p["date"]: p["value"] for p in points} for k, points in got.items()}
+    return [{"date": d, **{k: by[k][d] for k in STAGES}} for d in sorted(by["deep"])
+            if d >= start and all(d in by[k] for k in STAGES)]
+
+
+def trends_screen(stat: Callable, now: datetime, metric: str, period: int) -> dict:
+    if metric not in METRICS or period not in PERIODS:
+        raise ValueError("unknown metric or period")
+    today, name = now.date().isoformat(), METRICS[metric]
+    start = (now.date() - timedelta(days=period - 1)).isoformat()
+    extra = {"stages": lambda: sleep_stages(stat, period, start)} if metric == "sleep" else {}
+    got = together(
+        **extra,
+        points=lambda: points_of(stat, name, max(period, RANGE_DAYS + 1)),
+        trend=lambda: stat("GET", "/health-trend", {"metric": name, "period_days": period}, None),
+        activity=lambda: sleep_by_activity(stat),
+        notes=lambda: stat("GET", "/annotations", {"days": period}, None)["annotations"])
+    points = got["points"]
+    if isinstance(points, list):
+        got["range"] = normal_range(points, today)
+        got["points"] = [p for p in points if p["date"] >= start]
+        got["start"] = start
+    return {"today": today, "loaded_at": now.isoformat(), "metric": metric, "period": period, **got}
+
+
+def morning(stat: Callable, food: Callable, now: datetime) -> dict:
+    """What's done this morning, for the phone's reminder. A part that couldn't
+    be read is null, not "not done"."""
+    today = now.date().isoformat()
+
+    def strap() -> bool:
+        got = stat("GET", "/health-morning-hrv", {"days": 7}, None)["readings"]
+        return any(r["date"] == today and not r.get("skipped_reason") for r in got)
+
+    done = together(weigh=lambda: any(d["date"] == today for d in food("GET", "/api/goal", None, None)["days"]),
+                    strap=strap, checkin=lambda: food("GET", "/api/checkin", {"days": 1}, None)["today"] is not None)
+    return {"today": today, "done": {k: (False if v.get("error") == "no_data" else None) if isinstance(v, dict) else v
+                                     for k, v in done.items()}}
+
+
+def log_screen(stat: Callable, food: Callable, now: datetime) -> dict:
+    def readings() -> list[dict]:
+        rows = stat("GET", "/heart-vitals-history", {"days": 365}, None)["readings"]
+        newest: dict[str, str] = {}
+        for r in rows:
+            newest[r["posture"]] = max(newest.get(r["posture"], ""), r["timestamp"])
+        return [{**{k: r[k] for k in ("timestamp", "posture", "systolic", "diastolic", "pulse")},
+                 "category": r["single_reading_category"],
+                 # Stat Check can only delete the newest reading of a posture.
+                 "deletable": r["timestamp"] == newest[r["posture"]]} for r in rows]
+
+    return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), **together(
+        readings=readings, checkin=lambda: {"answers": food("GET", "/api/checkin", {"days": 1}, None)["today"]},
+        notes=lambda: stat("GET", "/annotations", {"days": 365}, None)["annotations"])}
+
+
+HEART_DAYS = 90
+
+
+def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
+    """Everything about the heart in one place: the watch's nights, the chest
+    strap's mornings, blood pressure and what the scale said."""
+    today = now.date().isoformat()
+
+    def nightly(metric: str) -> dict:
+        points = points_of(stat, METRICS[metric], HEART_DAYS)
+        latest = points[-1] if points else None
+        return {"points": points, "latest": latest, "is_today": latest is not None and latest["date"] == today,
+                "range": normal_range(points, latest["date"] if latest else today),
+                "trend": block(lambda: stat("GET", "/health-trend", {"metric": METRICS[metric], "period_days": 28}, None))}
+
+    def mornings() -> dict:
+        got = stat("GET", "/health-morning-hrv", {"days": HEART_DAYS}, None)
+        mean = got.get("ln_rmssd_7d_mean")
+        return {"readings": [{**{k: r.get(k) for k in ("date", "start_local", "mean_hr", "rmssd_ms")},
+                              "misread_pct": r.get("pct_beats_corrected"), "refused": r.get("skipped_reason")}
+                             for r in got["readings"]],
+                "this_week": got["last_7_days_count"], "week_ms": round(math.exp(mean), 1) if mean is not None else None}
+
+    def pressure() -> dict:
+        got = stat("GET", "/heart-vitals-history", {"days": 365}, None)
+        rows = got["readings"]
+        sitting = [r for r in rows if r["posture"] == "sitting"]
+        last = max(rows, key=lambda r: r["timestamp"], default=None)
+        return {"latest": last and {k: last[k] for k in ("timestamp", "posture", "systolic", "diastolic", "pulse")},
+                "sitting": len(sitting),
+                "systolic": got["rolling_avg_systolic_by_posture"].get("sitting"),
+                "diastolic": got["rolling_avg_diastolic_by_posture"].get("sitting")}
+
+    def scale() -> dict:
+        body = food("GET", "/api/goal", None, None).get("body") or {}
+        keys = ("heart_rate_bpm", "cardiac_index")
+        return {"date": body.get("date"), "parts": [p for p in body.get("parts", []) if p["key"] in keys],
+                "history": {k: v for k, v in body.get("history", {}).items() if k in keys}}
+
+    return {"today": today, "loaded_at": now.isoformat(), **together(
+        rhr=lambda: nightly("rhr"), hrv=lambda: nightly("hrv"), mornings=mornings, pressure=pressure, scale=scale)}
+
+
+def delete_reading(stat: Callable, posture: str, timestamp: str) -> dict:
+    """Delete one reading, but only if it is still the newest of its posture:
+    Stat Check deletes "the last one", which may not be the one on screen."""
+    rows = stat("GET", "/heart-vitals-history", {"days": 365}, None)["readings"]
+    times = [r["timestamp"] for r in rows if r["posture"] == posture]
+    if not times or max(times) != timestamp:
+        raise Upstream(409, "A newer reading has been logged since. Reload and try again.")
+    return stat("DELETE", "/heart-vitals/last", {"posture": posture}, None)

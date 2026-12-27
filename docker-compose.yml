@@ -67,7 +67,7 @@ services:
       dockerfile: food/Dockerfile
     container_name: stat-check-food
     restart: unless-stopped
-    profiles: ["food"]
+    profiles: ["food", "app"]
     depends_on:
       food-db:
         condition: service_healthy
@@ -99,11 +99,43 @@ services:
     ports:
       - "127.0.0.1:8016:8016"
 
+  # Optional and still being moved in: what a phone app talks to, with its own
+  # login. Needs the food service. See docs/APP_SERVER.md.
+  app-server:
+    build: ./server
+    container_name: stat-check-app
+    restart: unless-stopped
+    profiles: ["app"]
+    depends_on:
+      food-api:
+        condition: service_healthy
+    environment:
+      HEALTH_API_URL: http://health-api:8011
+      HEALTH_API_KEY: ${HEALTH_API_KEY:-}
+      NUTRITION_API_URL: http://food-api:8016
+      NUTRITION_API_TOKEN: ${FOOD_API_TOKEN:-}
+      HEALTH_METRICS_TZ: ${HEALTH_METRICS_TZ:-UTC}
+      HEALTH_APP_TANDOOR_URL: ${TANDOOR_URL:-}
+      APP_DB_HOST: ${FOOD_DB_HOST:-food-db}
+      APP_DB_PORT: ${FOOD_DB_PORT:-5432}
+      APP_DB_NAME: ${FOOD_DB_NAME:-nutrition}
+      APP_DB_USER: ${FOOD_DB_USER:-nutrition}
+      APP_DB_PASSWORD: ${FOOD_DB_PASSWORD:-}
+      HEALTH_APP_CLIENT_ID: ${HEALTH_APP_CLIENT_ID:-}
+      HEALTH_APP_REDIRECT_URIS: ${HEALTH_APP_REDIRECT_URIS:-}
+      HEALTH_APP_PROXY_IP: ${HEALTH_APP_PROXY_IP:-}
+      HEALTH_APP_OIDC_ISSUER: ${HEALTH_APP_OIDC_ISSUER:-}
+      HEALTH_APP_OIDC_CLIENT_ID: ${HEALTH_APP_CLIENT_ID:-}
+      HEALTH_APP_OIDC_AUDIENCE: ${HEALTH_APP_OIDC_AUDIENCE:-}
+      HEALTH_APP_ALLOWED_USERS: ${HEALTH_APP_ALLOWED_USERS:-}
+    ports:
+      - "127.0.0.1:8018:8018"  # put HTTPS in front before a phone uses it
+
   food-db:
     image: postgres:16-alpine
     container_name: stat-check-food-db
     restart: unless-stopped
-    profiles: ["food"]
+    profiles: ["food", "app"]
     environment:
       POSTGRES_USER: nutrition
       POSTGRES_DB: nutrition
