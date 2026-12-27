@@ -91,7 +91,7 @@ STALENESS_THRESHOLD_DAYS = {
 
 # Optional extension module, named by HEALTH_API_EXTENSION, for metrics
 # beyond garmin-grafana's own: other measurements in the same database,
-# a tag-filtered field, or a ratio of two fields (see the README's "Custom
+# a tag-filtered field, or a ratio of two fields (see docs/GARMIN_GRAFANA.md, "Custom
 # metrics"). Loaded here, before MetricName fixes the list of valid names.
 # It may also define EXTRA_SUMMARY_METRICS for /health-summary.
 #   EXTRA_METRICS = {"weight_kg": {"measurement": "Scale"},

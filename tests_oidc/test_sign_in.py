@@ -8,7 +8,7 @@ subject IDs are opaque strings unrelated to the user name.
 
 Needs Docker and mcp/requirements.txt: python -m pytest tests_oidc
 To try a provider that can't run here, such as Google, see "Testing your
-provider" in the README."""
+provider" in docs/AI_ASSISTANTS.md."""
 
 import base64
 import hashlib

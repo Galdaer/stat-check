@@ -41,7 +41,7 @@ services:
       - "127.0.0.1:8014:8014"
 
   # Optional: MCP server over HTTP for clients that can't launch a local
-  # process. Most people run the MCP server over stdio instead (see README).
+  # process. Most people run the MCP server over stdio instead (see docs/AI_ASSISTANTS.md).
   health-mcp:
     image: ghcr.io/galdaer/stat-check-mcp:${STAT_CHECK_VERSION:-latest}
     build: ./mcp
@@ -55,7 +55,7 @@ services:
       MCP_TRANSPORT: http
       MCP_HOST: 0.0.0.0
       MCP_PORT: "8012"
-      # Optional sign-in, see "Signing in with OIDC" in the README.
+      # Optional sign-in, see "Signing in with OIDC" in docs/AI_ASSISTANTS.md.
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
       MCP_OIDC_CONFIG_URL: ${MCP_OIDC_CONFIG_URL:-}
       MCP_OIDC_CLIENT_ID: ${MCP_OIDC_CLIENT_ID:-}

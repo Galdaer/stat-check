@@ -167,6 +167,19 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
   19. A loss target never goes under resting calories, or 1,500 kcal (male) or
   1,200 kcal (female).
 
+### Asking for one
+
+`POST /health-weight-goal` answers with daily calories and protein. Nothing is stored; it's a POST so your details stay out of the URL.
+
+```bash
+curl -X POST http://localhost:8011/health-weight-goal -H 'Content-Type: application/json' \
+  -d '{"kind": "gain", "rate_pct_per_week": 0.25, "sex": "female", "birth_year": 1990, "height": 170, "strength_training": true}'
+```
+
+It uses kilograms and centimeters, or pounds and inches with `"units": "imperial"`. Weigh-ins come from Garmin Connect if you have a scale there; otherwise send your own as `"weigh_ins": [{"date": "2026-12-20", "weight": 65.2}]`. Send complete days of eating as `"food_days": [{"date": "2026-12-20", "kcal": 2300}]` and, after about four weeks of both, your own results correct the estimate. The rules and studies are above.
+
+It's for healthy adults. It won't set a goal to lose weight from or to an underweight BMI, and it isn't for pregnancy, eating disorders or any condition that changes what you should eat.
+
 ## Endpoints
 
 | Endpoint | What it answers |

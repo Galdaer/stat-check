@@ -1,6 +1,6 @@
 # Stat Check on its own: analysis, food and the app server, with one PostgreSQL
 # and garmin-grafana's collector for a Garmin watch.
-# Nothing to fill in. See the README's "Start here".
+# Nothing to fill in. See "Start here" in the README.
 #
 # Already running garmin-grafana? Use docker-compose.yml in the folder above
 # instead, which shares its database.

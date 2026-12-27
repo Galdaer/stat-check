@@ -1,6 +1,6 @@
 """Unit tests for db.py's InfluxDB backend: the InfluxQL it builds and how
 it reads results. The PostgreSQL backend needs a real database; see the
-README's Development section for the parity check."""
+CONTRIBUTING.md for the parity check."""
 
 from datetime import timedelta
 
