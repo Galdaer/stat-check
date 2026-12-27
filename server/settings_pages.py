@@ -26,6 +26,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+import alerts
 import backup
 import kept
 from accounts import Throttle, Unavailable
@@ -37,7 +38,7 @@ log = logging.getLogger("stat-check-app")
 COOKIE = "stat_check_settings"
 STEPS = ("about", "diet", "pages", "watch", "keys", "server")
 NAMES = {"about": "About you", "diet": "What you eat", "pages": "Pages in the app", "watch": "Your watch", "keys": "Connections",
-         "server": "This server", "devices": "Signed-in devices", "data": "Your data", "delete": "Delete everything"}
+         "server": "This server", "alerts": "Alerts", "devices": "Signed-in devices", "data": "Your data", "delete": "Delete everything"}
 PAGES = {"quests": "Castle and quests", "food": "Food", "water": "Water", "supplements": "Supplements", "weight": "Weight goal",
          "pressure": "Blood pressure", "strap": "Chest strap", "butler": "Notes to Claude"}
 LEVELS = (("off", "Off"), ("prefer", "Prefer not"), ("strict", "Strict"))
@@ -219,7 +220,7 @@ class SettingsPages:
 
     def _page(self, request: Request, page: str, message: str = "", status: int = 200) -> Response:
         said = ("<p role=status>Saved.</p>" if request.query_params.get("saved") else
-                "<p role=status>It answered. That connection works.</p>" if request.query_params.get("works") else "")
+                ("<p role=status>A test was sent. Check your phone.</p>" if page == "alerts" else "<p role=status>It answered. That connection works.</p>") if request.query_params.get("works") else "")
         body = getattr(self, "_" + page)(request)
         first = _first(request)
         after = (f"<p><a href='{self._after(page)}'>{'Next' if page in ('keys', 'watch') else 'Skip'}</a></p>" if first and page in STEPS
@@ -464,6 +465,36 @@ class SettingsPages:
         r = _page("Starting again", f"<p>{esc(told)} The page then opens by itself.</p><p><a href={to}>Open it now</a></p>")
         r.headers["Refresh"] = f"25;url={to}"
         return r
+
+    # alerts
+    def _alerts(self, request: Request) -> str:
+        now = kept.read().get("alerts") or {}
+        on = now.get("kinds", list(alerts.KINDS))
+        return ("<p>Stat Check can send a message to your phone. Nothing is sent until you fill this in.</p>"
+                f"<form method=post action=/settings/alerts>{self._hidden(request)}"
+                + choice("how", "Send it to", (("ntfy", "The ntfy app"), ("webhook", "A webhook, such as Home Assistant's")), now.get("how", "ntfy"))
+                + text("to", "Address", "", 'type=url autocomplete=off maxlength=500 placeholder="https://ntfy.sh/your-topic"',
+                       "One is saved. Leave this empty to keep it." if now.get("to") else "In ntfy, pick a long topic name nobody could guess. Anyone who knows it can read the messages.")
+                + "".join(tick(k, n, k in on) for k, n in alerts.KINDS.items())
+                + "<button>Save and send a test</button></form>"
+                + (f"<form method=post action=/settings/alerts>{self._hidden(request)}<button name=do value=off class=quiet>Stop sending</button></form>" if now.get("to") else ""))
+
+    def _save_alerts(self, f: dict) -> str:
+        try:
+            if f.get("do") == "off":
+                kept.change(alerts=None)
+                return "/settings?saved=yes"
+            to = {"how": "webhook" if f.get("how") == "webhook" else "ntfy", "kinds": [k for k in alerts.KINDS if k in f],
+                  "to": alerts.address(f["to"]) if f.get("to", "").strip() else (kept.read().get("alerts") or {}).get("to")}
+            if not to["to"]:
+                raise Upstream(422, "Fill in the address first.")
+            alerts.send(to, "Stat Check", "This is a test. Alerts will arrive here.")
+            kept.change(alerts=to)
+        except alerts.CantSend as e:
+            raise Upstream(422, f"{e} Nothing was changed.") from None
+        except OSError:
+            raise Upstream(500, "This server has nowhere to keep that. Give it a data volume.") from None
+        return "/settings/alerts?works=yes"
 
     async def demo(self, request: Request) -> Response:
         f = await _form(request, MOST, FIELDS)

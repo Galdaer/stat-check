@@ -5,6 +5,7 @@ import time
 import pytest
 
 import accounts as accounts_mod
+import alerts
 import kept
 from health_app_core import Upstream
 from test_login import NAME, PASSWORD, api, app, ready, sign_in  # noqa: F401  (fixtures)
@@ -213,3 +214,37 @@ class TestThisServer:
         post(browser, "/settings/devices", id=str(phone))
         assert "phone" not in browser.get("/settings/devices").text.replace("Lost a phone", "")
         assert post(browser, "/settings/devices", id="nope").status_code == 303
+
+
+class TestAlerts:
+    @pytest.fixture
+    def phone(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("STAT_CHECK_DATA", str(tmp_path))
+        sent = []
+        monkeypatch.setattr(alerts, "send", lambda to, title, message: sent.append((to, message)))
+        return sent
+
+    def test_a_test_goes_out_before_anything_is_kept(self, browser, phone):
+        r = post(browser, "/settings/alerts", how="webhook", to="http://192.0.2.4:8123/api/webhook/secret-part", strap="yes")
+        assert r.status_code == 303 and "A test was sent" in browser.get(r.headers["location"]).text
+        assert "test" in phone[0][1] and kept.read()["alerts"]["kinds"] == ["strap"]
+        assert "secret-part" not in browser.get("/settings/alerts").text  # whoever has it can send too
+        assert post(browser, "/settings/alerts", how="webhook", to="", restarts="yes").status_code == 303  # empty keeps it
+        assert kept.read()["alerts"] == {"how": "webhook", "kinds": ["restarts"], "to": "http://192.0.2.4:8123/api/webhook/secret-part"}
+        post(browser, "/settings/alerts", do="off")
+        assert kept.read()["alerts"] is None
+
+    def test_an_address_that_doesnt_work_changes_nothing(self, browser, phone, monkeypatch):
+        for given, why in (("", "Fill in"), ("file:///etc/passwd", "full address"), ("https://ntfy.sh", "full address")):
+            r = post(browser, "/settings/alerts", how="ntfy", to=given)
+            assert r.status_code == 422 and why in r.text, given
+
+        def refuses(*_):
+            raise alerts.CantSend("Nothing answered at that address.")
+        monkeypatch.setattr(alerts, "send", refuses)
+        r = post(browser, "/settings/alerts", how="ntfy", to="https://ntfy.sh/long-topic")
+        assert r.status_code == 422 and "Nothing was changed" in r.text and not kept.read().get("alerts")
+
+    def test_another_site_cant_send_them_elsewhere(self, browser, phone):
+        assert browser.post("/settings/alerts", data={"to": "https://ntfy.sh/theirs", "mark": "x"}).status_code == 403
+        assert not phone and not kept.read().get("alerts")

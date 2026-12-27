@@ -62,6 +62,9 @@ from your phone. In order of preference:
 - `/settings` in a browser changes the same things as an app's Settings, plus the
   time zone. It asks for the password, and the second step if that is on, and
   signs you out after an hour.
+- **Alerts**, on the same pages, sends a message to your phone through the ntfy app or
+  a webhook, such as Home Assistant's, when a chest strap reading didn't count or Stat
+  Check keeps starting again. It's off until you fill it in.
 - Forgot the password, or lost the authenticator? This sets a new password, turns
   the second step off and signs every phone out:
 

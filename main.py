@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+import alerts
 import kept
 
 log = logging.getLogger("stat-check")
@@ -181,12 +182,16 @@ def run(parts: list[Part]) -> int:
     threads = [threading.Thread(target=serve, args=(p.name,), name=p.name, daemon=True) for p in parts]
     for t in threads:
         t.start()
+    if any(p.name == "analysis" for p in parts) and not os.environ.get("STAT_CHECK_DEMO"):
+        port = next(p.port for p in parts if p.name == "analysis")
+        threading.Thread(target=alerts.watch, args=(stop, port), name="alerts", daemon=True).start()
     watch = Watch(parts)
     while not stop.wait(CHECK_EVERY):
         if stuck := watch.stuck():
             failed.append(stuck)
             break
     stop.set()
+    alerts.stopping(failed[0] if failed else "")
     if failed:
         log.error("%s stopped answering, so Stat Check is starting again.", failed[0])
     for s in servers.values():
@@ -209,6 +214,7 @@ def main(argv: list[str]) -> int:
     if not argv:
         import backup
 
+        alerts.starting()
         backup.tidy()
         backup.finish(os.environ)
         demo(os.environ, any(p.name == "food" for p in parts))
