@@ -6,7 +6,7 @@ Up to four parts, each with a port of its own, in one process:
     food      8016  meals, recipes, pantry and suggestions (food_api.py)
     app       8018  what a phone app talks to, with its login (app_api.py)
     garmin    8014  chest-strap beats and sleep score details, read from Garmin
-                    with the collector's sign-in (sleep_scores.py)
+                    with your key or the collector's sign-in (sleep_scores.py)
 
 STAT_CHECK_PARTS says which of the rest to run: "food", "garmin", or "app",
 which needs food and turns it on.
@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import alerts
+import garmin_key
 import kept
 import wearables
 
@@ -187,6 +188,11 @@ def run(parts: list[Part]) -> int:
         port = next(p.port for p in parts if p.name == "analysis")
         threading.Thread(target=alerts.watch, args=(stop, port), name="alerts", daemon=True).start()
         threading.Thread(target=wearables.watch, args=(stop,), name="wearables", daemon=True).start()
+        threading.Thread(target=garmin_key.watch, args=(stop,), name="garmin-key", daemon=True).start()
+    if any(p.name == "garmin" for p in parts):
+        import rr_extractor
+
+        rr_extractor.instead = garmin_key.client
     watch = Watch(parts)
     while not stop.wait(CHECK_EVERY):
         if stuck := watch.stuck():

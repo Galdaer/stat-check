@@ -247,6 +247,8 @@ def garmin_here() -> bool:
     """Signed in on this server, or another program is collecting into the same database."""
     import db
 
+    if kept.read().get("garmin_key"):
+        return True
     folder = os.environ.get("GARMIN_FOLDER")
     if folder and (Path(folder) / "signed-in").exists():
         return True

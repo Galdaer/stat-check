@@ -103,9 +103,14 @@ def _seconds_until_expiry(tokens: dict) -> Optional[float]:
         return None
 
 
+instead = None  # a function that gives another way to reach Garmin, or None. Set by main.py.
+
+
 def get_garmin_client():
     """Logs in with garmin-grafana's saved tokens, passed as text rather
     than a path so garminconnect has nowhere to write them back."""
+    if instead and (other := instead()):
+        return other
     try:
         raw = _token_file().read_text()
         tokens = json.loads(raw)

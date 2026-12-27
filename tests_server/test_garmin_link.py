@@ -7,6 +7,8 @@ import pytest
 garminconnect = pytest.importorskip("garminconnect")
 
 from garmin_link import BUSY, DOWN, WRONG, CantSignIn, GarminLink  # noqa: E402
+import garmin_key  # noqa: E402
+import kept  # noqa: E402
 from test_login import NAME, PASSWORD, api, app, ready  # noqa: E402,F401  (fixtures)
 from test_settings_pages import food, mark, post  # noqa: E402,F401
 
@@ -115,3 +117,35 @@ def test_an_install_without_a_collector_doesnt_offer_it(browser, api, monkeypatc
     assert "Your watch" not in browser.get("/settings").text
     assert "/settings/keys?first=yes" in browser.get("/settings/pages?first=yes").text
     assert connect(browser).status_code == 422
+
+
+class TestAKeyFromGarmin:
+    @pytest.fixture(autouse=True)
+    def garmins(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(kept, "folder", lambda: tmp_path)
+
+        def token(self, fresh=False):
+            if self.key != "good-key":
+                raise garmin_key.CantConnect("Garmin didn't accept that key.")
+        monkeypatch.setattr(garmin_key.Garmin, "token", token)
+
+    def test_connecting_with_one(self, browser):
+        page = post(browser, "/settings/watch", do="key", key="bad-key")
+        assert page.status_code == 422 and "accept that key" in page.text and "bad-key" not in page.text
+        assert post(browser, "/settings/watch", do="key", key=" good-key\n").headers["location"] == "/settings/watch?saved=yes"
+        page = browser.get("/settings/watch").text
+        assert garmin_key.saved() == "good-key" and "good-key" not in page and "Connected with your key" in page
+
+    def test_only_one_way_in_at_a_time(self, browser, link):
+        connect(browser)
+        post(browser, "/settings/watch", do="key", key="bad-key")
+        assert link.status()[0]  # a wrong key doesn't disconnect what works
+        post(browser, "/settings/watch", do="key", key="good-key")
+        assert garmin_key.saved() and not link.status()[0]
+        connect(browser)
+        assert not garmin_key.saved() and link.status()[0]
+
+    def test_disconnecting(self, browser):
+        post(browser, "/settings/watch", do="key", key="good-key")
+        post(browser, "/settings/watch", do="off")
+        assert not garmin_key.saved() and "Not connected" in browser.get("/settings/watch").text

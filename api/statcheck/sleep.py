@@ -91,20 +91,21 @@ def _detect_sleep_sessions(days: int) -> list[tuple[datetime, datetime]]:
     # window edge in the middle of a night made half a night look like a whole one.
     since = timedelta(days=days)
     stage_points = db.series("SleepIntraday", "SleepStageLevel", since=since + timedelta(days=1), min_value=0)
-    if not stage_points:
+    # Garmin's own key gives when a night began and ended, but not its stages
+    # in order (garmin_key.py). Those nights count too, unless the stages are here.
+    windows = [(at - timedelta(seconds=s), at) for at, s in db.series("SleepWindow", "seconds", since=since + timedelta(days=1), min_value=1)]
+    if not stage_points and not windows:
         return []
 
     points = [t for t, _ in stage_points]
 
     sessions: list[tuple[datetime, datetime]] = []
-    session_start = points[0]
-    prev_point = points[0]
-    for p in points[1:]:
-        if (p - prev_point) > timedelta(hours=SLEEP_SESSION_GAP_HOURS):
-            sessions.append((session_start, prev_point))
-            session_start = p
-        prev_point = p
-    sessions.append((session_start, prev_point))
+    for p in points:
+        if sessions and p - sessions[-1][1] <= timedelta(hours=SLEEP_SESSION_GAP_HOURS):
+            sessions[-1] = (sessions[-1][0], p)
+        else:
+            sessions.append((p, p))
+    sessions = sorted(sessions + [w for w in windows if not any(a < w[1] and w[0] < b for a, b in sessions)])
     cutoff = datetime.now(timezone.utc) - since
     return [(onset, wake) for onset, wake in sessions if onset >= cutoff]
 

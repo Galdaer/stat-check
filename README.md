@@ -53,8 +53,17 @@ what to connect, and you can skip any of them. **Look around with made-up data**
 - **Delete everything** is on the same settings menu.
 - To remove it **and all its data**: `docker compose -f install/compose.yml down -v`.
 
-**Garmin watches:** connect yours under **Your watch**. Your password goes to Garmin once and isn't kept. It fetches your last 90
-days first, which usually takes 10 to 20 minutes, then new data every few minutes. This runs
+**Garmin watches:** connect yours under **Your watch**, in one of two ways. Either fetches your last 90 days first, then new data
+every few minutes.
+
+- **With a key from Garmin.** This is Garmin's own [Personal API](https://developer.garmin.com/gc-developer-program/personal/personal-api/):
+  official, free, and for your own use of your own data. You make the key on Garmin's website and paste it in. It lasts a year at
+  most, and Garmin emails you before it expires. It leaves out the night's sleep stages in order, steps and stress through the day,
+  and the lifestyle journal, so the daily rhythm analysis and the journal comparisons have nothing to work with.
+- **With your Garmin password,** which brings those too. It goes to Garmin once and isn't kept. The first 90 days usually take 10 to
+  20 minutes.
+
+The second way runs
 [garmin-grafana](https://github.com/arpanghosh8453/garmin-grafana)'s collector in a container of its own. Garmin doesn't
 offer or support reading data this way, and could stop it.
 

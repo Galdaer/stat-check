@@ -19,6 +19,8 @@ def nights(monkeypatch, days, edge_in_night):
     asked = []
 
     def series(measurement, field, since, min_value):
+        if measurement == "SleepWindow":
+            return []
         asked.append(since)
         return [(t, v) for t, v in points if now - since < t <= now]
     monkeypatch.setattr(sleep.db, "series", series)
@@ -35,3 +37,15 @@ def test_whole_nights_all_count(monkeypatch):
     found = nights(monkeypatch, 30, None)
     assert len(found) == 30
     assert all(wake - onset == timedelta(hours=8) for onset, wake in found)
+
+
+def test_a_night_with_only_its_start_and_end_counts(monkeypatch):
+    """Garmin's own key gives no stages in order (garmin_key.py)."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    with_stages, without = now - timedelta(days=2), now - timedelta(days=1)
+    has = {"SleepIntraday": [(with_stages - timedelta(hours=h), 1.0) for h in (8, 4, 0)],
+           "SleepWindow": [(with_stages, 28000.0), (without, 25200.0)]}
+    monkeypatch.setattr(sleep.db, "series", lambda name, *_, **__: has[name])
+    assert sleep._detect_sleep_sessions(7) == [(with_stages - timedelta(hours=8), with_stages), (without - timedelta(hours=7), without)]
+    has["SleepIntraday"] = []
+    assert len(sleep._detect_sleep_sessions(7)) == 2

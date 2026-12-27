@@ -27,6 +27,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response, Streamin
 from starlette.concurrency import run_in_threadpool
 
 import alerts
+import garmin_key
 import wearables
 import backup
 import kept
@@ -315,14 +316,24 @@ class SettingsPages:
             return "<p>This install doesn't collect from a watch itself.</p>"
         if os.environ.get("STAT_CHECK_DEMO"):
             return "<p>Stop the made-up data first, then connect your watch.</p>"
-        on, said = self.garmin.status()
+        keyed, said = garmin_key.status()
+        on = keyed
+        if not keyed:
+            on, said = self.garmin.status()
         form = f"<form method=post action=/settings/watch>{self._hidden(request)}"
         off = f"{form}<button name=do value=off class=quiet>Disconnect</button><small>What was collected is kept.</small></form>" if on else ""
-        return (f"<p>For a Garmin watch. For anything else, see <a href=/settings/wearables>Other watches and rings</a>. <b>{esc(said)}</b></p>{form}"
+        return (f"<p>For a Garmin watch. For anything else, see <a href=/settings/wearables>Other watches and rings</a>. <b>{esc(said)}</b></p>"
+                f"<h2>With a key from Garmin</h2><p>This is Garmin's official way, and it's free. You don't type your Garmin password here.</p>"
+                f"<ol><li>Open <a href='{garmin_key.MAKE_ONE}' target=_blank rel=noreferrer>Personal API Key</a> on Garmin's website and sign in.</li>"
+                "<li>Choose Create Key and how long it should last. A year is the most.</li><li>Garmin shows it once. Copy it and paste it here.</li></ol>"
+                + form + text("key", "Garmin key", "", "type=password autocomplete=off maxlength=4000 required", "Garmin emails you about a week before it expires.")
+                + f"<button name=do value=key>{'Save the new key' if keyed else 'Connect'}</button><small>Left out by Garmin: the night's sleep stages in order, steps and stress "
+                  "through the day, and the lifestyle journal. Garmin says a key is for your own use of your own data.</small></form>"
+                f"<h2>With your Garmin password</h2><p>This brings the parts a key leaves out.</p>{form}"
                 + text("email", "Garmin Connect email", "", "type=email autocomplete=off required")
                 + text("password", "Garmin Connect password", "", "type=password autocomplete=off required",
                        "It goes to Garmin once and isn't kept. Garmin may then send you a code.")
-                + f"<button name=do value=on>{'Sign in again' if on else 'Connect'}</button><small>Signing in can take a minute. This reads your own data "
+                + f"<button name=do value=on>{'Sign in again' if on and not keyed else 'Use this instead' if keyed else 'Connect'}</button><small>Signing in can take a minute. This reads your own data "
                   "the way Garmin's app does. Garmin doesn't offer or support it, and could stop it.</small></form>" + off)
 
     def _save_watch(self, request: Request, f: dict, account: int) -> Any:
@@ -330,7 +341,17 @@ class SettingsPages:
             raise Upstream(409, "A watch can't be connected here.")
         back = "/settings/watch?" + ("first=yes" if f.get("first") else "saved=yes")
         if f.get("do") == "off":
+            garmin_key.forget()
             self.garmin.forget()
+            return back
+        if f.get("do") == "key":
+            try:
+                garmin_key.connect(f.get("key", ""))
+            except garmin_key.CantConnect as e:
+                raise Upstream(422, f"{e.said} Nothing was changed.") from None
+            except OSError:
+                raise Upstream(500, "This server has nowhere to keep that. Give it a data volume.") from None
+            self.garmin.forget()  # one way in at a time
             return back
         if not self.garmin_tries.take("garmin"):
             raise Upstream(429, "Too many tries. Wait 15 minutes, so Garmin doesn't lock your account.")
@@ -344,6 +365,7 @@ class SettingsPages:
             raise Upstream(422, e.said) from None
         if waiting is None:
             self.garmin_tries.right("garmin")
+            garmin_key.forget()
             return back
         ticket, now = secrets.token_urlsafe(32), time.monotonic()
         with self._lock:
@@ -370,6 +392,7 @@ class SettingsPages:
         with self._lock:
             self._waiting.pop(ticket, None)
         self.garmin_tries.right("garmin")
+        garmin_key.forget()
         return back
 
     # keys

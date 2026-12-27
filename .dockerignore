@@ -3,6 +3,7 @@
 !kept.py
 !alerts.py
 !wearables.py
+!garmin_key.py
 !collector.py
 !backup.py
 !demo/generate_demo_data.py
