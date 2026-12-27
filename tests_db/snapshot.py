@@ -70,7 +70,7 @@ def calls(now):
                  "/health-readiness-history", "/health-body-battery-history",
                  "/health-sleep-night", "/health-calories-burned", "/health-was-active-recently",
                  "/health-heart-rate-recovery", "/health-morning-hrv", "/health-sample-entropy", "/health-dfa-alpha1",
-                 "/heart-vitals-history", "/annotations", "/health-data-summary"):
+                 "/heart-vitals-history", "/annotations", "/health-data-summary", "/health-workouts"):
         yield "GET", path, None, None
     for metric in METRICS:
         yield "GET", "/health-metric", {"metric": metric, "days": 60}, None

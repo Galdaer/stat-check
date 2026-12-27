@@ -113,6 +113,10 @@ def images(tmp_path_factory):
         docker("rmi", *names, ok=False)
 
 
+# Changed on purpose since the last release. Empty this at the next one.
+MEANT = {"/health-sleep-regularity?days=180": "[1].interpretation:"}  # now the study's words: more_regular, typical, less_regular
+
+
 def test_the_last_releases_answers_survive_the_update(images):
     old, new, env_file = images
     was, now_is = f"{NAME}-was", f"{NAME}-is"
@@ -132,8 +136,9 @@ def test_the_last_releases_answers_survive_the_update(images):
     time.sleep(5)
     day = (now - timedelta(days=4)).date().isoformat()
     wrote = ask(was, [["POST", "/annotation", {"text": "travel week", "date": day}],
-                      ["POST", "/heart-vitals", {"posture": "sitting", "systolic": 121, "diastolic": 79, "pulse": 60, "timestamp": (now - timedelta(days=3)).isoformat()}]])
-    assert [s for s, _ in wrote] == [200, 200], wrote
+                      *(["POST", "/heart-vitals", {"posture": "sitting", "systolic": 121, "diastolic": 79, "pulse": 60, "timestamp": (now - timedelta(days=d, minutes=m)).isoformat()}]
+                        for d in (3, 4, 5) for m in (0, 5))])  # enough for the average to have a category
+    assert {s for s, _ in wrote} == {200}, wrote
     questions = [["GET", p, None] for p in (
         "/annotations", "/heart-vitals-history?days=30", "/health-metrics/available", "/health-summary", "/health-readiness", "/health-drift",
         "/health-lifestyle-effects", "/health-sleep-regularity?days=180",  # all the demo has: half a night at the edge no longer counts
@@ -151,7 +156,8 @@ def test_the_last_releases_answers_survive_the_update(images):
     start(new, env_file, now_is)
 
     def wrong_with(before, after):
-        return {q[1]: missing(a, b)[:5] for q, a, b in zip(questions, before, after) if missing(a, b)}
+        found = {q[1]: [m for m in missing(a, b) if not m.startswith(MEANT.get(q[1], "\n"))][:5] for q, a, b in zip(questions, before, after)}
+        return {path: lines for path, lines in found.items() if lines}
 
     wrong = wrong_with(before, ask(now_is, questions))
     # "The last 30 days" moves on by the second, so an old night can drop out between the
