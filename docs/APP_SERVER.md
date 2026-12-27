@@ -19,25 +19,47 @@ docker logs stat-check-app 2>&1 | grep "enter this code"
 ```
 
 Open `http://127.0.0.1:8018/setup`, enter the code, and choose a name and
-password. The code works until there is an account, and changes at each restart.
+password. Then scan the picture with an authenticator app, so signing in also
+needs a code from your phone. The setup code works until there is an account,
+and changes at each restart.
+
+## Keep it off the open internet
+
+This server holds health data. After installing, it only answers on the computer
+it runs on. To reach it from your phone, in order of preference:
+
+1. **A private network, such as Tailscale (recommended).** Only your own devices
+   can reach it, and Tailscale can give it the HTTPS address phones need.
+2. **A public address behind a sign-in service such as Authelia.** Strangers are
+   stopped before they reach this server's screens. See below.
+3. **A public address with only the built-in login: not recommended.** The login
+   is new, and nothing stands in front of it. If you do it anyway, turn on the
+   second step, use HTTPS only, and keep it updated.
 
 ## The built-in login
 
 - One account. The password needs 12 characters or more.
+- The second step asks for a 6-digit code from an authenticator app on each new
+  sign-in. It needs `FOOD_SECRET_KEY` to be set. Each code works once, and five
+  wrong ones stop new sign-ins for 15 minutes.
 - A phone stays signed in until it hasn't been used for 90 days.
 - Six wrong tries from one address, or 40 from anywhere, stop new sign-ins for
   15 minutes. Phones already signed in carry on.
 - `GET /app/api/devices` lists the phones that are signed in, and
   `DELETE /app/api/devices/<id>` removes one, for example a lost phone.
 - `PUT /app/api/password` changes the password and signs out every other phone.
-- Forgot the password? This sets a new one and signs every phone out:
+- `/app/api/second-step` turns the second step on or off, with the password and a
+  code.
+- A name passed on by a reverse proxy (`Remote-User`) is ignored. Only the login
+  counts.
+- Forgot the password, or lost the authenticator? This sets a new password, turns
+  the second step off and signs every phone out:
 
 ```bash
 docker exec -it stat-check-app python accounts.py reset
 ```
 
-**Phones need HTTPS.** Put a reverse proxy with a certificate, or a private
-network such as Tailscale, in front of port 8018. Set `HEALTH_APP_PROXY_IP` to
+If a reverse proxy is in front of port 8018, set `HEALTH_APP_PROXY_IP` to
 the proxy's address, so wrong guesses are counted for whoever made them and not
 for the proxy.
 

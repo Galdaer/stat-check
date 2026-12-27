@@ -1,14 +1,17 @@
 """The built-in login: one account, and the devices signed in to it.
 
 Passwords are kept as scrypt hashes and sign-ins as SHA-256 hashes of random
-tokens, so a copy of the database lets nobody in. A device holds an access
+tokens, so a copy of the database lets nobody in. The second step (codes from
+an authenticator app) needs its secret itself, so that is encrypted with
+APP_SECRET_KEY, which only the server's settings hold. A device holds an access
 token for an hour and a refresh token that is replaced each time it is used.
 
-Forgotten password: docker exec -it stat-check-app python accounts.py reset
+Forgotten password or lost authenticator: docker exec -it stat-check-app python accounts.py reset
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import os
@@ -32,6 +35,10 @@ CREATE TABLE IF NOT EXISTS accounts (
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS accounts_name_idx ON accounts (lower(name));
+-- The authenticator's secret, encrypted, and the last code used, which can't
+-- be used again.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS second_step bytea;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS second_used bigint NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS sign_ins (
     id             serial PRIMARY KEY,
     account_id     integer NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -56,12 +63,12 @@ class Unavailable(Exception):
 
 
 def _digest(token: str) -> bytes:
-    return hashlib.sha256(token.encode()).digest()
+    return hashlib.sha256(token.encode("utf-8", "surrogatepass")).digest()
 
 
 def _scrypt(password: str, salt: bytes) -> bytes:
     with _HASHING:
-        return hashlib.scrypt(password.encode(), salt=salt, n=2**17, r=8, p=1, maxmem=2**28, dklen=32)
+        return hashlib.scrypt(password.encode("utf-8", "surrogatepass"), salt=salt, n=2**17, r=8, p=1, maxmem=2**28, dklen=32)
 
 
 def hash_password(password: str) -> str:
@@ -79,8 +86,8 @@ NOBODY = "scrypt17$" + "00" * 16 + "$" + "00" * 32  # a wrong name takes as long
 
 def clean_account(name: str, password: str) -> tuple[str, str]:
     name = " ".join(name.split())
-    if not 1 <= len(name) <= 60:
-        raise ValueError("Choose a name of up to 60 characters.")
+    if not 1 <= len(name) <= 60 or not name.isprintable():
+        raise ValueError("Choose a name of up to 60 ordinary characters.")
     if not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
         raise ValueError(f"The password needs {PASSWORD_MIN} to {PASSWORD_MAX} characters. A few random words work well.")
     if password.casefold() == name.casefold() or len(set(password)) < 5:
@@ -88,8 +95,28 @@ def clean_account(name: str, password: str) -> tuple[str, str]:
     return name, password
 
 
+def new_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode()
+
+
+def code_at(secret: str, step: int) -> str:
+    """RFC 6238: six digits, a new one every 30 seconds."""
+    mac = hmac.new(base64.b32decode(secret), step.to_bytes(8, "big"), hashlib.sha1).digest()
+    at = mac[-1] & 15
+    return f"{(int.from_bytes(mac[at:at + 4], 'big') & 0x7FFFFFFF) % 1_000_000:06d}"
+
+
+def step_of(secret: str, code: str, now: Optional[float] = None) -> Optional[int]:
+    """Which 30 seconds a code is for: now, or one either side for a clock
+    that's a little off."""
+    code, at = "".join(code.split()), int((time.time() if now is None else now) // 30)
+    found = [s for s in (at - 1, at, at + 1) if hmac.compare_digest(code_at(secret, s).encode(), code.encode())]
+    return found[-1] if found else None
+
+
 class Accounts:
-    def __init__(self, conninfo: Optional[str] = None):
+    def __init__(self, conninfo: Optional[str] = None, secret: Optional[str] = None):
+        self._secret = os.environ.get("APP_SECRET_KEY", "") if secret is None else secret
         self.conninfo = conninfo or " ".join(f"{k}='{str(v).replace(chr(92), chr(92) * 2).replace(chr(39), chr(92) + chr(39))}'" for k, v in {
             "host": os.environ.get("APP_DB_HOST", "localhost"), "port": os.environ.get("APP_DB_PORT", "5432"),
             "dbname": os.environ.get("APP_DB_NAME", "nutrition"), "user": os.environ.get("APP_DB_USER", "nutrition"),
@@ -127,8 +154,10 @@ class Accounts:
             conn.execute("INSERT INTO accounts (name, password) VALUES (%s, %s)", (name, hashed))
 
     def check_password(self, name: str, password: str) -> Optional[int]:
-        with self._connect() as conn:
-            row = conn.execute("SELECT id, password FROM accounts WHERE lower(name) = lower(%s)", (" ".join(name.split()),)).fetchone()
+        name, row = " ".join(name.split()), None
+        if name.isprintable() and len(name) <= 60:  # nobody else can have an account
+            with self._connect() as conn:
+                row = conn.execute("SELECT id, password FROM accounts WHERE lower(name) = lower(%s)", (name,)).fetchone()
         ok = password_matches(password[:PASSWORD_MAX + 1], row["password"] if row else NOBODY)
         return row["id"] if row and ok else None
 
@@ -141,6 +170,52 @@ class Accounts:
         with self._connect() as conn:
             conn.execute("UPDATE accounts SET password = %s WHERE id = %s", (hashed, account_id))
             conn.execute("DELETE FROM sign_ins WHERE account_id = %s AND id IS DISTINCT FROM %s", (account_id, keep))
+
+    # the second step ---------------------------------------------------------
+    @property
+    def can_second(self) -> bool:
+        return bool(self._secret)
+
+    def _box(self) -> Any:
+        from cryptography.fernet import Fernet
+
+        return Fernet(base64.urlsafe_b64encode(hashlib.sha256(b"app-server second step:" + self._secret.encode()).digest()))
+
+    def _second(self, conn: Any, account_id: int) -> Optional[bytes]:
+        row = conn.execute("SELECT second_step FROM accounts WHERE id = %s", (account_id,)).fetchone()
+        return row and row["second_step"]
+
+    def has_second(self, account_id: int) -> bool:
+        with self._connect() as conn:
+            return self._second(conn, account_id) is not None
+
+    def turn_on_second(self, account_id: int, secret: str, code: str) -> bool:
+        """Only with a code from the app that was just given the secret."""
+        step = step_of(secret, code)
+        if step is None or not self.can_second:
+            return False
+        with self._connect() as conn:
+            conn.execute("UPDATE accounts SET second_step = %s, second_used = %s WHERE id = %s",
+                         (self._box().encrypt(secret.encode()), step, account_id))
+        return True
+
+    def turn_off_second(self, account_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE accounts SET second_step = NULL, second_used = 0 WHERE id = %s", (account_id,))
+
+    def check_second(self, account_id: int, code: str) -> bool:
+        """Each code works once. A secret that can't be read, because
+        APP_SECRET_KEY changed, lets nobody by."""
+        from cryptography.fernet import InvalidToken
+
+        with self._connect() as conn:
+            kept = self._second(conn, account_id)
+            try:
+                step = step_of(self._box().decrypt(bytes(kept)).decode(), code) if kept and self.can_second else None
+            except InvalidToken:
+                step = None
+            return step is not None and conn.execute(
+                "UPDATE accounts SET second_used = %s WHERE id = %s AND second_used < %s", (step, account_id, step)).rowcount == 1
 
     # devices ---------------------------------------------------------------
     @staticmethod
@@ -235,9 +310,10 @@ def _reset() -> None:
         raise SystemExit("Those don't match. Nothing was changed.")
     try:
         accounts.set_password(row["id"], new)
+        accounts.turn_off_second(row["id"])
     except ValueError as e:
         raise SystemExit(str(e)) from None
-    print("Changed. Every device has to sign in again.")
+    print("Changed. Every device has to sign in again, and the second step is off until you turn it back on.")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import hashlib
 import os
 import re
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -47,7 +48,7 @@ def app(api):
     """A server nobody has set up yet."""
     with api.accounts._connect() as conn:
         conn.execute("TRUNCATE accounts CASCADE")
-    api.login.throttle = accounts_mod.Throttle()
+    api.login.throttle, api.login.code_throttle = accounts_mod.Throttle(), accounts_mod.Throttle(each=5, overall=10)
     api.login.announce()
     return TestClient(api.app, follow_redirects=False)
 
@@ -198,6 +199,87 @@ class TestStayingSignedIn:
         assert PASSWORD not in kept and got["access_token"] not in kept and got["refresh_token"] not in kept
 
 
+def ticket_in(r):
+    return re.search(r'name=ticket value="([^"]+)"', r.text)[1]
+
+
+def now_code(secret, ahead=0):
+    return accounts_mod.code_at(secret, int(time.time() // 30) + ahead)
+
+
+@pytest.fixture
+def second(app, api):
+    """Set up with an authenticator: (app, its secret)."""
+    r = app.post("/setup", data={"code": api.login.setup_code, "name": NAME, "password": PASSWORD, "again": PASSWORD})
+    secret = re.search(r"<p class=key>(\w+)<", r.text)[1]
+    assert "<svg" in r.text and f"secret={secret}" in r.text
+    ticket = ticket_in(r)
+    assert app.post("/setup/second-step", data={"ticket": ticket, "code": "000000", "do": "add"}).status_code == 403
+    assert "is on" in app.post("/setup/second-step", data={"ticket": ticket, "code": now_code(secret, -1), "do": "add"}).text
+    assert app.post("/setup/second-step", data={"ticket": ticket, "code": now_code(secret), "do": "add"}).status_code == 410
+    return app, secret
+
+
+class TestSecondStep:
+    def test_the_published_codes(self):
+        secret = base64.b32encode(b"12345678901234567890").decode()  # RFC 6238, appendix B, last six digits
+        for at, code in ((59, "287082"), (1111111109, "081804"), (1111111111, "050471"), (1234567890, "005924"), (2000000000, "279037")):
+            assert accounts_mod.code_at(secret, at // 30) == code
+            assert accounts_mod.step_of(secret, code[:3] + " " + code[3:], at) == at // 30
+            assert accounts_mod.step_of(secret, code, at + 90) is None
+        for odd in ("", "12345", "١٢٣٤٥٦", "x" * 500):
+            assert accounts_mod.step_of(secret, odd, 59) is None
+
+    def test_the_password_alone_is_not_enough(self, second):
+        app, secret = second
+        page = code_for(app)
+        assert page.status_code == 200 and "location" not in page.headers and "authenticator" in page.text
+        ticket = ticket_in(page)
+        assert app.post("/api/oidc/second-step", data={"ticket": ticket, "code": now_code(secret, -1)}).status_code == 403  # used to set it up
+        good = now_code(secret)
+        r = app.post("/api/oidc/second-step", data={"ticket": ticket, "code": good})
+        assert r.status_code == 303 and r.headers["location"].startswith(BACK + "?code=")
+        assert app.post("/api/oidc/second-step", data={"ticket": ticket, "code": now_code(secret, 1)}).status_code == 410
+        assert app.post("/api/oidc/second-step", data={"ticket": ticket_in(code_for(app)), "code": good}).status_code == 403  # used already
+
+    def test_codes_cannot_be_guessed_by_starting_over(self, second):
+        app, secret = second
+        for _ in range(5):
+            assert app.post("/api/oidc/second-step", data={"ticket": ticket_in(code_for(app)), "code": "000000"}).status_code == 403
+        r = app.post("/api/oidc/second-step", data={"ticket": ticket_in(code_for(app)), "code": now_code(secret)})
+        assert r.status_code == 429
+
+    def test_a_ticket_only_fits_its_own_page(self, second, api):
+        app, _ = second
+        ticket = ticket_in(code_for(app))
+        assert app.post("/setup/second-step", data={"ticket": ticket, "do": "skip"}).status_code == 410
+        setting_up = api.login._ticket(1, NAME, "A" * 32)
+        assert app.post("/api/oidc/second-step", data={"ticket": setting_up, "code": "000000"}).status_code == 410
+        assert app.post("/api/oidc/second-step", data={"code": "000000"}).status_code == 410
+
+    def test_the_secret_is_encrypted_and_a_changed_key_lets_nobody_by(self, second, api):
+        _, secret = second
+        with api.accounts._connect() as conn:
+            [row] = conn.execute("SELECT id, second_step FROM accounts").fetchall()
+        assert secret.encode() not in bytes(row["second_step"])
+        other = accounts_mod.Accounts(secret="another key")
+        assert other.has_second(row["id"]) and not other.check_second(row["id"], now_code(secret))
+        assert not accounts_mod.Accounts(secret="").check_second(row["id"], now_code(secret))
+
+    def test_from_the_app(self, ready):
+        got = sign_in(ready)["access_token"]
+        new = ask(ready, got, "/app/api/second-step/new", "POST").json()
+        assert new["secret"] in new["link"] and ask(ready, got).json()["second_step"] is False
+        put = lambda **b: ask(ready, got, "/app/api/second-step", "PUT", json={"secret": new["secret"], **b}).status_code  # noqa: E731
+        assert put(password="not the password", code=now_code(new["secret"], -1)) == 403
+        assert put(password=PASSWORD, code="000000") == 422
+        assert put(password=PASSWORD, code=now_code(new["secret"], -1)) == 200 and ask(ready, got).json()["second_step"] is True
+        assert code_for(ready).status_code == 200  # asks for a code now
+        off = lambda **b: ask(ready, got, "/app/api/second-step/off", "POST", json=b).status_code  # noqa: E731
+        assert off(password=PASSWORD, code="000000") == 403 and off(password="not the password", code=now_code(new["secret"])) == 403
+        assert off(password=PASSWORD, code=now_code(new["secret"])) == 200 and isinstance(code_for(ready), str)
+
+
 class TestDevices:
     def test_a_lost_phone_is_removed(self, ready):
         lost, here = sign_in(ready), sign_in(ready)
@@ -260,3 +342,50 @@ def test_guesses_from_everywhere_run_out_too():
     assert [t.take(x) for x in "bcde"] == [True, True, True, False]
     now[0] = 61
     assert t.take("a")
+
+
+class TestFoundInReview:
+    def test_a_forged_name_never_gets_past_the_built_in_login(self, tmp_path):
+        """Behind a proxy that signs nobody in, Remote-User is whatever a
+        stranger sends. A process of its own, because the settings are read once."""
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        run = subprocess.run([sys.executable, "-c", """
+import api
+from fastapi.testclient import TestClient
+c = TestClient(api.app, client=("10.0.0.2", 1))
+for method, headers in (("GET", {}), ("PUT", {"Sec-Fetch-Site": "same-origin"})):
+    print(c.request(method, "/api/settings", headers={"Remote-User": "sam", **headers}, json={}).status_code)
+"""], cwd=Path(api_file()).parent, capture_output=True, text=True,
+                             env={**os.environ, "HEALTH_APP_PROXY_IP": "10.0.0.2", "HEALTH_APP_ALLOWED_USERS": "sam"})
+        assert run.stdout.split() == ["403", "403"], run.stdout + run.stderr[-500:]
+
+    def test_an_authenticator_cannot_be_swapped_without_its_code(self, ready):
+        got = sign_in(ready)["access_token"]
+        put = lambda s, ahead: ask(ready, got, "/app/api/second-step", "PUT",  # noqa: E731
+                                   json={"secret": s, "password": PASSWORD, "code": now_code(s, ahead)})
+        mine, theirs = accounts_mod.new_secret(), accounts_mod.new_secret()
+        assert put(mine, 0).status_code == 200
+        assert put(theirs, 0).status_code == 409
+
+    @pytest.mark.parametrize("name", ["Sam\x00", "\x00", "x" * 5000])
+    def test_odd_names_are_only_wrong(self, ready, name):
+        assert code_for(ready, name=name).status_code == 403
+
+    def test_odd_characters_are_only_wrong(self, ready):
+        assert ready.get("/api/oidc/authorization", params={**ASK, "code_challenge": "é" * 43}).status_code == 400
+        got = sign_in(ready)["access_token"]
+        r = ready.put("/app/api/password", headers={"Authorization": f"Bearer {got}", "Content-Type": "application/json"},
+                      content=b'{"current": "\\ud800 abc", "new": "a much better one"}')
+        assert r.status_code in (403, 422)
+        assert again(ready, "\x00é").status_code == 400
+
+    def test_setup_refuses_a_name_the_database_cannot_hold(self, app, api):
+        assert app.post("/setup", data={"code": api.login.setup_code, "name": "a\x00b", "password": PASSWORD, "again": PASSWORD}).status_code == 422
+
+
+def api_file():
+    import api
+    return api.__file__

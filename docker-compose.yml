@@ -121,6 +121,7 @@ services:
       APP_DB_NAME: ${FOOD_DB_NAME:-nutrition}
       APP_DB_USER: ${FOOD_DB_USER:-nutrition}
       APP_DB_PASSWORD: ${FOOD_DB_PASSWORD:-}
+      APP_SECRET_KEY: ${FOOD_SECRET_KEY:-}
       HEALTH_APP_CLIENT_ID: ${HEALTH_APP_CLIENT_ID:-}
       HEALTH_APP_REDIRECT_URIS: ${HEALTH_APP_REDIRECT_URIS:-}
       HEALTH_APP_PROXY_IP: ${HEALTH_APP_PROXY_IP:-}
@@ -129,7 +130,7 @@ services:
       HEALTH_APP_OIDC_AUDIENCE: ${HEALTH_APP_OIDC_AUDIENCE:-}
       HEALTH_APP_ALLOWED_USERS: ${HEALTH_APP_ALLOWED_USERS:-}
     ports:
-      - "127.0.0.1:8018:8018"  # put HTTPS in front before a phone uses it
+      - "127.0.0.1:8018:8018"  # this machine only; read docs/APP_SERVER.md before opening it up
 
   food-db:
     image: postgres:16-alpine

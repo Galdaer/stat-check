@@ -7,6 +7,7 @@ keys, so a phone never sees them. See docs/APP_SERVER.md.
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from pathlib import Path as FilePath
 from typing import Annotated, Literal, Optional
@@ -20,10 +21,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 import health_app_core as core
-from accounts import Accounts, Unavailable
+from accounts import Accounts, Unavailable, new_secret
 from health_app_guard import Guard
 from health_app_token import SignInUnavailable, TokenCheck
-from sign_in import SignIn
+from sign_in import SignIn, otpauth
 
 # Web pages of your own to serve, if any. None come with this.
 STATIC = os.environ.get("HEALTH_APP_STATIC", "")
@@ -810,7 +811,8 @@ def _mine(request: Request) -> tuple[int, int]:
 def devices(request: Request) -> dict:
     account, this = _mine(request)
     return {"devices": [{"id": d["id"], "name": d["device"], "this_one": d["id"] == this, "signed_in": d["created_at"].isoformat(),
-                         "last_seen": d["seen_at"].isoformat()} for d in accounts.devices(account)]}
+                         "last_seen": d["seen_at"].isoformat()} for d in accounts.devices(account)],
+            "second_step": accounts.has_second(account), "second_step_possible": accounts.can_second}
 
 
 @app.delete("/api/devices/{sign_in_id}")
@@ -827,15 +829,62 @@ class PasswordIn(BaseModel):
     new: SecretStr
 
 
-@app.put("/api/password")
-def change_password(body: PasswordIn, request: Request) -> dict:
+def _really_them(request: Request, password: SecretStr) -> tuple[int, int]:
+    """A phone left unlocked mustn't be enough to change how signing in works."""
     account, this = _mine(request)
     address = came_from(request)
     if not login.throttle.take(address):
         raise HTTPException(429, SignIn.BUSY)
-    if accounts.check_password(request.state.account, body.current.get_secret_value()) != account:
+    if accounts.check_password(request.state.account, password.get_secret_value()) != account:
         raise HTTPException(403, "That isn't your current password.")
     login.throttle.right(address)
+    return account, this
+
+
+class SecondStepIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    password: SecretStr
+    secret: Optional[SecretStr] = None
+    code: str = Field("", max_length=10)
+
+
+@app.post("/api/second-step/new")
+def new_second_step(request: Request) -> dict:
+    """A secret for the authenticator app. Nothing changes until it is sent
+    back with a code."""
+    _mine(request)
+    secret = new_secret()
+    return {"secret": secret, "link": otpauth(request.state.account, secret)}
+
+
+@app.put("/api/second-step")
+def turn_on_second_step(body: SecondStepIn, request: Request) -> dict:
+    account, _ = _really_them(request, body.password)
+    secret = body.secret.get_secret_value() if body.secret else ""
+    if not accounts.can_second:
+        raise HTTPException(409, "The server needs APP_SECRET_KEY first.")
+    if accounts.has_second(account):
+        raise HTTPException(409, "Turn the second step off first, with a code from the authenticator you have now.")
+    if not re.fullmatch(r"[A-Z2-7]{32}", secret) or not accounts.turn_on_second(account, secret, body.code):
+        raise HTTPException(422, "That isn't the code it's showing now.")
+    return {"second_step": True}
+
+
+@app.post("/api/second-step/off")
+def turn_off_second_step(body: SecondStepIn, request: Request) -> dict:
+    account, _ = _really_them(request, body.password)
+    if not login.code_throttle.take(came_from(request)):
+        raise HTTPException(429, SignIn.BUSY)
+    if not accounts.check_second(account, body.code):
+        raise HTTPException(403, "That code isn't right, or was used already.")
+    login.code_throttle.right(came_from(request))
+    accounts.turn_off_second(account)
+    return {"second_step": False}
+
+
+@app.put("/api/password")
+def change_password(body: PasswordIn, request: Request) -> dict:
+    account, this = _really_them(request, body.current)
     try:
         accounts.set_password(account, body.new.get_secret_value(), keep=this)
     except ValueError as e:
@@ -881,7 +930,9 @@ class Wins:
 
 app.add_middleware(Wins)
 app.add_middleware(
-    Guard, proxy=PROXY, users=USERS,
+    # With the built-in login, a name passed on in a header is never believed:
+    # the proxy in front may sign nobody in.
+    Guard, proxy=PROXY, users="" if login else USERS,
     tokens=TokenCheck(ISSUER, os.environ.get("HEALTH_APP_OIDC_CLIENT_ID", ""),
                       os.environ.get("HEALTH_APP_OIDC_AUDIENCE", ""), USERS)
     if ISSUER else BuiltIn(), open_paths=SignIn.PATHS if login else ())
