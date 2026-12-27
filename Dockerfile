@@ -1,5 +1,5 @@
 # Stat Check, all of it: analysis, food and the app server. See main.py.
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 WORKDIR /app
 
