@@ -1,4 +1,5 @@
-"""Data from other watches, rings and phones, through Open Wearables.
+"""Data from other watches, rings and phones, through Open Wearables, and
+keeping up with whichever other device is connected (ultrahuman.py is one).
 
 Open Wearables (openwearables.io, MIT license) is a separate program someone
 runs themselves. It signs in to Oura, Whoop, Polar, Apple Health and others and
@@ -31,6 +32,7 @@ import kept
 log = logging.getLogger("stat-check")
 HEADER = "X-Open-Wearables-API-Key"
 DEVICE = "open-wearables"  # the Device tag on everything written here
+OTHERS = {DEVICE, "ultrahuman"}  # what this connects. Any other Device is a Garmin's.
 FIRST, CHUNK, AGAIN, REVISED = 90, 10, 2, 14  # days: at first, per request, each time, and once a day
 EVERY = 600
 MOST_PAGES = 200
@@ -226,15 +228,15 @@ def collect(source: Source, first: date, last: date, tz: ZoneInfo, garmin: bool 
     return out
 
 
-def store(points: Points, tz: ZoneInfo) -> int:
+def store(points: Points, tz: ZoneInfo, device: str = DEVICE) -> int:
     import db
 
     for end_ns, _, _ in points.get("SleepSummary", []):
         # A night sent before it was over is sent again, longer. Its first end must go, or the day has two.
         morning = datetime.combine(datetime.fromtimestamp(end_ns // 10**9, tz).date(), datetime.min.time(), tz)
-        for old in db.select_rows("SleepSummary", ["sleepTimeSeconds"], tags={"Device": DEVICE}, start_ns=_ns(morning), end_ns=_ns(morning + timedelta(days=1)) - 1):
+        for old in db.select_rows("SleepSummary", ["sleepTimeSeconds"], tags={"Device": device}, start_ns=_ns(morning), end_ns=_ns(morning + timedelta(days=1)) - 1):
             if old["time_ns"] // 10**9 != end_ns // 10**9:
-                db.delete_point("SleepSummary", old["time_ns"], {"Device": DEVICE})
+                db.delete_point("SleepSummary", old["time_ns"], {"Device": device})
     for name, rows in points.items():
         for i in range(0, len(rows), 2000):
             db.write_points(name, rows[i:i + 2000])
@@ -252,15 +254,15 @@ def garmin_here() -> bool:
     folder = os.environ.get("GARMIN_FOLDER")
     if folder and (Path(folder) / "signed-in").exists():
         return True
-    return any(x["Device"] != DEVICE for x in db.select_rows("DailyStats", ["Device", "restingHeartRate"], since=timedelta(days=2)))
+    return any(x["Device"] not in OTHERS for x in db.select_rows("DailyStats", ["Device", "restingHeartRate"], since=timedelta(days=2)))
 
 
-def taken(tz: ZoneInfo) -> frozenset[date]:
+def taken(tz: ZoneInfo, device: str = DEVICE) -> frozenset[date]:
     """Days another watch has filled, such as a Garmin worn before."""
     import db
 
     rows = db.select_rows("DailyStats", ["Device", "restingHeartRate"], since=timedelta(days=FIRST + 2))
-    return frozenset(datetime.fromtimestamp(x["time_ns"] / 1e9, tz).date() for x in rows if x["Device"] != DEVICE)
+    return frozenset(datetime.fromtimestamp(x["time_ns"] / 1e9, tz).date() for x in rows if x["Device"] != device)
 
 
 def saved() -> dict:
@@ -270,6 +272,17 @@ def saved() -> dict:
 
 def connect(to: str, key: str, person: str) -> None:
     kept.change(wearables={"to": to, "key": key, "person": person}, wearables_now={"state": "history"})
+
+
+def connect_ring(key: str) -> None:
+    """An Ultrahuman ring, in place of Open Wearables: one other device at a time."""
+    import ultrahuman
+
+    key = "".join(key.split())
+    if not key or len(key) > 4000 or not key.isascii() or not key.isprintable():
+        raise CantConnect("That isn't a key. Copy the whole key from Ultrahuman.")
+    ultrahuman.Ring(key).day(datetime.now(timezone.utc).date())
+    kept.change(wearables={"brand": "ultrahuman", "key": key, "person": "me"}, wearables_now={"state": "history"})
 
 
 def forget() -> None:
@@ -286,12 +299,17 @@ def status() -> tuple[bool, str]:
         now.get("state", ""), f"Connected, but the last try failed. {now.get('said', '')} It tries again every 10 minutes.")
 
 
-def step(today: date, tz: ZoneInfo, source: Optional[Source] = None) -> bool:
+def step(today: date, tz: ZoneInfo, source: Any = None) -> bool:
     """One round. True while there is more history to fetch."""
     who = saved()
     if not who:
         return False
-    source = source or Source(who["to"], who["key"], who["person"])
+    if who.get("brand") == "ultrahuman":
+        import ultrahuman
+
+        source, gather, device = source or ultrahuman.Ring(who["key"]), ultrahuman.collect, ultrahuman.DEVICE
+    else:
+        source, gather, device = source or Source(who["to"], who["key"], who["person"]), collect, DEVICE
     now = kept.read().get("wearables_now") or {}
     oldest = today - timedelta(days=FIRST)
 
@@ -302,22 +320,22 @@ def step(today: date, tz: ZoneInfo, source: Optional[Source] = None) -> bool:
         if not now.get("finished"):
             last = date.fromisoformat(now["back_to"]) - timedelta(days=1) if now.get("back_to") else today + timedelta(days=1)
             first = max(oldest, last - timedelta(days=CHUNK - 1))
-            points = collect(source, first, last, tz, garmin_here(), taken(tz))
+            points = gather(source, first, last, tz, garmin_here(), taken(tz, device))
             if saved() != who:
                 return False
-            store(points, tz)
+            store(points, tz, device)
             done = first <= oldest
             note(back_to=first.isoformat(), finished=done, state="collecting" if done else "history")
             return not done
         revise = now.get("revised") != today.isoformat()
-        points = collect(source, today - timedelta(days=REVISED if revise else AGAIN), today + timedelta(days=1), tz, garmin_here(), taken(tz))
+        points = gather(source, today - timedelta(days=REVISED if revise else AGAIN), today + timedelta(days=1), tz, garmin_here(), taken(tz, device))
         if saved() == who:
-            store(points, tz)
+            store(points, tz, device)
             note(state="collecting", revised=today.isoformat())
     except CantConnect as e:
         note(state="failed", said=e.said)
     except (KeyError, TypeError, ValueError, AttributeError) as e:
-        log.warning("Open Wearables sent something unexpected (%s)", type(e).__name__)
+        log.warning("%s sent something unexpected (%s)", device, type(e).__name__)
         note(state="failed", said="It sent something this version can't read.")
     return False
 
@@ -333,6 +351,6 @@ def watch(stop: threading.Event) -> None:
         try:
             more = step(datetime.now(tz).date(), tz)
         except Exception as e:  # noqa: BLE001 - the database may be down; the rest mustn't be
-            log.warning("fetching from Open Wearables failed (%s)", type(e).__name__)
+            log.warning("fetching from the other watch or ring failed (%s)", type(e).__name__)
             more = False
         looked = 0.0 if more else time.monotonic()

@@ -28,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 
 import alerts
 import garmin_key
+import ultrahuman
 import wearables
 import backup
 import kept
@@ -498,13 +499,18 @@ class SettingsPages:
         on, said = wearables.status()
         now, form = given or wearables.saved(), f"<form method=post action=/settings/wearables>{self._hidden(request)}"
         who = choice("person", "Whose data is it?", [(p["id"], p["name"]) for p in people], "") if people else ""
-        return ("<p>For Oura, Whoop, Polar, Apple Health and others. Stat Check reads them through <a href=https://openwearables.io rel=noreferrer>Open Wearables</a>, "
-                f"a separate free program you run yourself. Connect your device there first.</p><p><b>{esc(said)}</b></p>{form}"
+        ring = now.get("brand") == "ultrahuman"
+        return (f"<p><b>{esc(said)}</b> One of these can be connected at a time.</p><h2>Ultrahuman</h2><p>For the ring and the glucose sensor.</p><ol><li>Open "
+                f"<a href='{ultrahuman.MAKE_ONE}' target=_blank rel=noreferrer>Ultrahuman's developer page</a> and sign in with your Ultrahuman account.</li>"
+                f"<li>Make a Personal API token. Copy it and paste it here.</li></ol>{form}" + text("ring_key", "Ultrahuman key", "", "type=password autocomplete=off maxlength=4000 required")
+                + f"<button name=do value=ring>{'Save the new key' if ring else 'Connect'}</button><small>Tested with Ultrahuman's published example only, so please report anything odd."
+                "</small></form><h2>Other brands</h2><p>For Oura, Whoop, Polar, Apple Health and others. Stat Check reads them through <a href=https://openwearables.io rel=noreferrer>Open Wearables</a>, "
+                f"a separate free program you run yourself. Connect your device there first.</p>{form}"
                 + text("to", "Its address", now.get("to", ""), 'type=url autocomplete=off maxlength=300 required placeholder="http://192.168.1.20:8000"')
                 + text("key", "API key", "", "type=password autocomplete=off maxlength=300",
-                       "One is saved. Leave this empty to keep it." if now.get("key") else "Made there, under Settings, Credentials.")
-                + who + f"<button name=do value=on>{'Save' if on else 'Connect'}</button><small>While a Garmin watch is connected here directly, only glucose, blood "
-                "pressure and weight are taken from Open Wearables. Tested with made-up data only, so please report anything odd.</small></form>"
+                       "One is saved. Leave this empty to keep it." if now.get("key") and not ring else "Made there, under Settings, Credentials.")
+                + who + f"<button name=do value=on>{'Save' if on and not ring else 'Connect'}</button><small>While a Garmin watch is connected here directly, only glucose, blood "
+                "pressure and weight are taken from another device. Tested with made-up data only, so please report anything odd.</small></form>"
                 + (f"{form}<button name=do value=off class=quiet>Disconnect</button><small>What was collected is kept.</small></form>" if on else ""))
 
     def _save_wearables(self, request: Request, f: dict) -> Any:
@@ -514,6 +520,9 @@ class SettingsPages:
             if f.get("do") == "off":
                 wearables.forget()
                 return "/settings?saved=yes"
+            if f.get("do") == "ring":
+                wearables.connect_ring(f.get("ring_key", ""))
+                return "/settings/wearables?works=yes"
             now, to = wearables.saved(), wearables.address(f.get("to", ""))
             # A saved key only goes where it was saved for.
             key = f.get("key", "").strip() or (now.get("key", "") if to == now.get("to") else "")

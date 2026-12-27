@@ -297,3 +297,18 @@ class TestOtherWatches:
         monkeypatch.setenv("STAT_CHECK_DEMO", "yes")
         assert post(browser, "/settings/wearables", do="on", to="http://192.0.2.4", key="k").status_code == 422
         assert not kept.read().get("wearables")
+
+    def test_an_ultrahuman_ring(self, browser, theirs, monkeypatch):
+        import ultrahuman
+
+        def day(ring, _):
+            if ring.key != "good-key":
+                raise wearables.CantConnect("Ultrahuman didn't accept that key.")
+        monkeypatch.setattr(ultrahuman.Ring, "day", day)
+        r = post(browser, "/settings/wearables", do="ring", ring_key="bad-key")
+        assert r.status_code == 422 and "accept that key" in r.text and "bad-key" not in r.text and not kept.read().get("wearables")
+        assert post(browser, "/settings/wearables", do="ring", ring_key="good-key").status_code == 303
+        assert "good-key" not in browser.get("/settings/wearables").text and kept.read()["wearables"]["brand"] == "ultrahuman"
+        # Its key is never offered to an Open Wearables address.
+        assert post(browser, "/settings/wearables", do="on", to="http://192.0.2.4:8000", key="").status_code == 422
+        assert not theirs[0]

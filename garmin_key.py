@@ -251,9 +251,9 @@ def heart_rates(garmin: Garmin, activity: str, tags: dict[str, str]) -> list[tup
 def tags() -> dict[str, str]:
     """The ones already on this watch's data, so a day fetched again is the same row."""
     import db
-    from wearables import DEVICE
+    from wearables import OTHERS
 
-    rows = [r for r in db.select_rows("DailyStats", ["Device", "Database_Name", "restingHeartRate"], since=timedelta(days=FIRST + 2)) if r["Device"] != DEVICE]
+    rows = [r for r in db.select_rows("DailyStats", ["Device", "Database_Name", "restingHeartRate"], since=timedelta(days=FIRST + 2)) if r["Device"] not in OTHERS]
     last = max(rows, key=lambda r: r["time_ns"], default=None)
     if last and last["Device"]:
         return {"Device": last["Device"], "Database_Name": last["Database_Name"] or ""}

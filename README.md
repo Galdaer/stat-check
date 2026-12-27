@@ -67,6 +67,10 @@ The second way runs
 [garmin-grafana](https://github.com/arpanghosh8453/garmin-grafana)'s collector in a container of its own. Garmin doesn't
 offer or support reading data this way, and could stop it.
 
+**Ultrahuman:** make a Personal API token on [Ultrahuman's developer page](https://vision.ultrahuman.com/developer-docs) and paste it
+under **Other watches and rings**. It brings sleep and its stages, HRV, heart rate, steps, skin temperature, VO2 max, and glucose from
+its sensor. It has only been tested with Ultrahuman's published example, so please report anything odd.
+
 **Other watches and rings:** Oura, Whoop, Polar, Apple Health and others come through
 [Open Wearables](https://github.com/the-momentum/open-wearables), a free program you run yourself. Connect your device there,
 then enter its address and an API key under **Other watches and rings**. Stat Check takes the last 90 days, then looks every 10
@@ -74,7 +78,8 @@ minutes. It has only been tested with Open Wearables' made-up data, so please re
 
 - HRV comes in two kinds, RMSSD and SDNN (Apple's). They are kept as separate metrics and never mixed.
 - Readiness needs a sleep score, which Apple Watch doesn't send.
-- While a Garmin watch is connected directly, only glucose, blood pressure and weight are taken from Open Wearables.
+- One of Ultrahuman and Open Wearables can be connected at a time. While a Garmin watch is connected directly, only glucose, blood
+  pressure and weight are taken from them.
 - Blood pressure counts as taken sitting, and only when the cuff also sent a pulse.
 
 It isn't in a release yet. The phone app is separate and isn't in this repository.

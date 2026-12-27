@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py kept.py alerts.py wearables.py garmin_key.py backup.py collector.py demo/generate_demo_data.py api/*.py food/*.py server/*.py ./
+COPY main.py kept.py alerts.py wearables.py garmin_key.py ultrahuman.py backup.py collector.py demo/generate_demo_data.py api/*.py food/*.py server/*.py ./
 COPY api/statcheck ./statcheck
 
 # uid 1000 is also garmin-grafana's appuser, which owns its token files: the
