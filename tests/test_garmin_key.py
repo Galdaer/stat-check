@@ -18,6 +18,7 @@ DAY = date(2026, 3, 10)
 class Answer:
     def __init__(self, body, code=200):
         self.body, self.status_code, self.content = body, code, b"" if body is None else b"x"
+        self.text = body if isinstance(body, str) else ""
 
     def json(self):
         if isinstance(self.body, str):
@@ -36,6 +37,7 @@ class Theirs:
     """Garmin, with one day in it."""
 
     def __init__(self, code=200, key_code=200, **more):
+        self.gives = token(NOW.timestamp() * 9)  # plain text, as Garmin sends it
         self.code, self.key_code, self.asked, self.tokens, self.ended = code, key_code, [], 0, False
         self.has = {
             "/usersummary-service/usersummary/daily": {"wellnessStartTimeGmt": "2026-03-10T05:00:00.0", "totalSteps": 8000, "activeKilocalories": 400,
@@ -57,7 +59,7 @@ class Theirs:
     def post(self, url, headers=None, timeout=None, allow_redirects=True):
         assert url == g.AT + g.TOKEN and headers == {"Authorization": "ApiKey my-key"} and timeout and not allow_redirects
         self.tokens += 1
-        return Answer({"access_token": token(NOW.timestamp() * 9)}, self.key_code)
+        return Answer(self.gives, self.key_code)
 
     def get(self, url, params=None, headers=None, timeout=None, allow_redirects=True, stream=False):
         assert url.startswith(g.AT) and headers["Authorization"].startswith("Bearer h.") and timeout and not allow_redirects
@@ -133,6 +135,15 @@ def test_a_key_garmin_refuses_changes_nothing(home, code):
     assert not g.saved() and g.status() == (False, "Not connected.")
 
 
+@pytest.mark.parametrize("gives", ["", "<html>", '{"access_token": "x"}', "a.b.c"])
+def test_an_answer_that_is_not_a_token_is_not_taken_for_one(home, gives):
+    theirs = Theirs()
+    theirs.gives = gives
+    with pytest.raises(g.CantConnect, match="the way it should"):
+        g.connect("my-key", reach(theirs))
+    assert not g.saved()
+
+
 @pytest.mark.parametrize("key", ["", "  ", "k\u00e9y", "x" * 4001])
 def test_what_cannot_be_a_key(home, key):
     with pytest.raises(g.CantConnect):
@@ -170,6 +181,23 @@ def test_disconnecting_during_a_round_stores_nothing(home, monkeypatch):
     kept.change(garmin_key="my-key", garmin_key_now={"state": "history"})
     g.step(date(2026, 3, 11), reach(Theirs()))
     assert g.status() == (False, "Not connected.")
+
+
+def test_a_night_that_grew_has_one_end(monkeypatch):
+    import db
+
+    monkeypatch.setenv("HEALTH_METRICS_TZ", "America/Chicago")
+    early, late, before = (int(datetime(2026, 3, d, h, tzinfo=timezone.utc).timestamp()) * 10**9 for d, h in ((10, 9), (10, 16), (9, 12)))
+    gone = []
+
+    def rows(name, fields, tags, start_ns, end_ns):
+        assert tags == TAG
+        return [{"time_ns": t} for t in (before, early, late) if start_ns <= t <= end_ns]
+    monkeypatch.setattr(db, "select_rows", rows)
+    monkeypatch.setattr(db, "delete_point", lambda name, at, tags: gone.append((name, at)))
+    monkeypatch.setattr(db, "write_points", lambda *_: None)
+    g.store(reach(Theirs()), {"SleepSummary": [(late, TAG, {})], "SleepWindow": [(late, TAG, {})]}, TAG)
+    assert gone == [("SleepSummary", early), ("SleepWindow", early)]
 
 
 def test_the_key_is_never_logged(home, caplog):

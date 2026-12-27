@@ -91,16 +91,13 @@ class Garmin:
                 r = self._send(self._post, TOKEN, headers={"Authorization": f"ApiKey {self.key}"})
                 if r.status_code in (400, 401, 403, 404):
                     raise CantConnect("Garmin didn't accept that key. It may have expired. Make a new one and paste it here.", SLOWER, True)
+                given = self._check(r, TOKEN).text.strip()  # the token itself, not JSON
                 try:
-                    got = self._check(r, TOKEN).json()
-                    self._token = got["access_token"]
-                    self._until = time.time() + 3600
-                    part = self._token.split(".")[1]
-                    self._until = float(json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))["exp"])
-                except (IndexError, ValueError):
-                    pass  # not in the form expected: ask again in an hour
-                except (KeyError, TypeError, AttributeError):
+                    part = given.split(".")[1]
+                    until = float(json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))["exp"])
+                except (IndexError, KeyError, TypeError, ValueError):
                     raise CantConnect("Garmin didn't answer the way it should.") from None
+                self._token, self._until = given, until
             return self._token
 
     def _ask(self, path: str, asked: Optional[dict] = None, **more: Any) -> Any:
@@ -189,6 +186,10 @@ def collect(garmin: Garmin, first: date, last: date, tag: dict[str, str], now: O
             add("DailyStats", _time(got["wellnessStartTimeGmt"]), fields)
             if "restingHeartRate" in fields:
                 resting[day.isoformat()] = fields["restingHeartRate"]
+        age = garmin.ask(f"/fitnessage-service/fitnessage/v2/{day}")
+        age = (age[0] if age else None) if isinstance(age, list) else age
+        if age:
+            add("FitnessAge", _midnight(day), {k: float(age[k]) for k in ("chronologicalAge", "fitnessAge", "achievableFitnessAge") if age.get(k)})
         day += timedelta(days=1)
 
     hrv = {x["calendarDate"]: x.get("lastNightAvg") for x in (garmin.ask(f"/hrv-service/hrv/daily/{a}/{b}") or {}).get("hrvSummaries") or []}
@@ -213,10 +214,6 @@ def collect(garmin: Garmin, first: date, last: date, tag: dict[str, str], now: O
         for kind, name in (("generic", "VO2_max_value"), ("cycling", "VO2_max_value_cycling")):
             if (one := x.get(kind)) and one.get("vo2MaxPreciseValue"):
                 add("VO2_Max", _midnight(date.fromisoformat(one["calendarDate"][:10])), {name: float(one["vo2MaxPreciseValue"])})
-    age = garmin.ask(f"/fitnessage-service/fitnessage/v2/{b}")
-    age = (age[0] if age else None) if isinstance(age, list) else age
-    if age:
-        add("FitnessAge", _midnight(last), {k: float(age[k]) for k in ("chronologicalAge", "fitnessAge", "achievableFitnessAge") if age.get(k)})
     for x in garmin.ask(f"/weight-service/weight/all/{a}/{b}") or []:
         if x.get("timestampGMT"):
             add("BodyComposition", _time(x["timestampGMT"]), _some(WEIGHED, x), Frequency="Intraday", SourceType=str(x.get("sourceType") or "Unknown"))
@@ -266,6 +263,14 @@ def tags() -> dict[str, str]:
 def store(garmin: Garmin, points: Points, tag: dict[str, str]) -> None:
     import db
 
+    tz = ZoneInfo(os.environ.get("HEALTH_METRICS_TZ") or "UTC")
+    for name, field in (("SleepSummary", "sleepTimeSeconds"), ("SleepWindow", "seconds")):
+        for end, _, _ in points.get(name, []):
+            # A night fetched before it was over comes again, longer. Its first end must go, or the day has two.
+            morning = datetime.combine(datetime.fromtimestamp(end // 10**9, tz).date(), datetime.min.time(), tz)
+            for old in db.select_rows(name, [field], tags=tag, start_ns=_ns(morning), end_ns=_ns(morning + timedelta(days=1)) - 1):
+                if old["time_ns"] != end:
+                    db.delete_point(name, old["time_ns"], tag)
     for name, rows in points.items():
         db.write_points(name, rows)
     for _, activity_tags, _ in points.get("ActivitySummary", []):
