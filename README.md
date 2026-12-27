@@ -70,7 +70,7 @@ what to connect, and you can skip any of them. **Look around with made-up data**
 - **Update** in the same folder with `docker compose pull`, then `docker compose up -d`. Back up first.
 - To remove it **and all its data**: `docker compose down -v` in that folder.
 
-This install is new in 0.6.0, so please report anything odd. Already running garmin-grafana? Add Stat Check
+This install is still new, so please report anything odd. Already running garmin-grafana? Add Stat Check
 [beside it](docs/GARMIN_GRAFANA.md) instead.
 
 ## Connect your watch, ring or scale
