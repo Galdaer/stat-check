@@ -175,6 +175,7 @@ _service = NutritionService(
     burned=lambda since: day_totals.burn_rows(since, LOCAL_TZ),
     announce=butler if HA_URL and HA_TOKEN and HA_SAY_SCRIPT else None,
     wake=_wake_claude, awake=lambda: _keys.ready("claude"), logo_key=lambda: _keys.get("logos")["key"], checkin_write=_copy_checkin,
+    sensor=day_totals.has_glucose,
 )
 if os.environ.get("KROGER_CART_URL") and os.environ.get("KROGER_CART_KEY"):
     _service.cart = lambda items, modality: fill_cart(os.environ["KROGER_CART_URL"], os.environ["KROGER_CART_KEY"], items, modality)
@@ -800,6 +801,109 @@ def checkins(days: int = Query(14, ge=1, le=90)) -> dict:
 @app.put("/api/checkin")
 def set_checkin(body: CheckinIn) -> dict:
     return run(get_service().set_checkin, body.model_dump())
+
+# Health records: a record only, see nutrition_records.py --------------------
+class MedicineIn(BaseModel):
+    name: str = Field(max_length=200)
+    how: str = Field("", max_length=400)
+    since: Optional[str] = Field(None, max_length=10)
+    as_needed: bool = False
+
+
+class TookIn(BaseModel):
+    taken: bool
+    day: Optional[str] = Field(None, max_length=10)
+
+
+class StoppedIn(BaseModel):
+    stopped: bool
+
+
+class SymptomIn(BaseModel):
+    what: str = Field(max_length=200)
+    how_bad: int
+    day: Optional[str] = Field(None, max_length=10)
+    note: str = Field("", max_length=600)
+    key: str = Field(min_length=8, max_length=64)
+
+
+class LabIn(BaseModel):
+    test: str = Field(max_length=200)
+    value: float
+    unit: str = Field("", max_length=60)
+    low: Optional[float] = None
+    high: Optional[float] = None
+    day: Optional[str] = Field(None, max_length=10)
+    key: str = Field(min_length=8, max_length=64)
+
+
+class GlucoseIn(BaseModel):
+    value: float
+    mmol: bool = False
+    at: Optional[str] = Field(None, max_length=40)
+    moment: str = Field("other", max_length=10)
+    key: str = Field(min_length=8, max_length=64)
+
+
+class RangeIn(BaseModel):
+    low: Optional[float] = None
+    high: Optional[float] = None
+    mmol: bool = False
+
+
+@app.put("/api/records/range")
+def set_glucose_range(body: RangeIn) -> dict:
+    return run(get_service().records.set_range, body.low, body.high, body.mmol)
+
+
+@app.get("/api/records")
+def records() -> dict:
+    return run(get_service().records.all)
+
+
+@app.post("/api/records/medicines")
+def add_medicine(body: MedicineIn) -> dict:
+    return run(get_service().records.save_medicine, body.name, body.how, body.since, None, body.as_needed)
+
+
+@app.put("/api/records/medicines/{medicine_id}")
+def change_medicine(medicine_id: int, body: MedicineIn) -> dict:
+    return run(get_service().records.save_medicine, body.name, body.how, body.since, medicine_id, body.as_needed)
+
+
+@app.put("/api/records/medicines/{medicine_id}/taken")
+def took_medicine(medicine_id: int, body: TookIn) -> dict:
+    return run(get_service().records.took, medicine_id, body.taken, body.day)
+
+
+@app.put("/api/records/medicines/{medicine_id}/stopped")
+def stop_medicine(medicine_id: int, body: StoppedIn) -> dict:
+    return run(get_service().records.stop_medicine, medicine_id, not body.stopped)
+
+
+@app.post("/api/records/symptoms")
+def add_symptom(body: SymptomIn) -> dict:
+    return run(get_service().records.add_symptom, body.what, body.how_bad, body.day, body.note, body.key)
+
+
+@app.post("/api/records/labs")
+def add_lab(body: LabIn) -> dict:
+    return run(get_service().records.add_lab, body.test, body.value, body.unit, body.low, body.high, body.day, body.key)
+
+
+@app.post("/api/records/glucose")
+def add_glucose(body: GlucoseIn) -> dict:
+    return run(get_service().records.add_glucose, body.value, body.mmol, body.at, body.moment, body.key)
+
+
+@app.delete("/api/records/{kind}/{entry_id}")
+def drop_record(kind: str, entry_id: int) -> dict:
+    return run(get_service().records.drop, kind, entry_id)
+
+
+@app.post("/api/records/{kind}/{entry_id}/back")
+def bring_back_record(kind: str, entry_id: int) -> dict:
+    return run(get_service().records.drop, kind, entry_id, True)
 
 
 # Keys for Tandoor, Kroger, USDA and Claude. Never returned, only whether each is set.

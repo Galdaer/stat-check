@@ -7,6 +7,8 @@ updates:
     groups:
       python:
         patterns: ["*"]
+    ignore:  # goes with garmin-grafana's collector, whose sign-in files it reads
+      - dependency-name: garminconnect
   - package-ecosystem: docker
     directories: ["/", "/mcp"]
     schedule:

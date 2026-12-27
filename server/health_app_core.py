@@ -564,6 +564,15 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
         rhr=lambda: nightly("rhr"), hrv=lambda: nightly("hrv"), mornings=mornings, pressure=pressure, scale=scale,
         workouts=lambda: stat("GET", "/health-workouts", {"days": 30}, None)["workouts"])}
 
+def records_screen(stat: Callable, food: Callable, now: datetime) -> dict:
+    """What they keep by hand, with a sensor's glucose and the night's skin
+    temperature beside it. Each part can be missing on its own."""
+    kept = together(records=lambda: food("GET", "/api/records", None, None))
+    own = kept["records"].get("range") or {}  # their care team's, or the published one
+    return {"today": now.date().isoformat(), **kept, **together(
+        sensor=lambda: stat("GET", "/health-glucose", {"days": 14, **{k: own[k] for k in ("low", "high") if k in own}}, None),
+        skin=lambda: {"points": points_of(stat, "avgSkinTempDeviationC", HEART_DAYS)})}
+
 
 def delete_reading(stat: Callable, posture: str, timestamp: str) -> dict:
     """Delete one reading, but only if it is still the newest of its posture:

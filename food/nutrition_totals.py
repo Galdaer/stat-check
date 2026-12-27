@@ -65,6 +65,11 @@ def _since(measurement: str, columns: list[str], since: date) -> list[tuple[date
             for r in db.select_rows(measurement, columns, start_ns=start)]
 
 
+def has_glucose(since: date) -> bool:
+    """Whether a glucose sensor sent anything since then."""
+    return bool(_since("Glucose", ["mg_dl"], since))
+
+
 # The weight table every other source shares, in its names and units: grams, percent, kcal.
 COMPOSITION = {"body_fat_pct": "bodyFat", "body_water_pct": "bodyWater", "muscle_mass_lb": "muscleMass", "bone_mass_lb": "boneMass",
                "bmi": "bmi", "visceral_fat": "visceralFat", "bmr_kcal": "bmr"}

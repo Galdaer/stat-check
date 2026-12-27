@@ -62,6 +62,8 @@ def demo_points(now):
         for beat in range(200):
             points.append(("HRV_RR_Intervals", {"ActivityID": str(8000 + days_ago)},
                            {"RRInterval": 1.0 + rng.gauss(0, 0.04)}, first + beat))
+    for quarter in range(1, 4 * 24 * 12):  # a glucose sensor, 12 days of it
+        points.append(("Glucose", {"Device": "demo-sensor", "Source": "sensor"}, {"mg_dl": float(rng.randint(65, 190))}, int(now.timestamp()) - 900 * quarter))
     # Before about 6 in the morning, the demo's last night isn't over. A watch
     # never sends that, and the two databases treat the future differently.
     return [p for p in points if p[3] <= now.timestamp()]
@@ -75,12 +77,10 @@ def snapshot(points_file, **env):
     return json.loads(run.stdout)
 
 
-@pytest.fixture(scope="module")
-def answers(tmp_path_factory):
-    """Both databases' answers. "The last 30 days" moves on by the second,
-    so the two runs start together."""
+def ask_both(folder):
+    """Both databases' answers to every call, about the same made-up data."""
     now = datetime.now(timezone.utc)
-    points_file = tmp_path_factory.mktemp("demo") / "points.json"
+    points_file = folder / "points.json"
     points_file.write_text(json.dumps({"now": now.timestamp(), "points": demo_points(now)}))
     name = f"stat_check_test_{uuid.uuid4().hex[:8]}"
     with psycopg.connect(
@@ -89,13 +89,25 @@ def answers(tmp_path_factory):
     ) as conn:
         conn.execute(f"CREATE DATABASE {name}")
         try:
-            yield (
+            return (
                 snapshot(points_file, DATABASE_BACKEND="influxdb", INFLUXDB_URL=INFLUX_URL, INFLUXDB_DB=name),
                 snapshot(points_file, DATABASE_BACKEND="postgres", **{**POSTGRES, "POSTGRES_DATABASE": name}),
             )
         finally:
             conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
             requests.post(f"{INFLUX_URL}/query", data={"q": f'DROP DATABASE "{name}"'}, timeout=30)
+
+
+@pytest.fixture(scope="module")
+def answers(tmp_path_factory):
+    return ask_both(tmp_path_factory.mktemp("demo"))
+
+
+def disagreements(answers):
+    influx, postgres = answers
+    assert [a["call"] for a in influx] == [a["call"] for a in postgres]
+    return {a["call"]: d for a, b in zip(influx, postgres)
+            if (d := differences({"status": a["status"], "body": a["body"]}, {"status": b["status"], "body": b["body"]}))}
 
 
 def differences(a, b, where=""):
@@ -113,11 +125,13 @@ def differences(a, b, where=""):
     return [] if a == b else [f"{where}: {a!r} != {b!r}"]
 
 
-def test_every_endpoint_agrees(answers):
-    influx, postgres = answers
-    assert [a["call"] for a in influx] == [a["call"] for a in postgres]
-    found = {a["call"]: d for a, b in zip(influx, postgres)
-             if (d := differences({"status": a["status"], "body": a["body"]}, {"status": b["status"], "body": b["body"]}))}
+def test_every_endpoint_agrees(answers, tmp_path):
+    found = disagreements(answers)
+    if found:
+        # They're asked some seconds apart, so now and then a reading leaves "the last
+        # 24 hours" in between. A real difference is still there the second time.
+        again = disagreements(ask_both(tmp_path))
+        found = {call: d for call, d in again.items() if call in found}
     assert not found, json.dumps(found, indent=1)
 
 

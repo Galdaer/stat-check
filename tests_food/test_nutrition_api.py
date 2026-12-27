@@ -361,6 +361,10 @@ class FakeFdc:
 class MemoryStore:
     """Just enough of PostgresStore, in memory."""
 
+    def _one(self, sql, params=()):  # health records: tests_db has the real thing
+        assert "glucose_readings" in sql
+        return None
+
     def __init__(self):
         self.foods, self.recipes, self.batches, self.log = {}, {}, {}, {}
         self.retention, self.marks, self.codes = {}, {}, {}

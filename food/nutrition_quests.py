@@ -84,8 +84,9 @@ def _quest(kind: str, key: str, goal: float, was: Optional[float], floor: Option
 
 
 def choose(day: Optional[list[dict]], kcal_target: Optional[float], gaining: bool, water_oz: Optional[float],
-           recent: Iterable[str] = (), units: str = "us") -> list[dict]:
-    """day: the last full day as _assessed gives it, None without one."""
+           recent: Iterable[str] = (), units: str = "us", glucose: bool = False) -> list[dict]:
+    """day: the last full day as _assessed gives it, None without one.
+    glucose: they track it, so no quest ever pushes less sugar."""
     got = {n["key"]: n for n in day or []}
     kcal = got["energy_kcal"]["amount"] if "energy_kcal" in got else None
     out: list[dict] = []
@@ -96,6 +97,8 @@ def choose(day: Optional[list[dict]], kcal_target: Optional[float], gaining: boo
     floor = round(HELD_UP * min(kcal, kcal_target or kcal)) if kcal else None
     limits = []
     for key, step in LIMIT_STEPS.items():
+        if glucose and key == "added_sugars_g":
+            continue
         n = got.get(key)
         most = (n or {}).get("risk_reduction_level")
         if n is None or not most or n["coverage"] < MIN_COVERAGE:

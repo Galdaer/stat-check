@@ -20,6 +20,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Iterable, Optional
 
+import nutrition_records as records
+
 _SCHEMA_LOCK = threading.Lock()
 
 SCHEMA = """
@@ -311,11 +313,13 @@ CREATE TABLE IF NOT EXISTS morning_checkin (
 );
 """
 
+SCHEMA += records.SCHEMA
+
 # Whose records these are. One person per install for now, so it is always 1
 # and nothing filters on it yet. A second person also needs these tables' keys
 # (a day, a setting's name) to include it.
 PERSONAL = ("intake_log", "suggestion_prefs", "day_marks", "quests", "quest_rewards", "weight_goal", "weigh_ins", "water_log",
-            "supplements", "supplement_log", "food_settings", "butler_messages", "morning_checkin")
+            "supplements", "supplement_log", "food_settings", "butler_messages", "morning_checkin", *records.TABLES)
 # The home's, or the same for everybody.
 SHARED = ("foods", "recipes", "recipe_ingredients", "batches", "barcodes", "book", "shopping_list", "saved_keys",
           "retention_codes", "restaurant_charts", "restaurant_logos")

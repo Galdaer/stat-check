@@ -70,6 +70,7 @@ from nutrition_suggest import CONDIMENT, SNACKS, _label, build, labels, never_ma
 from tandoor_client import TandoorError
 from tandoor_client import find as tandoor_find
 from tandoor_client import get as tandoor_get
+from nutrition_records import Records
 from nutrition_voice import (
     left_phrase,
     logged_speech,
@@ -137,7 +138,8 @@ class NutritionService:
                  announce: Optional[Callable[[str], None]] = None,
                  wake: Optional[Callable[[], str]] = None, awake: Callable[[], bool] = lambda: False,
                  logo_key: Callable[[], str] = lambda: "",
-                 checkin_write: Optional[Callable[[date, Optional[str]], None]] = None):
+                 checkin_write: Optional[Callable[[date, Optional[str]], None]] = None,
+                 sensor: Optional[Callable[[date], bool]] = None):
         self.store = store
         self.fdc = fdc
         self.totals_write = totals_write
@@ -160,6 +162,8 @@ class NutritionService:
         self._reading: dict[bool, threading.Thread] = {}
         self._matcher: Optional[matching.Matcher] = None
         self._diet_edits = 0  # so ideas begun before a change of diet aren't kept
+        self.records = Records(store, today)
+        self.sensor = sensor  # whether a glucose sensor sent anything since a day; None = not set up
         self._checking = False  # quests are being brought up to date
         self._scale_cache: Optional[tuple[float, list[dict]]] = None  # (good until, rows)
         self._scale_ok = True
@@ -1247,7 +1251,18 @@ class NutritionService:
         goal = self.get_goal()
         plan, kind = goal["plan"] or {}, (goal["goal"] or {}).get("kind")
         recent = [q["key"] for q in self.store.quests(d - timedelta(days=2), d - timedelta(days=1)) if q["kind"] == "reach"]
-        return questing.choose(day, plan.get("calories"), kind == "gain", self._water_goal()["goal_ml"] / ML_PER_OZ, recent, self._units())
+        return questing.choose(day, plan.get("calories"), kind == "gain", self._water_goal()["goal_ml"] / ML_PER_OZ, recent, self._units(),
+                               glucose=self._tracks_glucose(d))
+
+    def _tracks_glucose(self, d: date) -> bool:
+        """Then no quest asks for less sugar: that is for them and their care team."""
+        if self.records.tracks_glucose():
+            return True
+        try:
+            return self.sensor is not None and self.sensor(d - timedelta(days=30))
+        except Exception:  # noqa: BLE001 - not knowing is treated as tracking it
+            log.warning("couldn't look for glucose readings")
+            return True
 
     def _judge(self) -> list[dict]:
         """Bring today's quests and the last few days' up to date. Returns the

@@ -140,6 +140,17 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
   ([O'Driscoll et al. 2020](https://doi.org/10.1136/bjsports-2018-099643)). They
   are listed, and never added to food targets.
 
+## Glucose
+
+`/health-glucose` reads a sensor's numbers and never says what to eat or take. Use the sensor's own app for alarms and treatment.
+
+- **Your range comes from you.** People with diabetes usually have one from their care team, and it differs in pregnancy. Until one is
+  given, it uses 70 to 180 mg/dL, the international consensus target for people with diabetes ([Battelino et al. 2019](https://doi.org/10.2337/dci19-0028)).
+- **Time in range** appears once 70% of the days asked about are covered, from the same consensus. Each quarter hour counts once, so a
+  sensor that sends more often doesn't weigh more.
+- **70 to 140 is shown as well,** because 153 healthy people without diabetes spent a median 96% of the time there
+  ([Shah et al. 2019](https://doi.org/10.1210/jc.2018-02763)). It describes them and isn't a target.
+
 ## Weight goal
 
 `POST /health-weight-goal` and `GET /health-calories-burned` share the rules in
@@ -199,6 +210,7 @@ It's for healthy adults. It won't set a goal to lose weight from or to an underw
 | `GET /health-body-battery-cycle` | Overnight Body Battery charge rate vs daytime drain rate |
 | `GET /health-body-battery-now` | The newest synced Body Battery level and its time |
 | `GET /health-body-battery-history` | Body Battery through the last hours (24 by default, up to 168), one reading per quarter hour |
+| `GET /health-glucose` | A glucose sensor's newest day, each day's average, lowest and highest, and time in range. `low` and `high` set your own range |
 | `GET /health-workouts` | Recorded workouts, newest first: kind, length, distance, heart rate and the device's estimate of calories |
 | `GET /health-sleep-night` | The latest night in detail: score, stages in order, and Garmin's rating of each part of the score if the optional extractor stored it. `unscored=true` also accepts a night from a device that gives no score |
 | `GET /health-calories-burned` | Calories burned on each of the last 7 days and today so far, against your average over 28 full days |

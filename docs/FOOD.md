@@ -82,3 +82,15 @@ Choose this before you log anything: nothing is moved between databases.
 ```bash
 python -m pytest -q tests_food
 ```
+
+## Health records
+
+The food service also keeps what someone writes down about their health: medicines, symptoms, blood tests and finger-stick glucose. They're
+included in the backup.
+
+- **Medicines** count as taken every day unless marked otherwise. One that's only for when it's needed is never counted.
+- **Blood tests** are set beside the range the lab printed, and nothing else.
+- **Glucose** uses the range the person's care team gave them, or the published one until they enter it. See [Glucose](ANALYTICS.md#glucose).
+  Someone who tracks it is never given a quest to eat less sugar.
+
+It never advises on a dose, a medicine or what to eat for a reading. The routes are under `/api/records`.

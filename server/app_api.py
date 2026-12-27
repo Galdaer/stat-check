@@ -138,6 +138,41 @@ def log() -> dict:
 def morning() -> dict:
     return core.morning(stat, food, now())
 
+@app.get("/api/records")
+def records() -> dict:
+    return core.records_screen(stat, food, now())
+
+
+# The food service checks what is in each of these.
+@app.post("/api/records/{kind}")
+def add_record(kind: Literal["medicines", "symptoms", "labs", "glucose"], body: dict) -> dict:
+    return change(food, "POST", f"/api/records/{kind}", None, body)
+
+
+@app.put("/api/records/range")
+def set_glucose_range(body: dict) -> dict:
+    return change(food, "PUT", "/api/records/range", None, body)
+
+
+@app.put("/api/records/medicines/{medicine_id}")
+def change_medicine(medicine_id: int, body: dict) -> dict:
+    return change(food, "PUT", f"/api/records/medicines/{medicine_id}", None, body)
+
+
+@app.put("/api/records/medicines/{medicine_id}/{what}")
+def mark_medicine(medicine_id: int, what: Literal["taken", "stopped"], body: dict) -> dict:
+    return change(food, "PUT", f"/api/records/medicines/{medicine_id}/{what}", None, body)
+
+
+@app.delete("/api/records/{kind}/{entry_id}")
+def drop_record(kind: Literal["symptoms", "labs", "glucose"], entry_id: int) -> dict:
+    return change(food, "DELETE", f"/api/records/{kind}/{entry_id}", None, None)
+
+
+@app.post("/api/records/{kind}/{entry_id}/back")
+def bring_back_record(kind: Literal["symptoms", "labs", "glucose"], entry_id: int) -> dict:
+    return change(food, "POST", f"/api/records/{kind}/{entry_id}/back", None, None)
+
 
 class NoteToClaudeIn(BaseModel):
     key: str = Field(min_length=8, max_length=80)
