@@ -2,14 +2,17 @@
 # and garmin-grafana's collector for a Garmin watch.
 # Nothing to fill in. See "Start here" in the README.
 #
+# This file is all you need: it downloads the published version. To stay on one,
+# put a line like STAT_CHECK_VERSION=0.6.0 in a file named .env beside it.
+# To build from source instead, add -f install/build.yml. See CONTRIBUTING.md.
+#
 # Already running garmin-grafana? Use docker-compose.yml in the folder above
 # instead, which shares its database.
 name: stat-check
 services:
   # Gets the others ready, then stops: makes the database's password once.
   first-start:
-    image: stat-check
-    build: ..
+    image: ghcr.io/galdaer/stat-check-api:${STAT_CHECK_VERSION:-latest}
     command: ["python", "main.py", "keys"]
     environment:
       POSTGRES_PASSWORD_FILE: /db/password
@@ -38,8 +41,7 @@ services:
       retries: 30
 
   stat-check:
-    image: stat-check
-    build: ..
+    image: ghcr.io/galdaer/stat-check-api:${STAT_CHECK_VERSION:-latest}
     restart: unless-stopped
     depends_on:
       database:

@@ -25,7 +25,13 @@ You need Stat Check running from `install/compose.yml`, and a private secure
 address from [Tailscale](SECURE_ADDRESS.md#private-network-tailscale), because
 Oura and Withings only send you back to an `https://` address.
 
-1. In the `install/open-wearables` folder, run this with your own address:
+1. Get Stat Check's files, which this part needs:
+
+   ```bash
+   git clone https://github.com/Galdaer/stat-check.git stat-check-files && cd stat-check-files/install/open-wearables
+   ```
+
+2. In that folder, run this with your own address:
 
    ```bash
    sh setup.sh https://my-server.tail1234.ts.net
@@ -33,13 +39,13 @@ Oura and Withings only send you back to an `https://` address.
 
    It makes the passwords and shows the one you sign in with. That is also kept in
    the `.env` file it writes there.
-2. Start it. The first time downloads about 900 MB.
+3. Start it. The first time downloads about 900 MB.
 
    ```bash
    docker compose up -d
    ```
 
-3. Give it two addresses on your private network:
+4. Give it two addresses on your private network:
 
    ```bash
    sudo tailscale serve --bg --https=8443 8020
@@ -49,7 +55,7 @@ Oura and Withings only send you back to an `https://` address.
    sudo tailscale serve --bg --https=8444 8021
    ```
 
-4. Open `https://my-server.tail1234.ts.net:8444` with your own name in it, and sign in as
+5. Open `https://my-server.tail1234.ts.net:8444` with your own name in it, and sign in as
    `me@example.com`.
 
 Use `serve`, not `funnel`: `funnel` puts it on the open internet.

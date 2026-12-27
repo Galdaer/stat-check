@@ -2,6 +2,8 @@ name: release
 # On a version tag (v1.2.3): check the tag, run every test, then build the API
 # image (also used by the R-R extractor) and the MCP image for amd64 and arm64
 # and push them to GitHub's container registry as :1.2.3, :1.2 and :latest.
+# Last, the install file is attached to a draft release, for its notes to be
+# written and published by hand. The README links to the newest one's.
 # To retry a failed release by hand, run this workflow on the tag.
 on:
   push:
@@ -71,3 +73,17 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  install-file:
+    needs: images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Stat Check ${TAG#v}" --notes ""
+          gh release upload "$TAG" install/compose.yml --clobber

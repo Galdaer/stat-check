@@ -40,22 +40,22 @@ You can also give it bigger jobs: a summary for your doctor, a Sunday review, or
 
 ## Start here
 
-You need Docker with Compose and Git. Get the latest release:
+You need Docker with Compose. Make a folder for it and download the install file there:
 
 ```bash
-git clone --branch v0.6.0 https://github.com/Galdaer/stat-check.git && cd stat-check
+mkdir stat-check && cd stat-check && curl -fLO https://github.com/Galdaer/stat-check/releases/latest/download/compose.yml
 ```
 
-Then start it:
+Then start it. The first time downloads about 400 MB:
 
 ```bash
-docker compose -f install/compose.yml up -d --build
+docker compose up -d
 ```
 
-The first start builds it, which takes a few minutes. Then read the setup code from its log:
+Read the setup code from its log:
 
 ```bash
-docker compose -f install/compose.yml logs stat-check | grep "enter this code"
+docker compose logs stat-check | grep "enter this code"
 ```
 
 Open `http://127.0.0.1:8018/setup` on the same computer and enter it. The pages after that ask who you are, what you eat and
@@ -67,7 +67,8 @@ what to connect, and you can skip any of them. **Look around with made-up data**
   watch, and the same page puts it back, also on another computer. Your password, saved keys and Garmin sign-in aren't in it. The file
   holds health information and isn't locked, so keep it somewhere private, and not only on the same computer.
 - **Delete everything** is on the same settings menu.
-- To remove it **and all its data**: `docker compose -f install/compose.yml down -v`.
+- **Update** in the same folder with `docker compose pull`, then `docker compose up -d`. Back up first.
+- To remove it **and all its data**: `docker compose down -v` in that folder.
 
 This install is new in 0.6.0, so please report anything odd. Already running garmin-grafana? Add Stat Check
 [beside it](docs/GARMIN_GRAFANA.md) instead.

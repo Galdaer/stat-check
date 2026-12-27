@@ -1,5 +1,6 @@
 """install/compose.yml, with nothing filled in: it makes its own passwords, keeps
 them, and the made-up data comes and goes without touching what is real. Needs Docker."""
+import json
 import os
 import subprocess
 import time
@@ -14,7 +15,7 @@ NAME = "stat-check-test-" + uuid.uuid4().hex[:8]
 
 def compose(*args, ok=True):
     # No port of this computer's is used: everything is asked from inside.
-    run = subprocess.run(["docker", "compose", "-p", NAME, "-f", str(HERE / "compose.yml"), "-f", "-", *args], input="""
+    run = subprocess.run(["docker", "compose", "-p", NAME, "-f", str(HERE / "compose.yml"), "-f", str(HERE / "build.yml"), "-f", "-", *args], input="""
 services:
   first-start: {image: %s}
   stat-check: {image: %s, ports: !reset [], environment: {RESTAURANT_CHARTS: "off"}}
@@ -69,6 +70,16 @@ def installed():
     finally:
         compose("down", "-v", ok=False)
         subprocess.run(["docker", "rmi", NAME], capture_output=True)
+
+
+def test_the_file_alone_downloads_the_published_version(tmp_path):
+    (tmp_path / "compose.yml").write_bytes((HERE / "compose.yml").read_bytes())
+    for version, wanted in ({}, "latest"), ({"STAT_CHECK_VERSION": "0.6.0"}, "0.6.0"):
+        run = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=tmp_path, capture_output=True, text=True,
+                             env={**{k: v for k, v in os.environ.items() if k != "STAT_CHECK_VERSION"}, **version})
+        services = json.loads(run.stdout)["services"]
+        assert not any("build" in s for s in services.values())
+        assert {services[s]["image"] for s in ("first-start", "stat-check")} == {f"ghcr.io/galdaer/stat-check-api:{wanted}"}
 
 
 def test_nobody_else_can_read_the_key(installed):

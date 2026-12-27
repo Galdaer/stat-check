@@ -47,6 +47,12 @@ python -m pytest -q tests_food
 python -m pytest -q tests_server
 ```
 
+To try your changes in the full install, build it from this folder instead of downloading it:
+
+```bash
+docker compose -f install/compose.yml -f install/build.yml up -d --build
+```
+
 This one builds the image and starts all of it, with food and the app server on:
 
 ```bash

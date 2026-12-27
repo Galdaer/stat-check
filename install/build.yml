@@ -1,0 +1,5 @@
+# Builds Stat Check from this folder's source instead of downloading it:
+# docker compose -f install/compose.yml -f install/build.yml up -d --build
+services:
+  first-start: {image: stat-check, build: ..}
+  stat-check: {image: stat-check, build: ..}
