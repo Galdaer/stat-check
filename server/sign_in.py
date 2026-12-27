@@ -79,6 +79,7 @@ class SignIn:
         self._halfway: dict[str, tuple] = {}  # ticket -> (account, name, what it's for, until)
         self._lock = threading.Lock()
         self.setup_code = ""
+        self._known, self._asking = False, threading.Lock()  # whether there is an account yet
         self.router = APIRouter()
         for path, method, fn in (("/setup", "GET", self.setup_page), ("/setup", "POST", self.setup), ("/setup/second-step", "POST", self.setup_second),
                                  ("/api/oidc/second-step", "POST", self.second),
@@ -109,12 +110,22 @@ class SignIn:
 
     def announce(self) -> None:
         """Until there is an account, the log holds the code that makes one."""
+        self.setup_code, self._known = "", False
         try:
-            if not self.accounts.exists():
+            exists, self._known = self.accounts.exists(), True
+            if not exists:
                 self.setup_code = "-".join(secrets.token_hex(3) for _ in range(3))
                 log.warning("No account yet. Open /setup and enter this code: %s", self.setup_code)
         except Unavailable:
-            log.warning("The database didn't answer, so setup can't start yet. Restart this once it's up.")
+            log.warning("The database didn't answer yet. Setup will look again when it's opened.")
+
+    def _not_yet(self) -> Optional[Response]:
+        """A page to show while it isn't known whether there is an account:
+        after a power cut, this can be up before the database is."""
+        with self._asking:
+            if not self._known:
+                self.announce()
+            return None if self._known else _page("Not ready yet", "<p>The database didn't answer. Try again in a minute.</p>", 503)
 
     # the first account ------------------------------------------------------
     def _setup_form(self, message: str = "", status: int = 200) -> Response:
@@ -127,12 +138,14 @@ class SignIn:
 <button>Create account</button></form>""", status)
 
     def setup_page(self) -> Response:
+        if wait := self._not_yet():
+            return wait
         return self._setup_form() if self.setup_code else _page("Already set up", "<p>Open the app to sign in.</p>", 404)
 
     async def setup(self, request: Request) -> Response:
         f, address = await _form(request), self.address(request)
         if not self.setup_code:
-            return self.setup_page()
+            return await run_in_threadpool(self.setup_page)
         if not self.throttle.take(address):
             return self._setup_form(self.BUSY, 429)
         if not hmac.compare_digest(f.get("code", "").strip().lower().encode(), self.setup_code.encode()):
@@ -217,6 +230,8 @@ phone also asks for the code it shows, so a stolen password isn't enough.</p>{pi
         q, why = self._asked(dict(request.query_params))
         if why:
             return _page("Can't sign in", _wrong(why), 400)
+        if wait := self._not_yet():
+            return wait
         if self.setup_code:
             return _page("Not set up yet", "<p>Open <a href=/setup>setup</a> first to make your account.</p>", 409)
         return self._sign_in_form(q)

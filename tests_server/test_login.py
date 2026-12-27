@@ -89,6 +89,21 @@ def ask(app, access, path="/app/api/devices", method="GET", **kw):
 
 
 class TestSetup:
+    def test_a_database_that_was_slow_to_start_doesnt_need_a_restart(self, app, api, monkeypatch):
+        """After a power cut, this can be up before the database is."""
+        def down():
+            raise accounts_mod.Unavailable("OperationalError")
+        with monkeypatch.context() as m:
+            m.setattr(api.accounts, "_connect", down)
+            api.login.announce()
+            for r in (app.get("/setup"), app.post("/setup", data={"code": ""}), app.get("/api/oidc/authorization", params=ASK)):
+                assert r.status_code == 503 and "Already set up" not in r.text
+        assert app.get("/setup").status_code == 200
+        r = app.post("/setup", data={"code": api.login.setup_code, "name": NAME, "password": PASSWORD, "again": PASSWORD})
+        assert r.status_code == 200
+        api.login.announce()
+        assert app.get("/setup").status_code == 404
+
     def test_only_with_the_code_and_only_once(self, app, api):
         form = {"name": NAME, "password": PASSWORD, "again": PASSWORD}
         assert app.get("/setup").status_code == 200

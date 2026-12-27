@@ -19,14 +19,19 @@ def running():
     docker("build", "-q", "-t", RUN, str(ROOT))
     docker("network", "create", RUN)
     try:
-        docker("run", "-d", "--name", RUN + "-db", "--network", RUN, "--network-alias", "food-db",
-               "-e", "POSTGRES_USER=nutrition", "-e", "POSTGRES_PASSWORD=t", "postgres:16-alpine")
         docker("run", "-d", "--name", RUN, "--network", RUN, "-e", "STAT_CHECK_PARTS=app", "-e", "FOOD_DB_PASSWORD=t",
                "-e", "FOOD_SECRET_KEY=only-for-tests", "-e", "RESTAURANT_CHARTS=off", "--restart", "unless-stopped", RUN)
         until = time.monotonic() + 120
         while subprocess.run(["docker", "exec", RUN, "python", "main.py", "check"], capture_output=True).returncode:
             assert time.monotonic() < until, subprocess.run(["docker", "logs", RUN], capture_output=True, text=True).stderr[-3000:]
             time.sleep(2)
+        # The database comes last, as it can after a power cut.
+        assert status(RUN, 8018, "/setup") == "503"
+        docker("run", "-d", "--name", RUN + "-db", "--network", RUN, "--network-alias", "food-db",
+               "-e", "POSTGRES_USER=nutrition", "-e", "POSTGRES_PASSWORD=t", "postgres:16-alpine")
+        while status(RUN, 8018, "/setup") != "200":
+            assert time.monotonic() < until, "setup never opened"
+            time.sleep(1)
         yield RUN
     finally:
         docker("rm", "-f", "-v", RUN, RUN + "-db", check=False)

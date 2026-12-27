@@ -32,7 +32,8 @@ and changes at each restart.
 ## Keep it off the open internet
 
 This server holds health data. After installing, it only answers on the computer
-it runs on. To reach it from your phone, in order of preference:
+it runs on. [SECURE_ADDRESS.md](SECURE_ADDRESS.md) has the steps for reaching it
+from your phone. In order of preference:
 
 1. **A private network, such as Tailscale (recommended).** Only your own devices
    can reach it, and Tailscale can give it the HTTPS address phones need.
