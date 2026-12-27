@@ -39,7 +39,7 @@ border:1px solid #888;border-radius:.5rem}button{margin-top:1.4rem;background:#1
 svg{display:block;margin:1rem auto;background:#fff}.key{word-break:break-all;font-family:monospace}.quiet{background:none;color:inherit}
 select,textarea{font:inherit;width:100%;box-sizing:border-box;padding:.7rem;border:1px solid #888;border-radius:.5rem}small{display:block;margin-top:.3rem}
 .tick input{width:auto;margin-right:.5rem}h2{font-size:1.15rem;margin:2rem 0 0}.button{display:block;text-align:center;padding:.7rem;border-radius:.5rem;background:#1d5c4a;color:#fff}
-.wrong{border-left:4px solid #c0392b;padding-left:.8rem}"""
+code{overflow-wrap:anywhere}.wrong{border-left:4px solid #c0392b;padding-left:.8rem}"""
 
 
 def _page(title: str, body: str, status: int = 200, goes_to: str = "") -> HTMLResponse:

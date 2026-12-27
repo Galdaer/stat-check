@@ -72,8 +72,8 @@ under **Other watches and rings**. It brings sleep and its stages, HRV, heart ra
 its sensor. It has only been tested with Ultrahuman's published example, so please report anything odd.
 
 **Other watches and rings:** Oura, Whoop, Polar, Apple Health and others come through
-[Open Wearables](https://github.com/the-momentum/open-wearables), a free program you run yourself. Connect your device there,
-then enter its address and an API key under **Other watches and rings**. Stat Check takes the last 90 days, then looks every 10
+[Open Wearables](https://github.com/the-momentum/open-wearables), a free program you run yourself. [OTHER_DEVICES.md](docs/OTHER_DEVICES.md)
+has the steps, and what each brand charges. Oura and Whoop need their own memberships. Stat Check takes the last 90 days, then looks every 10
 minutes. It has only been tested with Open Wearables' made-up data, so please report anything odd. Good to know:
 
 - HRV comes in two kinds, RMSSD and SDNN (Apple's). They are kept as separate metrics and never mixed.

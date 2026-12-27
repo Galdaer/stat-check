@@ -1,0 +1,81 @@
+# Open Wearables beside Stat Check, for Oura, Whoop, Polar, Withings and others.
+# Start Stat Check first, then see docs/OTHER_DEVICES.md.
+#
+# Its own program, unchanged (MIT license): https://github.com/the-momentum/open-wearables
+name: open-wearables
+x-backend: &backend
+  image: themomentum/open-wearables-backend:0.11.0
+  restart: unless-stopped
+  env_file: [.env]
+  networks: [inside]
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: open-wearables
+      POSTGRES_USER: open-wearables
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Run setup.sh first}
+    networks: [inside]
+    volumes:
+      - database:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U open-wearables -d open-wearables"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    networks: [inside]
+    volumes:
+      - queue:/data
+
+  app:
+    <<: *backend
+    command: scripts/start/app.sh
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      inside:
+      stat-check:
+        aliases: [open-wearables]  # Stat Check reaches it at http://open-wearables:8000
+    ports:  # this machine only; see docs/OTHER_DEVICES.md
+      - "127.0.0.1:8020:8000"
+
+  worker:
+    <<: *backend
+    command: scripts/start/worker.sh
+    depends_on: [app]
+
+  beat:
+    <<: *backend
+    command: scripts/start/beat.sh
+    depends_on: [app]
+
+  web:
+    image: themomentum/open-wearables-frontend:0.11.0
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      VITE_API_URL: ${API_BASE_URL:?Run setup.sh first}
+      API_URL: http://app:8000
+      ORIGIN: ${FRONTEND_URL}  # it refuses sign-ins from any other address
+    networks: [inside]
+    ports:
+      - "127.0.0.1:8021:3000"
+
+networks:
+  inside:
+  stat-check:
+    name: stat-check_default
+    external: true
+
+volumes:
+  database:
+  queue:

@@ -29,11 +29,14 @@ Nearly all are MIT, BSD, Apache 2.0, ISC or similar. The two others:
 - **certifi** (Mozilla Public License 2.0): only changes to its own files would
   have to be shared. There are none.
 
-## A separate program
+## Separate programs
 
 `install/compose.yml` also runs the collector from
 [garmin-grafana](https://github.com/arpanghosh8453/garmin-grafana) (BSD 3-Clause, Copyright (c)
 2025, Arpan Ghosh), as its own published image and unchanged. None of it is copied here.
+
+`install/open-wearables`, if you choose to start it, does the same with
+[Open Wearables](https://github.com/the-momentum/open-wearables) (MIT).
 
 ## Services you connect yourself
 

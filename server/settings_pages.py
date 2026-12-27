@@ -14,6 +14,7 @@ import hmac
 import html
 import logging
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -27,6 +28,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response, Streamin
 from starlette.concurrency import run_in_threadpool
 
 import alerts
+import brand_steps
 import garmin_key
 import ultrahuman
 import wearables
@@ -505,13 +507,22 @@ class SettingsPages:
                 f"<li>Make a Personal API token. Copy it and paste it here.</li></ol>{form}" + text("ring_key", "Ultrahuman key", "", "type=password autocomplete=off maxlength=4000 required")
                 + f"<button name=do value=ring>{'Save the new key' if ring else 'Connect'}</button><small>Tested with Ultrahuman's published example only, so please report anything odd."
                 "</small></form><h2>Other brands</h2><p>For Oura, Whoop, Polar, Apple Health and others. Stat Check reads them through <a href=https://openwearables.io rel=noreferrer>Open Wearables</a>, "
-                f"a separate free program you run yourself. Connect your device there first.</p>{form}"
-                + text("to", "Its address", now.get("to", ""), 'type=url autocomplete=off maxlength=300 required placeholder="http://192.168.1.20:8000"')
+                f"a separate free program you run yourself.</p><ol><li><a href='{brand_steps.GUIDE}' target=_blank rel=noreferrer>Install it</a>.</li>"
+                f"<li>Register your own free app with your brand:{brand_steps.steps(self._secure_name(request))}</li>"
+                "<li>In Open Wearables, choose <b>Users</b>, <b>Add user</b> and add yourself. Copy your pairing link, open it, and choose your brand.</li>"
+                f"<li>Then choose <b>Settings</b>, <b>New key</b>, and paste the key here.</li></ol>{form}"
+                + text("to", "Its address", now.get("to", ""), 'type=url autocomplete=off maxlength=300 required placeholder="http://192.168.1.20:8000"', f"{brand_steps.INSIDE} if you installed it with our guide.")
                 + text("key", "API key", "", "type=password autocomplete=off maxlength=300",
-                       "One is saved. Leave this empty to keep it." if now.get("key") and not ring else "Made there, under Settings, Credentials.")
+                       "One is saved. Leave this empty to keep it." if now.get("key") and not ring else "Made there, under Settings, New key.")
                 + who + f"<button name=do value=on>{'Save' if now.get('to') else 'Connect'}</button><small>While a Garmin watch is connected here directly, only glucose, blood "
                 "pressure and weight are taken from another device. Tested with made-up data only, so please report anything odd.</small></form>"
                 + (f"{form}<button name=do value=off class=quiet>Disconnect</button><small>What was collected is kept.</small></form>" if on else ""))
+
+    @staticmethod
+    def _secure_name(request: Request) -> str:
+        """This server's name, if the page was opened at an https address. It's only shown, never trusted."""
+        name = request.url.hostname or ""
+        return name if request.headers.get("x-forwarded-proto") == "https" and re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", name) else ""
 
     def _save_wearables(self, request: Request, f: dict) -> Any:
         if os.environ.get("STAT_CHECK_DEMO"):

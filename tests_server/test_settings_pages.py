@@ -298,6 +298,17 @@ class TestOtherWatches:
         assert post(browser, "/settings/wearables", do="on", to="http://192.0.2.4", key="k").status_code == 422
         assert not kept.read().get("wearables")
 
+    def test_the_steps_give_the_address_a_brand_must_send_you_back_to(self, browser, theirs):
+        import brand_steps
+        page = browser.get("/settings/wearables").text
+        for b in brand_steps.BRANDS:
+            assert f"<summary>{b.name}</summary>" in page and f"https://your-address:8443/api/v1/oauth/{b.key}/callback" in page and f"{b.key.upper()}_CLIENT_SECRET=" in page
+        assert "{back}" not in page and "{portal}" not in page
+        secure = {"x-forwarded-proto": "https"}
+        assert "https://mine.example.net:8443/api/v1/oauth/oura/callback" in browser.get("/settings/wearables", headers={**secure, "host": "mine.example.net"}).text
+        for odd in ("a.b<script>", "192.0.2.4:8018<b>", "localhost"):
+            assert "https://your-address:8443/" in browser.get("/settings/wearables", headers={**secure, "host": odd}).text
+
     def test_an_ultrahuman_ring(self, browser, theirs, monkeypatch):
         import ultrahuman
 
