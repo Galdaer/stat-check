@@ -219,6 +219,20 @@ def test_saving_and_putting_back_from_the_page(browser, env):
     assert "is back." in browser.get("/settings/data").text
 
 
+def test_a_locked_backup_from_a_phone_needs_its_password(browser, env):
+    pytest.importorskip("cryptography")
+    import locked
+
+    box = io.BytesIO()
+    locked.lock(io.BytesIO(saved(env).getvalue()), box, "the file's own", rounds=100_000)
+    assert "Type its password too" in upload(browser, box.getvalue()).text and not kept.read().get("restore")
+    assert "doesn&#x27;t open the file" in upload(browser, box.getvalue(), file_password="another").text and not kept.read().get("restore")
+    assert not [f for f in kept.folder().iterdir() if "restore" in f.name]
+    assert "Starting again" in upload(browser, box.getvalue(), file_password="the file's own").text and kept.read()["restore"]
+    backup.finish(env)
+    assert "is back." in browser.get("/settings/data").text
+
+
 def test_deleting_needs_the_word_and_the_password(browser):
     for form in ({"word": "DELETE", "password": "no"}, {"word": "yes", "password": PASSWORD}, {}):
         assert post(browser, "/settings/delete", **form).status_code == 422 and not kept.read().get("delete")

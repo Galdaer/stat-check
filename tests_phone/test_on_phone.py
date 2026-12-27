@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -86,3 +87,59 @@ before = json.dumps(ask('GET', 'goal')['body'])  # and now it's remembered
 sent = ask('POST', 'phone-health', {'first': today, 'last': today, 'weight': [[now, 70.0]]})
 print(json.dumps({'sent': sent['body'], 'before': '154.' in before, 'after': '154.' in json.dumps(ask('GET', 'goal')['body'])}))""")
     assert got == {"sent": {"stored": 1}, "before": False, "after": True}
+
+
+def test_a_bad_backup_changes_nothing_and_says_so(tmp_path):
+    first = inside(tmp_path, """
+import os
+ask('POST', 'water', {'key': 'key-00000001', 'ml': 300})
+bad = str(os.path.join(os.environ['STAT_CHECK_DATA'], 'bad.zip')); open(bad, 'wb').write(b'not a zip')
+good = bad.replace('bad.zip', 'good.zip'); on_phone.save(good); data = open(good, 'rb').read()
+cut = bad.replace('bad.zip', 'cut.zip'); open(cut, 'wb').write(data[:-200])
+print(json.dumps([json.loads(on_phone.bring_back(f)) for f in (bad, cut, '/nowhere')] + [os.path.exists(os.path.join(os.environ['STAT_CHECK_DATA'], 'restore.zip'))]))""")
+    assert all("problem" in x for x in first[:3]) and first[3] is False
+    # One that goes wrong only while it's being put in place.
+    kept = tmp_path / "data" / "stat-check"
+    import io
+    import zipfile
+    out = io.BytesIO()
+    with zipfile.ZipFile(kept / "good.zip") as old, zipfile.ZipFile(out, "w") as new:
+        for n in old.namelist():
+            data = old.read(n)
+            new.writestr(n, data.replace(b"300", b"three hundred") if n == "tables/water_log.csv" else data)
+    (kept / "restore.zip").write_bytes(out.getvalue())
+    again = "print(json.dumps({'said': json.loads(on_phone.said()), 'then': json.loads(on_phone.said()), 'water': '300' in json.dumps(ask('GET', 'water')['body']), 'left': [f for f in __import__('os').listdir(__import__('os').environ['STAT_CHECK_DATA']) if 'new' in f or f == 'restore.zip']}))"
+    got = inside(tmp_path, again)
+    assert "Nothing was changed" in got["said"]["problem"] and got["then"] == {} and got["water"] and got["left"] == []
+
+
+def test_a_backup_comes_back_with_the_foods_the_app_brings(tmp_path):
+    inside(tmp_path, "ask('POST', 'water', {'key': 'key-00000001', 'ml': 300}); on_phone.save('" + str(tmp_path / "mine.zip") + "'); print('1')")
+    inside(tmp_path, "ask('POST', 'water', {'key': 'key-00000002', 'ml': 700}); print(on_phone.bring_back('" + str(tmp_path / "mine.zip") + "'))")
+    got = inside(tmp_path, "print(json.dumps({'said': json.loads(on_phone.said()), 'water': ask('GET', 'water')['body'], 'oats': ask('GET', 'foods?q=oat')['body']}))")
+    assert "is back" in got["said"]["done"] and "173904" in json.dumps(got["oats"])
+    assert re.search(r": 300(\.0)?\b", json.dumps(got["water"])) and not re.search(r": 700(\.0)?\b", json.dumps(got["water"]))
+
+
+def test_pages_opening_the_readings_at_once_all_get_them(tmp_path):
+    out = subprocess.run([sys.executable, "-c", """
+import os, sqlite3, sys, threading
+sys.path[:0] = [sys.argv[1] + '/phone/standins', sys.argv[1] + '/api']
+import db_sqlite
+class Failed(Exception): pass
+wrong = []
+for n in range(40):
+    os.environ['SQLITE_PATH'] = f'{sys.argv[2]}/{n}.db'
+    with sqlite3.connect(os.environ['SQLITE_PATH']) as made:
+        made.execute('CREATE TABLE T (time INTEGER, v REAL)')
+    made.close()
+    backend, together = db_sqlite.SqliteBackend(Failed, 'HealthAnnotations'), threading.Barrier(12)
+    def page():
+        together.wait()
+        for _ in range(2):
+            try: backend.daily_mean('T', 'v', 7, 0, 'UTC')
+            except Exception as e: wrong.append(repr(e))
+    all_ = [threading.Thread(target=page) for _ in range(12)]
+    [t.start() for t in all_]; [t.join() for t in all_]
+print(len(wrong), set(wrong))""", str(Path(__file__).resolve().parents[1]), str(tmp_path)], capture_output=True, text=True, timeout=120)
+    assert out.stdout.startswith("0 "), out.stdout + out.stderr[-1500:]

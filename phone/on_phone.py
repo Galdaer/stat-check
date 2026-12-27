@@ -3,6 +3,10 @@
     start(folder, timezone, foods)   once, before anything else
     ask(verb, path, body)            what the app server would have answered
     photo(key)                       a picture's bytes, or None
+    save(to)                         everything, as one zip file (phone_backup.py)
+    look(file)                       the day such a file was made, or why it can't be used
+    bring_back(file)                 takes one. It is put in place at the next start
+    said()                           what came of that, once
 
 Everything is kept in `folder`. Nothing listens on the network: the three parts
 are called straight from here, with the same code a server runs.
@@ -16,13 +20,16 @@ import json
 import logging
 import os
 import secrets
+import shutil
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 log = logging.getLogger("stat-check")
 WENT_WRONG = "Something went wrong in the app."
+WAITING = "restore.zip"
 _app: Any = None
 _food: Any = None
 _starting = threading.Lock()
@@ -62,6 +69,76 @@ def load_foods(store: Any, packed: str) -> int:
     return len(got["foods"])
 
 
+def _put_back() -> None:
+    """The backup that was picked before this start, if any. Nothing has the files open yet."""
+    import backup
+    import kept
+    import phone_backup
+
+    file = kept.folder() / WAITING
+    if not file.exists():
+        return
+    said = {}
+    try:
+        told = phone_backup.load(file, _files()[0], _files()[1])
+        day = datetime.fromisoformat(told["saved"])
+        said = {"done": f"Your data from {day:%B} {day.day}, {day.year} is back."}
+    except backup.Bad as e:
+        said = {"problem": e.said + " Nothing was changed."}
+    now = kept.read()
+    kept.change(data_said=said, **({"foods": None} if "done" in said else {}),
+                # What the backup misses is read again from the phone's health store.
+                **({"wearables_now": {"state": "history"}} if "done" in said and now.get("wearables") else {}))
+    file.unlink()
+
+
+def _files() -> tuple[str, str]:
+    return str(Path(os.environ["FOOD_SQLITE_DIR"]) / f"{os.environ['NUTRITION_DB_NAME']}.db"), os.environ["SQLITE_PATH"]
+
+
+def save(to: str) -> None:
+    """Changes wait until it's written, so the two files are from one moment."""
+    import phone_backup
+
+    with _changing:
+        phone_backup.save(*_files(), to, os.environ["HEALTH_METRICS_TZ"])
+
+
+def look(file: str) -> str:
+    """{"saved"}, the day it was made, or {"problem"} in words for the person."""
+    import backup
+
+    try:
+        return json.dumps({"saved": backup.check(file)["saved"]})
+    except backup.Bad as e:
+        return json.dumps({"problem": e.said})
+
+
+def bring_back(file: str) -> str:
+    """The same, and it takes the place of everything here once the app is started again."""
+    import backup
+    import kept
+
+    try:
+        with open(file, "rb") as f:
+            told = backup.check(f)
+        os.replace(shutil.copyfile(file, kept.folder() / (WAITING + ".new")), kept.folder() / WAITING)
+        return json.dumps({"saved": told["saved"]})
+    except backup.Bad as e:
+        return json.dumps({"problem": e.said})
+    except OSError:
+        return json.dumps({"problem": "This phone has no room for it."})
+
+
+def said() -> str:
+    import kept
+
+    told = kept.read().get("data_said") or {}
+    if told:
+        kept.change(data_said=None)
+    return json.dumps(told)
+
+
 def _inside(name: str, app: Any, wins: Any, app_wins: Any, upstream: type[Exception]) -> Callable:
     """What app_api.client() does over HTTP, without the HTTP."""
     def call(verb: str, path: str, params: Optional[dict], body: Optional[dict]) -> Any:
@@ -90,6 +167,7 @@ def start(folder: str, timezone: str, foods: str = "") -> int:
         if _app is not None:
             return 0
         os.environ.update(_settings(Path(folder), timezone))
+        _put_back()
         # The food service looks for the cooking losses as it starts, and would ask USDA for them.
         from nutrition_db import PostgresStore
 

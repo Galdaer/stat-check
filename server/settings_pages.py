@@ -615,9 +615,11 @@ class SettingsPages:
                 f"program.</p>{last}<form method=post action=/settings/data>{self._hidden(request)}<button>Save a copy</button>"
                 "<small>It holds health information and isn't locked, so keep it somewhere private, and not only on this computer. Your password, saved "
                 "keys and Garmin sign-in are left out.</small></form>"
-                "<h2>Put a copy back</h2><p>This <b>replaces</b> everything here with what is in the file. Your account stays as it is.</p>"
+                "<h2>Put a copy back</h2><p>This <b>replaces</b> everything here with what is in the file. Your account stays as it is. "
+                "A backup saved in a phone app works too, which is how you move from a phone to this server.</p>"
                 f"<form method=post action=/settings/data/restore enctype=multipart/form-data>{self._hidden(request)}"
-                "<label for=file>The zip file</label><input id=file name=file type=file accept=.zip required>"
+                "<label for=file>The file</label><input id=file name=file type=file accept=.zip,.locked required>"
+                + text("file_password", "The file's password, if it has one", "", "type=password autocomplete=off")
                 + text("password", "Your password here", "", "type=password autocomplete=current-password required")
                 + "<button class=quiet>Replace everything with this copy</button></form>")
 
@@ -667,8 +669,8 @@ class SettingsPages:
                 try:
                     self._is_them(request, self._who(request) or ("", 0, 0), str(f.get("password", "")))
                     if not hasattr(f.get("file"), "file"):
-                        raise Upstream(422, "Choose the zip file first.")
-                    told = backup.keep(f["file"].file)
+                        raise Upstream(422, "Choose the file first.")
+                    told = backup.keep(f["file"].file, str(f.get("file_password", "")))
                 except backup.Bad as e:
                     return self._page(request, "data", e.said + " Nothing was changed.", 422)
                 except Upstream as e:

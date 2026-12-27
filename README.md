@@ -66,6 +66,7 @@ what to connect, and you can skip any of them. **Look around with made-up data**
 - **Back up** under Settings, **Your data**. It saves one zip of spreadsheet files with everything you logged and everything from your
   watch, and the same page puts it back, also on another computer. Your password, saved keys and Garmin sign-in aren't in it. The file
   holds health information and isn't locked, so keep it somewhere private, and not only on the same computer.
+  That page also takes a backup saved in a phone app, with the password it was locked with.
 - **Delete everything** is on the same settings menu.
 - **Update** in the same folder with `docker compose pull`, then `docker compose up -d`. Back up first.
 - To remove it **and all its data**: `docker compose down -v` in that folder.

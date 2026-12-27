@@ -19,9 +19,9 @@ PG = {"host": os.environ.get("POSTGRES_HOST", "127.0.0.1"), "port": os.environ.g
 WHEN = {"generated_at", "loaded_at", "last", "sent", "created_at", "updated_at", "fired_at", "at", "logged_at", "saved_at", "time"}
 
 
-def run(which, to, *more, **env):
+def run(which, to, *more, script="asking.py", **env):
     clean = {k: v for k, v in os.environ.items() if not k.startswith(("NUTRITION_", "HEALTH_", "INFLUX", "POSTGRES_", "DATABASE_"))}
-    done = subprocess.run([sys.executable, str(HERE / "asking.py"), which, str(to), *more], env={**clean, **env}, capture_output=True, text=True, timeout=600)
+    done = subprocess.run([sys.executable, str(HERE / script), which, str(to), *more], env={**clean, **env}, capture_output=True, text=True, timeout=600)
     assert to.exists(), done.stderr[-3000:]
     return json.loads(to.read_text())
 

@@ -3,11 +3,12 @@
 For people building an app: Stat Check can run inside an Android app, with no server. The app itself isn't in this
 repo.
 
-[`phone/on_phone.py`](../phone/on_phone.py) has three functions:
+[`phone/on_phone.py`](../phone/on_phone.py) has these functions:
 
 - `start(folder, timezone, foods)` once, before anything else
 - `ask(verb, path, body)` gives what the [app server](APP_SERVER.md) would have answered, as `{status, body, won}`
 - `photo(key)` gives a picture's bytes, or nothing
+- `save(to)`, `look(file)`, `bring_back(file)` and `said()` are for [backups](#backups)
 
 Everything is kept in `folder`, in two SQLite files. Nothing listens on the network, and there is no login: the
 phone's own lock is what protects it, so keep `folder` where only your app can read it.
@@ -31,6 +32,19 @@ docker compose exec -T stat-check python - < phone/pack_foods.py > foods.json.gz
 
 They come from the phone's own health store, such as Health Connect. Send them to `phone-health` as an app would to a
 server: see [OTHER_DEVICES.md](OTHER_DEVICES.md).
+
+## Backups
+
+`save(to)` writes everything to one zip file, the same kind a server saves. So a backup moves from phone to phone, from a
+phone to a server, or from a server to a phone. Saved keys stay out of it.
+
+- `look(file)` gives `{"saved"}`, when the backup was made, or `{"problem"}` in words you can show.
+- `bring_back(file)` checks it too and keeps a copy. The next `start` puts that in place of everything there, before anything
+  opens it, so start the app again right after. If the backup turns out to be damaged, nothing changes.
+- `said()` tells once how that went, as `{"done"}` or `{"problem"}`.
+
+The zip isn't locked. Before it leaves the phone, lock it with a password the way [`locked.py`](../locked.py) describes. A server's
+**Your data** page opens such a file with its password. Tell people to write it down, because nobody can open the file without it.
 
 ## What doesn't work there yet
 

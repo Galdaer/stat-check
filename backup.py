@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import time
 import zipfile
 import zlib
@@ -27,6 +28,7 @@ from typing import Any, BinaryIO, Iterator, Mapping, MutableMapping, Optional
 from zoneinfo import ZoneInfo
 
 import kept
+import locked
 
 log = logging.getLogger("stat-check")
 FORMAT = 1
@@ -59,6 +61,8 @@ class Bad(Exception):
 
 
 NOT_OURS = "That isn't a Stat Check backup, or it is damaged."
+LOCKED = "That file is locked. Type its password too."
+SHUT = "That password doesn't open the file, or the file is damaged."
 NEWER = "That backup was made by a newer Stat Check. Update this one first."
 
 
@@ -305,17 +309,23 @@ def tidy() -> None:
                 pass
 
 
-def keep(source: BinaryIO) -> dict:
-    """Checks an uploaded file and keeps it for the next start."""
+def keep(source: BinaryIO, password: str = "") -> dict:
+    """Checks an uploaded file and keeps it for the next start. One from a phone is locked."""
     new = kept.folder() / (WAITING + ".new")
     try:
         fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "wb") as f:
-            while data := source.read(CHUNK):
-                f.write(data)
+            if not locked.is_locked(source):
+                shutil.copyfileobj(source, f, CHUNK)
+            elif password:
+                locked.unlock(source, f, password)
+            else:
+                raise Bad(LOCKED)
         told = check(new)
         os.replace(new, kept.folder() / WAITING)
         return told
+    except locked.Shut:
+        raise Bad(SHUT) from None
     except OSError as e:
         log.warning("a backup couldn't be kept: %s", type(e).__name__)
         raise Bad("This server has no room to keep that file, or no data volume.") from None
