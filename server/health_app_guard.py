@@ -16,7 +16,7 @@ import json
 
 from health_app_token import SignInUnavailable
 
-OPEN = {"/health"}
+OPEN = {"/health", "/.well-known/stat-check"}
 APP_PREFIX = "/app"
 # The browser fetches these without the sign-in cookie. They hold no data.
 PUBLIC_FILES = {"/manifest.webmanifest", "/icon-192.png", "/icon-512.png"}

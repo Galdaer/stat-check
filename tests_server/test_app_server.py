@@ -224,6 +224,11 @@ class TestGuard:
         g = guard.Guard(None, "1.1.1.1", "")
         assert g.refusal({**scope, "client": ("1.1.1.1", 1)})
 
+    def test_an_app_can_ask_what_this_is_before_signing_in(self):
+        assert _ask("/.well-known/stat-check", client="127.0.0.1")[0] == 200
+        for near in ("/.well-known/", "/.well-known/stat-check/x", "/app/.well-known/stat-check"):
+            assert _ask(near, client="127.0.0.1")[0] in (401, 403, 404)
+
     def test_open_paths(self):
         assert _ask("/health", client="127.0.0.1")[0] == 200
         assert _ask("/icon-192.png")[0] == 200

@@ -323,7 +323,7 @@ class TestGettingInAnyOtherWay:
     def test_every_route_needs_a_sign_in(self, ready, api):
         tried = 0
         for route in api.app.routes:
-            if getattr(route, "path", "/health") == "/health":  # the login's own pages have no path here
+            if getattr(route, "path", "/health") in ("/health", "/.well-known/stat-check"):  # the login's own pages have no path here
                 continue
             path = re.sub(r"{[^}]+}", "1", route.path)
             for method in route.methods - {"HEAD"}:
@@ -405,3 +405,8 @@ for method, headers in (("GET", {}), ("PUT", {"Sec-Fetch-Site": "same-origin"}))
 def api_file():
     import app_api as api
     return api.__file__
+
+
+def test_the_address_an_app_checks_first_says_where_to_sign_in(app):
+    got = app.get("/.well-known/stat-check").json()
+    assert got == {"stat_check": 1, "sign_in": "", "client_id": "stat-check-app"}

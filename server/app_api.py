@@ -795,9 +795,19 @@ class BuiltIn:
         return True  # it only knows people who have an account
 
 
+CLIENT_ID = os.environ.get("HEALTH_APP_CLIENT_ID") or "stat-check-app"
+
+
+@app.get("/.well-known/stat-check")
+def about() -> dict:
+    """What an app needs before anybody has signed in: that this is the right
+    kind of server, and where signing in happens. Empty means here."""
+    return {"stat_check": 1, "sign_in": ISSUER.rstrip("/"), "client_id": CLIENT_ID}
+
+
 login = None
 if accounts:
-    login = SignIn(accounts, os.environ.get("HEALTH_APP_CLIENT_ID") or "stat-check-app",
+    login = SignIn(accounts, CLIENT_ID,
                    (os.environ.get("HEALTH_APP_REDIRECT_URIS") or "statcheck:/signed-in").split(), came_from)
     app.include_router(login.router)
     pages = SettingsPages(login, food, GarminLink(os.environ["GARMIN_FOLDER"]) if os.environ.get("GARMIN_FOLDER") else None)

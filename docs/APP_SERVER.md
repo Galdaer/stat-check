@@ -81,6 +81,10 @@ asks for are Authelia's.
 
 ## For an app
 
+`GET /.well-known/stat-check` answers anybody, so an app can check an address it
+was given: `sign_in` is where signing in happens (empty for the built-in login)
+and `client_id` is the name to use there.
+
 It signs in with a code and PKCE (S256), as with any OpenID service:
 `/api/oidc/authorization` and `/api/oidc/token`. `HEALTH_APP_CLIENT_ID`
 (`stat-check-app` if empty) and `HEALTH_APP_REDIRECT_URIS`
