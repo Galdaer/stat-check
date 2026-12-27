@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 from typing import Any, Optional
+from said import Missing, Wrong
 
 # Our name: (Tandoor's name, longest text Tandoor keeps)
 TEXTS = {"name": ("name", 128), "description": ("description", 512), "servings_text": ("servings_text", 32),
@@ -28,9 +29,9 @@ Node = dict[str, Any]  # {"id", "raw": as Tandoor has it, "patch": what changes,
 def _text(value: Any, what: str, longest: int, needed: bool = False) -> str:
     text = str(value if value is not None else "").strip()
     if needed and not text:
-        raise ValueError(f"{what} is empty")
+        raise Wrong(f"{what} is empty")
     if len(text) > longest:
-        raise ValueError(f"{what} is {len(text)} characters; Tandoor keeps {longest} at most")
+        raise Wrong(f"{what} is {len(text)} characters; Tandoor keeps {longest} at most")
     return text
 
 
@@ -54,14 +55,14 @@ def _shown_step(s: dict) -> dict:
 def _check(entry: Any, allowed: set[str], id_key: str, text_key: str, seen: set[int]) -> dict:
     entry = {text_key: entry} if isinstance(entry, str) else dict(entry)
     if unknown := sorted(entry.keys() - allowed):
-        raise ValueError(f"unknown: {', '.join(unknown)} (use {', '.join(sorted(allowed))})")
+        raise Wrong(f"unknown: {', '.join(unknown)} (use {', '.join(sorted(allowed))})")
     if entry.get(id_key) is not None:
         entry[id_key] = int(entry[id_key])
         if entry[id_key] in seen:
-            raise ValueError(f"{id_key} {entry[id_key]} is in the list twice")
+            raise Wrong(f"{id_key} {entry[id_key]} is in the list twice")
         seen.add(entry[id_key])
     elif entry.get("remove"):
-        raise ValueError(f"remove needs a {id_key}")
+        raise Wrong(f"remove needs a {id_key}")
     return entry
 
 
@@ -69,7 +70,7 @@ def _amount(value: Any) -> dict:
     if value is None:
         return {"amount": 0, "no_amount": True}
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-        raise ValueError(f"amount must be a number, or null for 'to taste' (got {value!r})")
+        raise Wrong(f"amount must be a number, or null for 'to taste' (got {value!r})")
     return {"amount": value, "no_amount": False}
 
 
@@ -78,7 +79,7 @@ def _ingredient_patch(entry: dict, raw: Optional[dict]) -> dict:
     for a new one (raw None) all the fields Tandoor needs."""
     header = bool(raw and raw.get("is_header")) if raw else "header" in entry
     if header != ("header" in entry) and entry.keys() & {"header", "food", "amount", "unit"}:
-        raise ValueError("a header has only a header text, and an ingredient has none; remove it and add the other kind")
+        raise Wrong("a header has only a header text, and an ingredient has none; remove it and add the other kind")
     out: dict[str, Any] = {}
     if header:
         out = {"note": _text(entry["header"], "header", 256, needed=True)} if "header" in entry else {}
@@ -129,9 +130,9 @@ def _edit_ingredients(steps: list[Node], entries: list, was: dict, gone: set[int
     for e in checked:
         iid, after = e.get("ingredient_id"), e.get("after")
         if after and int(after) not in where:
-            raise ValueError(f"after: this recipe has no ingredient {after}")
+            raise Wrong(f"after: this recipe has no ingredient {after}")
         if e.get("step_id") is not None and int(e["step_id"]) not in {s["id"] for s in steps}:
-            raise ValueError(f"step_id: this recipe has no step {e['step_id']}")
+            raise Wrong(f"step_id: this recipe has no step {e['step_id']}")
         if iid is None:
             node: Node = {"id": None, "raw": {}, "patch": _ingredient_patch(e, None), "items": []}
             step: Optional[Node] = steps[0] if steps else None
@@ -140,14 +141,14 @@ def _edit_ingredients(steps: list[Node], entries: list, was: dict, gone: set[int
             elif e.get("step_id") is not None:
                 step = next(s for s in steps if s["id"] == int(e["step_id"]))
             if step is None:
-                raise ValueError("this recipe has no steps to hold ingredients; add a step first")
+                raise Wrong("this recipe has no steps to hold ingredients; add a step first")
             step["touched"] = True
             _place(step["items"], node, int(after) if after is not None else None)
             continue
         if iid not in where:
-            raise LookupError(f"This recipe has no ingredient {iid}")
+            raise Missing(f"This recipe has no ingredient {iid}")
         if after is not None or e.get("step_id") is not None:
-            raise ValueError("after and step_id are for new ingredients; to move one, remove it and add it again")
+            raise Wrong("after and step_id are for new ingredients; to move one, remove it and add it again")
         step, node = where[iid]
         if e.get("remove"):
             removed.append((step, node))
@@ -170,7 +171,7 @@ def _edit_steps(steps: list[Node], entries: list, was: dict, gone: set[int]) -> 
     for e in [_check(e, STEP_KEYS, "step_id", "text", seen) for e in entries]:
         sid, after = e.get("step_id"), e.get("after")
         if after and int(after) not in mine:
-            raise ValueError(f"after: this recipe has no step {after}")
+            raise Wrong(f"after: this recipe has no step {after}")
         if sid is None:
             text = _text(e.get("text"), "step text", 100_000, needed=True)
             _place(steps, {"id": None, "raw": {}, "patch": {"instruction": text}, "items": []},
@@ -178,9 +179,9 @@ def _edit_steps(steps: list[Node], entries: list, was: dict, gone: set[int]) -> 
             changed = True
             continue
         if sid not in mine:
-            raise LookupError(f"This recipe has no step {sid}")
+            raise Missing(f"This recipe has no step {sid}")
         if after is not None:
-            raise ValueError("after is for new steps")
+            raise Wrong("after is for new steps")
         node = mine[sid]
         if e.get("remove"):
             removed.append(node)
@@ -196,7 +197,7 @@ def _edit_steps(steps: list[Node], entries: list, was: dict, gone: set[int]) -> 
         at = steps.index(node)
         steps.remove(node)
         if not steps:
-            raise ValueError("a recipe needs at least one step")
+            raise Wrong("a recipe needs at least one step")
         # Its ingredients are still in the recipe: they move to the step
         # before it, or to the next one when it was the first.
         if node["items"]:
@@ -239,7 +240,7 @@ def edit_recipe(client, recipe_id: int, *, add_keywords: Optional[list[str]] = N
     parts were before, so an edit can be put back."""
     given = {k: v for k, v in details.items() if v is not None}
     if not (given or add_keywords or remove_keywords or ingredients or steps):
-        raise ValueError("nothing to change")
+        raise Wrong("nothing to change")
     path = f"recipe/{int(recipe_id)}/"
     before = client.request("GET", path)
     body: dict[str, Any] = {}
@@ -250,11 +251,11 @@ def edit_recipe(client, recipe_id: int, *, add_keywords: Optional[list[str]] = N
             field, longest = TEXTS[key]
             new: Any = _text(value, key, longest, needed=key == "name")
             if key == "source_url" and new and not new.startswith(("http://", "https://")):
-                raise ValueError("source_url must start with http:// or https://")
+                raise Wrong("source_url must start with http:// or https://")
         else:
             field, least = NUMBERS[key]
             if isinstance(value, bool) or float(value) != int(value) or value < least:
-                raise ValueError(f"{key} must be a whole number, {least} or more")
+                raise Wrong(f"{key} must be a whole number, {least} or more")
             new = int(value)
         old = before.get(field)
         if new != (old if old is not None else ""):

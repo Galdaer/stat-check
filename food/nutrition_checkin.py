@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from typing import Any, Optional
+from said import Wrong
 
 ASKED = ("tired", "stress", "sore", "stomach")
 MEASUREMENT = "MorningCheckin"
@@ -19,7 +20,7 @@ def clean(answers: dict[str, Any]) -> dict[str, Optional[int]]:
     for k in ASKED:
         v = answers.get(k)
         if v is not None and (isinstance(v, bool) or v not in (1, 2, 3, 4, 5)):
-            raise ValueError("Each answer goes from 1 to 5.")
+            raise Wrong("Each answer goes from 1 to 5.")
         out[k] = None if v is None else int(v)
     return out
 

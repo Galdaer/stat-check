@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Optional
+from said import Wrong
 
 
 def _any(words: str) -> re.Pattern:
@@ -208,9 +209,9 @@ def clean_diet(given: Mapping[str, Optional[str]]) -> dict[str, str]:
     """The setting as it is kept: known rules only, in RULES' order."""
     for rule, level in given.items():
         if rule not in RULES:
-            raise ValueError(f"there is no diet rule called {rule}; the rules are {', '.join(RULES)}")
+            raise Wrong(f"there is no diet rule called {rule}; the rules are {', '.join(RULES)}")
         if level not in (*LEVELS, None, "off"):
-            raise ValueError(f"{rule} should be strict, prefer or off")
+            raise Wrong(f"{rule} should be strict, prefer or off")
     return {r: str(given[r]) for r in RULES if given.get(r) in LEVELS}
 
 

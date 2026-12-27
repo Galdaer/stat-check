@@ -12,6 +12,7 @@ import os
 from typing import Callable, Optional
 
 import requests
+from said import Said
 
 FDC_BASE_URL = os.environ.get("FDC_BASE_URL", "https://api.nal.usda.gov/fdc/v1")
 TIMEOUT_SECONDS = 15
@@ -22,7 +23,7 @@ DEFAULT_DATA_TYPES = ["Foundation", "SR Legacy", "Survey (FNDDS)", "Branded"]
 DATA_TYPE_RANK = {t: i for i, t in enumerate(DEFAULT_DATA_TYPES)}
 
 
-class FdcError(Exception):
+class FdcError(Said):
     """FDC couldn't answer; status_code lets the API return a 502/503."""
 
     def __init__(self, message: str, status_code: int = 502):

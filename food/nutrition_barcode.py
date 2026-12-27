@@ -14,6 +14,7 @@ import requests
 
 from nutrition_core import NUTRIENT_UNITS, parse_fdc_food
 from nutrition_diet import DAIRY, FINE, GLUTEN, MARKED_GF, RULES, find
+from said import Wrong
 
 OFF_URL = "https://world.openfoodfacts.org/api/v2/product/"
 AGENT = {"User-Agent": "nutrition-log/1.0"}
@@ -50,12 +51,12 @@ def normalize(code: str) -> str:
     """The 13-digit form, so a code scanned two ways is one food."""
     digits = re.sub(r"[\s-]", "", code or "")
     if not digits.isascii() or not digits.isdigit() or len(digits) not in (8, 12, 13, 14):
-        raise ValueError("A food barcode has 8, 12, 13 or 14 digits.")
+        raise Wrong("A food barcode has 8, 12, 13 or 14 digits.")
     if _check_digit(digits[:-1]) != digits[-1]:
         # Eight digits are either a short EAN, right as they are, or a UPC-E.
         full = _expand_upc_e(digits) if len(digits) == 8 and digits[0] in "01" else ""
         if not full or _check_digit(full[:-1]) != full[-1]:
-            raise ValueError("That barcode doesn't add up. Check for a mistyped digit.")
+            raise Wrong("That barcode doesn't add up. Check for a mistyped digit.")
         digits = full
     return digits.lstrip("0").zfill(13)
 

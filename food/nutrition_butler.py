@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 import requests
+from said import Missing, Wrong, words
 
 TRIGGER = r"https://api\.anthropic\.com/v1/claude_code/routines/trig_[A-Za-z0-9_-]{4,120}/fire"
 VERSION = "2026-10-21"
@@ -31,20 +32,20 @@ SAYS = "There is a new note in the Health app. Read it with read_app_notes."
 def call_trigger(url: str, token: str, post: Callable[..., Any] = requests.post) -> str:
     """Start one run. Returns its page, or raises ValueError with a sentence."""
     if not re.fullmatch(TRIGGER, url):
-        raise ValueError("That isn't a Claude trigger address.")
+        raise Wrong("That isn't a Claude trigger address.")
     try:
         # No redirects: the token goes to this address and nowhere else.
         r = post(url, json={"text": SAYS}, timeout=12, allow_redirects=False,
                  headers={"Authorization": f"Bearer {token}", "anthropic-version": VERSION})
     except requests.RequestException:
-        raise ValueError("Claude didn't confirm it got the message.") from None
+        raise Wrong("Claude didn't confirm it got the message.") from None
     if r.status_code == 200:
         try:
             page = str(r.json().get("claude_code_session_url") or "")
         except (ValueError, AttributeError):
             page = ""
         return page if page.startswith(RUN_PAGE) else ""
-    raise ValueError({
+    raise Wrong({
         400: "Claude's scheduled task is paused or can't take messages.",
         401: "Claude refused that token.",
         403: "Your Claude account can't use this trigger.",
@@ -72,15 +73,15 @@ def _pass_on(store: Any, note_id: int, wake: Callable[[], str]) -> None:
     try:
         store.butler_fired(note_id, wake(), "")
     except ValueError as e:
-        store.butler_fired(note_id, "", str(e))
+        store.butler_fired(note_id, "", words(e))
 
 
 def _clean(text: str, longest: int, what: str) -> str:
     text = text.strip()
     if not text:
-        raise ValueError(f"The {what} is empty.")
+        raise Wrong(f"The {what} is empty.")
     if len(text) > longest:
-        raise ValueError(f"The {what} is over {longest:,} characters.")
+        raise Wrong(f"The {what} is over {longest:,} characters.")
     return text
 
 
@@ -101,20 +102,20 @@ def send(store: Any, wake: Callable[[], str], key: str, text: str, now: Optional
 def _note(store: Any, note_id: int) -> dict:
     m = store.butler_message(note_id)
     if m is None or m["sender"] != "me":
-        raise LookupError("That note isn't there any more.")
+        raise Missing("That note isn't there any more.")
     return m
 
 
 def again(store: Any, wake: Callable[[], str], note_id: int) -> dict:
     if _note(store, note_id)["answered_at"]:
-        raise ValueError("That note has been answered.")
+        raise Wrong("That note has been answered.")
     _pass_on(store, note_id, wake)
     return {"id": note_id}
 
 
 def drop(store: Any, message_id: int) -> dict:
     if not store.drop_butler(message_id):
-        raise LookupError("That message isn't there any more.")
+        raise Missing("That message isn't there any more.")
     return {"id": message_id, "deleted": True}
 
 

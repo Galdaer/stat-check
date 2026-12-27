@@ -19,6 +19,7 @@ import requests
 from PIL import Image
 
 from nutrition_charts import AGENT, Unreadable, _get, _welcome
+from said import Wrong
 
 SITES = {
     "Arby's": "https://www.arbys.com/", "BIBIBOP": "https://bibibop.com/", "Bob Evans": "https://www.bobevans.com/",
@@ -94,11 +95,11 @@ def try_key(fields: dict[str, str]) -> None:
     try:
         code = _ask("account", fields["key"]).status_code
     except requests.RequestException:
-        raise ValueError("Logo.dev didn't answer.") from None
+        raise Wrong("Logo.dev didn't answer.") from None
     if code in (401, 403):
-        raise ValueError("Logo.dev didn't accept that key.")
+        raise Wrong("Logo.dev didn't accept that key.")
     if code != 200:
-        raise ValueError("Logo.dev had a problem. Try again later.")
+        raise Wrong("Logo.dev had a problem. Try again later.")
 
 
 def own(which: str) -> list[str]:
@@ -111,7 +112,7 @@ def drawn(data: bytes) -> tuple[bytes, int]:
     and how wide it is."""
     with Image.open(io.BytesIO(data), formats=("PNG", "ICO", "JPEG", "WEBP", "GIF")) as image:
         if max(image.size) > 2048 or min(image.size) < 12:
-            raise ValueError("not an icon")
+            raise Wrong("not an icon")
         small = image.convert("RGBA")
     small.thumbnail((SIZE, SIZE))
     out = io.BytesIO()

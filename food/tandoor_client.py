@@ -11,6 +11,7 @@ Written against Tandoor 2.7.9's REST API (/api/recipe/, /api/recipe-from-source/
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Optional
 from urllib.parse import urlsplit
@@ -18,6 +19,9 @@ from urllib.parse import urlsplit
 import requests
 
 from tandoor_steps import spread
+from said import Said, Wrong
+
+log = logging.getLogger("nutrition-api")
 
 TIMEOUT_SECONDS = 30
 PICTURES = {"image/jpeg", "image/png", "image/webp"}
@@ -41,7 +45,7 @@ CREATE_EXAMPLE = {
 }
 
 
-class TandoorError(Exception):
+class TandoorError(Said):
     def __init__(self, message: str, status_code: Optional[int] = None):
         super().__init__(message)
         self.status_code = status_code  # Tandoor's answer; None if it never answered
@@ -62,7 +66,8 @@ class Client:
         try:
             resp = self.session.request(method, url, timeout=TIMEOUT_SECONDS, **kwargs)
         except requests.RequestException as e:
-            raise TandoorError(f"Tandoor {method} {path} failed: {e}") from e
+            log.warning("Tandoor %s %s failed: %s", method, path, e)
+            raise TandoorError("Tandoor didn't answer. Try again in a minute") from None
         if resp.status_code >= 400:
             raise TandoorError(f"Tandoor {method} {path} returned {resp.status_code}: {resp.text[:300]}",
                                resp.status_code)
@@ -77,7 +82,8 @@ class Client:
         try:
             resp = self.session.get(self.url + path, timeout=TIMEOUT_SECONDS, allow_redirects=False)
         except requests.RequestException as e:
-            raise TandoorError(f"Tandoor picture failed: {e}") from e
+            log.warning("Tandoor picture failed: %s", e)
+            raise TandoorError("Tandoor didn't answer. Try again in a minute") from None
         kind = resp.headers.get("Content-Type", "").split(";")[0]
         return (resp.content, kind) if resp.status_code == 200 and kind in PICTURES else None
 
@@ -235,7 +241,7 @@ def _chosen_steps(items, count):
         if step is None:
             continue
         if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= count:
-            raise ValueError(f"{item.get('food')}: step must be a number from 1 to {count}")
+            raise Wrong(f"{item.get('food')}: step must be a number from 1 to {count}")
         out[i] = step - 1
     return out
 

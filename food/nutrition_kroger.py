@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from nutrition_diet import RULES, at, find
+from said import NotReady, Wrong
 
 log = logging.getLogger("nutrition-api")
 
@@ -218,7 +219,7 @@ def for_the_list(product: dict) -> Optional[dict]:
     return out
 
 
-class CartError(RuntimeError):
+class CartError(NotReady):
     """Said to them as it is."""
 
 
@@ -281,16 +282,16 @@ class Kroger:
         try:
             head = self._signed_in()
         except requests.HTTPError:
-            raise ValueError("Kroger refused that client ID and secret.") from None
+            raise Wrong("Kroger refused that client ID and secret.") from None
         except (requests.RequestException, KeyError, ValueError):
-            raise RuntimeError("Kroger didn't answer. Try again in a minute.") from None
+            raise NotReady("Kroger didn't answer. Try again in a minute.") from None
         try:
             got = requests.get(BASE + "/locations", headers=head, timeout=15, params={
                 "filter.zipCode.near": zip_code, "filter.radiusInMiles": "50", "filter.limit": "40"})
             got.raise_for_status()
             found = got.json().get("data") or []
         except (requests.RequestException, ValueError):
-            raise RuntimeError("Kroger didn't answer. Try again in a minute.") from None
+            raise NotReady("Kroger didn't answer. Try again in a minute.") from None
         return [s for s in (store(x) for x in found) if s][:15]
 
     def check(self) -> None:
@@ -298,19 +299,19 @@ class Kroger:
         try:
             head = self._signed_in()
         except requests.HTTPError:
-            raise ValueError("Kroger refused that client ID and secret.") from None
+            raise Wrong("Kroger refused that client ID and secret.") from None
         except (requests.RequestException, KeyError, ValueError):
-            raise ValueError("Kroger didn't answer. Try again in a minute.") from None
+            raise Wrong("Kroger didn't answer. Try again in a minute.") from None
         if not self.location:  # the store is chosen next, with these keys
             return
         try:
             found = self._products(head, "rice", 5)
         except requests.HTTPError:
-            raise ValueError("Kroger doesn't know that store number.") from None
+            raise Wrong("Kroger doesn't know that store number.") from None
         except (requests.RequestException, ValueError):
-            raise ValueError("Kroger didn't answer. Try again in a minute.") from None
+            raise Wrong("Kroger didn't answer. Try again in a minute.") from None
         if not any(for_the_list(p) for p in found):
-            raise ValueError("Kroger gave no prices for that store number.")
+            raise Wrong("Kroger gave no prices for that store number.")
 
     def prices(self, term: str) -> list[dict]:
         """Products for one shopping list line, in Kroger's order."""
@@ -321,7 +322,7 @@ class Kroger:
             found = self._products(self._signed_in(), term, 12)
         except (requests.RequestException, KeyError, ValueError) as e:
             log.warning("Kroger's prices not read: %s", type(e).__name__)
-            raise RuntimeError("Kroger didn't answer. Try again in a minute.") from None
+            raise NotReady("Kroger didn't answer. Try again in a minute.") from None
         return [p for p in (for_the_list(f) for f in found) if p]
 
     def _fetch(self, wanted: tuple[str, ...]) -> list[dict]:

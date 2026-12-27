@@ -14,6 +14,7 @@ from test_nutrition_recipe_edit import box, cook  # noqa: F401  (fixtures)
 
 import tandoor_client as tc
 import tandoor_picture as pic
+from said import Wrong
 
 Image = pytest.importorskip("PIL.Image")
 
@@ -139,7 +140,7 @@ class TestPictures:
     def _web(self, monkeypatch):
         def fetch(url):
             if "bad" in url:
-                raise ValueError("example.test answered 403")
+                raise Wrong("example.test answered 403")
             return picture()
         monkeypatch.setattr(pic, "fetch", fetch)
 

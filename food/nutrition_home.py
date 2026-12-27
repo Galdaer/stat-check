@@ -18,6 +18,7 @@ from nutrition_dri import STATUS
 from nutrition_units import UNITS
 from nutrition_diet import ingredient as diet_check
 from nutrition_suggest import covers, ALWAYS_THERE, labels, same_food, words
+from said import Missing, Wrong
 
 ML_PER_OZ = 29.5735
 # National Academies' adequate intakes of beverages, about 3.0 L a day for men
@@ -65,9 +66,9 @@ def set_settings(store: Any, given: dict) -> dict:
     clean: dict[str, Any] = {}
     for key, value in given.items():
         if key not in DEFAULTS:
-            raise ValueError(f"there is no setting called {key}")
+            raise Wrong(f"there is no setting called {key}")
         if key == "own_places":
-            raise ValueError("add or remove one order at a time instead")
+            raise Wrong("add or remove one order at a time instead")
         if key == "diet":
             clean[key] = clean_diet(value or {})  # the whole diet; {} is "nothing", and is kept
         elif value is None:
@@ -75,23 +76,23 @@ def set_settings(store: Any, given: dict) -> dict:
         elif key in NUMBERS:
             low, high = NUMBERS[key]
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
-                raise ValueError(f"{key} should be from {low} to {high}")
+                raise Wrong(f"{key} should be from {low} to {high}")
             clean[key] = round(value, 1) if key == "height_in" else round(value)
         elif key == "sex":
             if value not in ("male", "female"):
-                raise ValueError("sex should be male or female; the equations have only those two")
+                raise Wrong("sex should be male or female; the equations have only those two")
             clean[key] = value
         elif key == "pages_off":
             if set(value) - set(PAGES):
-                raise ValueError(f"pages_off can have: {', '.join(PAGES)}")
+                raise Wrong(f"pages_off can have: {', '.join(PAGES)}")
             clean[key] = [p for p in PAGES if p in value]
         elif key == "units":
             if value not in UNITS:
-                raise ValueError("units should be us or metric")
+                raise Wrong("units should be us or metric")
             clean[key] = value
         elif key == "status":
             if value not in STATUS:
-                raise ValueError("status should be pregnant or breastfeeding, or null for neither")
+                raise Wrong("status should be pregnant or breastfeeding, or null for neither")
             clean[key] = value
         elif key == "supplements_daily":
             clean[key] = value  # the service checks it and keeps the day it was turned on
@@ -104,7 +105,7 @@ def set_settings(store: Any, given: dict) -> dict:
             clean[key] = sorted({n.casefold(): n for n in names if n}.values(), key=str.casefold)[:60]
     after = {**settings(store), **{k: DEFAULTS[k] if v is None else v for k, v in clean.items()}}
     if after["protein_low_g"] and after["protein_high_g"] and after["protein_low_g"] > after["protein_high_g"]:
-        raise ValueError("the lower protein number is above the higher one")
+        raise Wrong("the lower protein number is above the higher one")
     for key, value in clean.items():
         store.set_food_setting(key, value)
     return settings(store)
@@ -116,10 +117,10 @@ def add_own_place(store: Any, given: dict) -> dict:
     now = settings(store)["own_places"]
     text = {k: " ".join(str(given.get(k) or "").split())[:n] for k, n in (("place", 60), ("order", 200))}
     if not all(text.values()):
-        raise ValueError("an order needs the restaurant and what you get there")
+        raise Wrong("an order needs the restaurant and what you get there")
     same = next((o for o in now if all(o[k].casefold() == v.casefold() for k, v in text.items())), None)
     if not same and len(now) >= MAX_OWN:
-        raise ValueError(f"that's {MAX_OWN} orders already; remove one first")
+        raise Wrong(f"that's {MAX_OWN} orders already; remove one first")
     one = {"id": same["id"] if same else secrets.token_hex(4), **text,
            "amounts": {k: round(given[k]) for k in OWN_AMOUNTS if given.get(k) is not None}}
     store.set_food_setting("own_places", [one if o is same else o for o in now] + ([] if same else [one]))
@@ -130,7 +131,7 @@ def drop_own_place(store: Any, own_id: str) -> dict:
     now = settings(store)["own_places"]
     left = [o for o in now if o["id"] != own_id]
     if len(left) == len(now):
-        raise LookupError("That order isn't on your list. It may be gone already.")
+        raise Missing("That order isn't on your list. It may be gone already.")
     store.set_food_setting("own_places", left)
     return {"id": own_id, "removed": True}
 
@@ -163,7 +164,7 @@ def water(store: Any, foods_for: Any, today: date, days: int = PLAN_DAYS) -> dic
     """Plain water, plus every drink in the food log by its volume. The food
     log's drinks are read, not copied, so removing one there removes it here."""
     if not 1 <= days <= 31:
-        raise ValueError("days must be 1 to 31")
+        raise Wrong("days must be 1 to 31")
     start = today - timedelta(days=days - 1)
     logged = [r for r in store.intake_between(start, today)
               if r.get("food_id") is not None and (r.get("meal") or "").strip().casefold().startswith("drink")]
@@ -190,17 +191,17 @@ def water(store: Any, foods_for: Any, today: date, days: int = PLAN_DAYS) -> dic
 
 def add_water(store: Any, today: date, key: str, ml: float, name: str = "", day: Optional[date] = None) -> dict:
     if not 1 <= ml <= MAX_DRINK_ML:
-        raise ValueError(f"a drink should be from 1 to {MAX_DRINK_ML} mL")
+        raise Wrong(f"a drink should be from 1 to {MAX_DRINK_ML} mL")
     day = day or today
     if day > today:
-        raise ValueError("that day hasn't happened yet")
+        raise Wrong("that day hasn't happened yet")
     return {"id": store.add_water(day, round(ml), " ".join((name or "").split())[:60], key), "ml": round(ml),
             "date": day.isoformat()}
 
 
 def drop_water(store: Any, water_id: int) -> dict:
     if not store.delete_water(water_id):
-        raise LookupError("That drink isn't in the log. It may be gone already.")
+        raise Missing("That drink isn't in the log. It may be gone already.")
     return {"id": water_id, "removed": True}
 
 

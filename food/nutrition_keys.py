@@ -24,6 +24,7 @@ import threading
 from typing import Any, Callable, Optional
 
 from nutrition_butler import TRIGGER
+from said import Missing, Wrong, words
 
 log = logging.getLogger("nutrition-api")
 
@@ -129,7 +130,7 @@ class Keys:
     def check(self, service: str, given: Optional[dict[str, str]] = None) -> dict:
         """Try the keys in use, or these, against the service itself."""
         if service not in SERVICES:
-            raise LookupError("There is no such connection.")
+            raise Missing("There is no such connection.")
         fields = {**self.get(service), **(given or {})}
         after = self._next(service, fields)
         if not all(fields.values()) and not after:
@@ -137,27 +138,27 @@ class Keys:
         try:
             self.tests[service](fields)
         except ValueError as e:
-            return {"id": service, "ok": False, "said": str(e)}
+            return {"id": service, "ok": False, "said": words(e)}
         return {"id": service, "ok": True, "said": " ".join(filter(None, (f"{SERVICES[service]['name']} answered.", after)))}
 
     def save(self, service: str, given: dict[str, str]) -> dict:
         if service not in SERVICES:
-            raise LookupError("There is no such connection.")
+            raise Missing("There is no such connection.")
         if self._box is None:
-            raise ValueError("Saving keys isn't set up yet. Add NUTRITION_SECRET_KEY to your server's config first.")
+            raise Wrong("Saving keys isn't set up yet. Add NUTRITION_SECRET_KEY to your server's config first.")
         known = SERVICES[service]["fields"]
         clean = {k: v.strip() for k, v in given.items() if k in known and v and v.strip()}
         if not clean:
-            raise ValueError("Type a new key first.")
+            raise Wrong("Type a new key first.")
         for field, value in clean.items():
             if not re.fullmatch(r"[\x21-\x7e]{1,400}", value):
-                raise ValueError(f"The {known[field][0]} has a space or a character that can't be in a key.")
+                raise Wrong(f"The {known[field][0]} has a space or a character that can't be in a key.")
             shape = SHAPE.get((service, field))
             if shape and not re.fullmatch(shape[0], value):
-                raise ValueError(shape[1])
+                raise Wrong(shape[1])
         tried = self.check(service, clean)
         if not tried["ok"]:
-            raise ValueError(f"{tried['said']} Nothing was changed.")
+            raise Wrong(f"{tried['said']} Nothing was changed.")
         merged = {**self._saved().get(service, {}), **clean}
         self.store.save_key(service, self._box.encrypt(json.dumps(merged).encode()))
         self._forget(service)
@@ -166,7 +167,7 @@ class Keys:
     def clear(self, service: str) -> dict:
         """Back to the key in the server's own config."""
         if service not in SERVICES:
-            raise LookupError("There is no such connection.")
+            raise Missing("There is no such connection.")
         self.store.drop_key(service)
         self._forget(service)
         return {"id": service, "ok": True, "said": "Removed. Your server's own key is used again."}

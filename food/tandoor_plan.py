@@ -15,6 +15,7 @@ from datetime import date, timedelta
 from typing import Any, Optional
 
 from tandoor_client import TandoorError
+from said import Missing, Wrong
 
 PAGE = {"page_size": 200}
 DEFAULT_MEAL_TIME = "12:00:00"  # what Tandoor itself uses for a meal type without a time
@@ -25,23 +26,23 @@ def _day(value: Any, what: str = "date") -> date:
     try:
         return date.fromisoformat(str(value))
     except ValueError:
-        raise ValueError(f"{what} '{value}' is not a date; use YYYY-MM-DD") from None
+        raise Wrong(f"{what} '{value}' is not a date; use YYYY-MM-DD") from None
 
 
 def _number(value: Any, what: str) -> float:
     try:
         number = round(float(value), 4)
     except (TypeError, ValueError):
-        raise ValueError(f"{what} '{value}' is not a number") from None
+        raise Wrong(f"{what} '{value}' is not a number") from None
     if not 0 <= number < 1_000_000:
-        raise ValueError(f"{what} must be 0 or more, got {value}")
+        raise Wrong(f"{what} must be 0 or more, got {value}")
     return number
 
 
 def _text(value: Any, limit: int, what: str) -> str:
     text = str(value or "").strip()
     if len(text) > limit:
-        raise ValueError(f"{what} is over {limit} characters: '{text[:40]}...'")
+        raise Wrong(f"{what} is over {limit} characters: '{text[:40]}...'")
     return text
 
 
@@ -61,7 +62,7 @@ def _get(client, path: str, what: str) -> dict:
         return client.request("GET", path)
     except TandoorError as e:
         if e.status_code == 404:
-            raise LookupError(f"There is no {what}") from e
+            raise Missing(f"There is no {what}") from e
         raise
 
 
@@ -72,7 +73,7 @@ def _meal_type(types: list[dict], name: Any) -> dict:
         if _same(t["name"], name):
             return t
     known = ", ".join(t["name"] for t in types) or "none"
-    raise ValueError(f"'{name}' is not one of the meals ({known})")
+    raise Wrong(f"'{name}' is not one of the meals ({known})")
 
 
 def meal_types(client) -> list[str]:
@@ -119,7 +120,7 @@ def _meal_request(meal: dict, types: list[dict]) -> dict:
     title = _text(meal.get("title"), 64, "title")
     tandoor_id = int(meal["tandoor_id"]) if meal.get("tandoor_id") else None
     if not title and tandoor_id is None:
-        raise ValueError(f"a planned meal needs a tandoor_id or a title: {meal}")
+        raise Wrong(f"a planned meal needs a tandoor_id or a title: {meal}")
     return {
         "date": _day(meal.get("date")),
         "meal_type": _meal_type(types, meal.get("meal")),
@@ -152,7 +153,7 @@ def plan_meals(client, meals: list[dict]) -> list[dict]:
     the new servings, note or title. Everything is checked before the first
     write."""
     if not meals:
-        raise ValueError("no meals given")
+        raise Wrong("no meals given")
     types = client.list("meal-type/", PAGE)
     wanted = [_meal_request(m, types) for m in meals]
     _check_recipes(client, {w["tandoor_id"] for w in wanted if w["tandoor_id"] is not None})
@@ -220,7 +221,7 @@ def change_meal(client, plan_id: int, day: Optional[str] = None, meal: Optional[
     if note is not None:
         changes["note"] = note.strip()
     if not changes:
-        raise ValueError("nothing to change: give a date, meal, tandoor_id, title, servings or note")
+        raise Wrong("nothing to change: give a date, meal, tandoor_id, title, servings or note")
     return _show_meal(_save_meal(client, entry, changes))
 
 
@@ -332,9 +333,9 @@ def _stock_request(item: dict) -> dict:
         "note": None if item.get("note") is None else _text(item["note"], 256, "note"),
     }
     if not wanted["food"] or not wanted["location"]:
-        raise ValueError(f"a pantry item needs a food and a location: {item}")
+        raise Wrong(f"a pantry item needs a food and a location: {item}")
     if not wanted["amount"]:
-        raise ValueError(f"the amount of {wanted['food']} is 0; use update_pantry for something used up")
+        raise Wrong(f"the amount of {wanted['food']} is 0; use update_pantry for something used up")
     return wanted
 
 
@@ -344,13 +345,13 @@ def stock_pantry(client, items: list[dict], today: date) -> list[dict]:
     call changes nothing and a new purchase with another date is a new entry.
     Everything is checked before the first write."""
     if not items:
-        raise ValueError("no items given")
+        raise Wrong("no items given")
     wanted = [_stock_request(i) for i in items]
     seen = set()
     for w in wanted:
         key = tuple(str(w[k]).casefold() for k in ("food", "unit", "location", "use_by"))
         if key in seen:
-            raise ValueError(f"{w['food']} is listed twice for the same place and date; add the amounts up")
+            raise Wrong(f"{w['food']} is listed twice for the same place and date; add the amounts up")
         seen.add(key)
     locations = _locations(client)
     stock = _stock(client, locations)
@@ -395,11 +396,11 @@ def update_pantry(client, changes: list[dict], today: date) -> list[dict]:
     date ("" clears it) or note. Everything is checked before the first
     write."""
     if not changes:
-        raise ValueError("no changes given")
+        raise Wrong("no changes given")
     work = []
     for c in changes:
         if not c.get("entry_id"):
-            raise ValueError(f"a pantry change needs an entry_id: {c}")
+            raise Wrong(f"a pantry change needs an entry_id: {c}")
         fields: dict[str, Any] = {}
         if c.get("amount") is not None:
             fields["amount"] = _number(c["amount"], "amount")
@@ -409,7 +410,7 @@ def update_pantry(client, changes: list[dict], today: date) -> list[dict]:
             fields["note"] = _text(c["note"], 256, "note")
         location = _text(c.get("location"), 64, "location")
         if not fields and not location:
-            raise ValueError(f"nothing to change for entry {c['entry_id']}: "
+            raise Wrong(f"nothing to change for entry {c['entry_id']}: "
                              "give an amount, location, use_by or note")
         entry_id = int(c["entry_id"])
         entry = _get(client, f"inventory-entry/{entry_id}/", f"pantry entry with id {entry_id}")

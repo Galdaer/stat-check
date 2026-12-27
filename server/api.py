@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 import health_app_core as core
-from accounts import Accounts, Unavailable, new_secret
+from accounts import Accounts, Refused, Unavailable, new_secret
 from health_app_guard import Guard
 from health_app_token import SignInUnavailable, TokenCheck
 from sign_in import SignIn, otpauth
@@ -887,8 +887,8 @@ def change_password(body: PasswordIn, request: Request) -> dict:
     account, this = _really_them(request, body.current)
     try:
         accounts.set_password(account, body.new.get_secret_value(), keep=this)
-    except ValueError as e:
-        raise HTTPException(422, str(e)) from None
+    except Refused as e:
+        raise HTTPException(422, e.said) from None
     return {"changed": True}
 
 

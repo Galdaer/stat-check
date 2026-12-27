@@ -17,6 +17,7 @@ import ssl
 import time
 from typing import Optional
 from urllib.parse import quote, urljoin, urlsplit
+from said import Wrong
 
 PORTS = (80, 443)
 MAX_BYTES = 15_000_000
@@ -31,13 +32,13 @@ def public_address(host: str) -> str:
     try:
         found = {str(a[4][0]) for a in socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)}
     except (OSError, UnicodeError):
-        raise ValueError(f"{host} can't be found") from None
+        raise Wrong(f"{host} can't be found") from None
     for a in found:
         ip = ipaddress.ip_address(a)
         if not ip.is_global or ip.is_multicast:
-            raise ValueError(f"{host} isn't a public address")
+            raise Wrong(f"{host} isn't a public address")
     if not found:
-        raise ValueError(f"{host} can't be found")
+        raise Wrong(f"{host} can't be found")
     return min(found)
 
 
@@ -69,11 +70,11 @@ def _one(url: str, until: float, page: bool = False) -> tuple[Optional[str], byt
         port = parts.port or (443 if parts.scheme == "https" else 80)
         host = (parts.hostname or "").encode("idna").decode()
     except (ValueError, UnicodeError):
-        raise ValueError("That isn't a web address") from None
+        raise Wrong("That isn't a web address") from None
     if parts.scheme not in ("http", "https") or not host or parts.username is not None:
-        raise ValueError(f"The {what}'s address must start with http:// or https://")
+        raise Wrong(f"The {what}'s address must start with http:// or https://")
     if port not in PORTS:
-        raise ValueError(f"The {what}'s address uses an unusual port")
+        raise Wrong(f"The {what}'s address uses an unusual port")
     target = quote(parts.path or "/", safe="/%:=&~+!$,;'@()*") + (
         "?" + quote(parts.query, safe="/%:=&?~+!$,;'@()*[]") if parts.query else "")
     conn = _Connection(host, port, public_address(host), _tls() if parts.scheme == "https" else None)
@@ -85,23 +86,23 @@ def _one(url: str, until: float, page: bool = False) -> tuple[Optional[str], byt
         if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
             return urljoin(url, r.headers["Location"]), b""
         if r.status != 200:
-            raise ValueError(f"{host} answered {r.status}, so there's no {what} from there. "
+            raise Wrong(f"{host} answered {r.status}, so there's no {what} from there. "
                              f"Try the {what}'s address on another site")
         if not page and r.headers.get_content_type() in ("text/html", "application/xhtml+xml"):
-            raise ValueError("That address is a web page; give the address of the picture itself")
+            raise Wrong("That address is a web page; give the address of the picture itself")
         size, body = 0, []
         if (r.length or 0) > MAX_BYTES:
-            raise ValueError(f"The {what} is too large (over {MAX_BYTES // 1_000_000} MB)")
+            raise Wrong(f"The {what} is too large (over {MAX_BYTES // 1_000_000} MB)")
         while chunk := r.read(65_536):
             size += len(chunk)
             if size > MAX_BYTES:
-                raise ValueError(f"The {what} is too large (over {MAX_BYTES // 1_000_000} MB)")
+                raise Wrong(f"The {what} is too large (over {MAX_BYTES // 1_000_000} MB)")
             if time.monotonic() > until:
-                raise ValueError(f"{host} is too slow")
+                raise Wrong(f"{host} is too slow")
             body.append(chunk)
         return None, b"".join(body)
     except (OSError, http.client.HTTPException) as e:
-        raise ValueError(f"{host} didn't send a {what} ({type(e).__name__})") from None
+        raise Wrong(f"{host} didn't send a {what} ({type(e).__name__})") from None
     finally:
         conn.close()
 
@@ -115,7 +116,7 @@ def fetch(url: str, page: bool = False) -> bytes:
         if on is None:
             return body
         url = on
-    raise ValueError("That address has too many redirects")
+    raise Wrong("That address has too many redirects")
 
 
 def as_jpeg(data: bytes, longest: int) -> bytes:
@@ -126,13 +127,13 @@ def as_jpeg(data: bytes, longest: int) -> bytes:
     try:
         with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF")) as img:
             if img.width * img.height > MAX_PIXELS:
-                raise ValueError("The picture is too large")
+                raise Wrong("The picture is too large")
             img.draft("RGB", (longest, longest))
             shown = ImageOps.exif_transpose(img).convert("RGBA")
     except Image.DecompressionBombError:
-        raise ValueError("The picture is too large") from None
+        raise Wrong("The picture is too large") from None
     except (OSError, SyntaxError, EOFError):
-        raise ValueError("That isn't a picture I can read (JPEG, PNG, WebP or GIF)") from None
+        raise Wrong("That isn't a picture I can read (JPEG, PNG, WebP or GIF)") from None
     shown.thumbnail((longest, longest))
     flat = Image.new("RGB", shown.size, "white")
     flat.paste(shown, mask=shown.getchannel("A"))

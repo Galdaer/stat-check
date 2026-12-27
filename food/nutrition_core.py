@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
+from said import Wrong
 
 # key, label, unit, FDC nutrient ids (priority order), FDC nutrient numbers.
 # Ids and numbers were checked against an SR Legacy food's JSON on
@@ -292,7 +293,7 @@ def batch_ingredients(
     another value replaces the scaled amount.
     """
     if scale <= 0:
-        raise ValueError("scale must be greater than 0")
+        raise Wrong("scale must be greater than 0")
     order: list[int] = []
     grams: dict[int, float] = {}
     for food_id, g in recipe_ingredients:
@@ -303,7 +304,7 @@ def batch_ingredients(
     for adj in adjustments or []:
         food_id, g = int(adj["food_id"]), float(adj["grams"])
         if g < 0:
-            raise ValueError("adjustment grams can't be negative")
+            raise Wrong("adjustment grams can't be negative")
         if food_id not in grams:
             order.append(food_id)
         grams[food_id] = g
@@ -318,7 +319,7 @@ def portion_totals(
     """Totals for ONE portion of a batch. `foods` maps food_id to its
     nutrients per 100 g; a food missing from it counts as grams with no data."""
     if portions <= 0:
-        raise ValueError("portions must be greater than 0")
+        raise Wrong("portions must be greater than 0")
     batch = Totals()
     for food_id, g in ingredients:
         batch.add(food_totals(foods.get(food_id, {}), g))
@@ -329,10 +330,10 @@ def per_100g_from_serving(nutrients_per_serving: dict[str, Any], serving_grams: 
     """A label or supplement facts panel (per serving) as per-100 g values,
     so custom foods share the same math as FDC foods. Unknown keys raise."""
     if serving_grams <= 0:
-        raise ValueError("serving_grams must be greater than 0")
+        raise Wrong("serving_grams must be greater than 0")
     unknown = sorted(set(nutrients_per_serving) - set(NUTRIENT_UNITS))
     if unknown:
-        raise ValueError(f"unknown nutrient keys: {', '.join(unknown)}")
+        raise Wrong(f"unknown nutrient keys: {', '.join(unknown)}")
     return {
         k: float(v) * 100.0 / serving_grams
         for k, v in nutrients_per_serving.items()

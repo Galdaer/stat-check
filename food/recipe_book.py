@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import recipe_page
 import tandoor_picture as pictures
 from tandoor_client import TandoorError
+from said import Wrong, words
 
 FIRST_ID = 1_000_000_000
 MEALS = [{"id": i, "name": n, "order": i, "time": t} for i, (n, t) in enumerate(
@@ -89,7 +90,7 @@ class Book:
 
     def _post_recipe(self, body: dict) -> dict:
         if not str(body.get("name") or "").strip():
-            raise ValueError("the recipe needs a name")
+            raise Wrong("the recipe needs a name")
         kept = {k: body.get(k) for k in ("name", "description", "servings", "servings_text", "source_url", "working_time",
                                          "waiting_time", "keywords", "steps", "properties")}
         return self.store.book_add("recipe", self._recipe({**kept, "image": None}))
@@ -111,7 +112,7 @@ class Book:
             data = files["image"][1] if "image" in files else pictures.fetch(files["image_url"][1])
             jpeg = pictures.as_jpeg(data, PICTURE_SIDE)
         except ValueError as e:
-            raise BookError(str(e)) from None
+            raise BookError(words(e)) from None
         row = {"jpeg": base64.b64encode(jpeg).decode()}
         old = re.match(r"/book/(\d+)-", recipe.get("image") or "")
         kept = self.store.book_put("picture", int(old[1]), row) if old else self.store.book_add("picture", row)
@@ -127,7 +128,7 @@ class Book:
         try:
             found = recipe_page.read(pictures.fetch(url, page=True).decode("utf-8", "replace"), url)
         except ValueError as e:
-            raise BookError(str(e)) from None
+            raise BookError(words(e)) from None
         if found is None:
             raise BookError("That page doesn't list its recipe in a way this can read. Add the recipe by hand instead")
         return {"recipe": found, "images": []}

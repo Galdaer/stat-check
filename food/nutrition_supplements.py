@@ -14,6 +14,7 @@ import re
 from typing import Any, Iterable, Optional
 
 from nutrition_core import NUTRIENT_LABELS, NUTRIENT_UNITS, NUTRIENTS
+from said import Wrong
 
 # In the order labels use. Anything with calories, such as a protein powder,
 # belongs in the food log, where its calories count. Fiber is allowed: a dose
@@ -56,23 +57,23 @@ def day_amounts(s: dict) -> dict[str, float]:
 def clean(name: str, serving: str, nutrients: dict[str, Any], also: str) -> dict:
     name, serving, also = (" ".join((x or "").split()) for x in (name, serving, also))
     if not name:
-        raise ValueError("give the supplement a name")
+        raise Wrong("give the supplement a name")
     got: dict[str, float] = {}
     for key, value in nutrients.items():
         if key in WITH_CALORIES:
-            raise ValueError(f"{NUTRIENT_LABELS[key]} belongs in the food log: add this as a food instead")
+            raise Wrong(f"{NUTRIENT_LABELS[key]} belongs in the food log: add this as a food instead")
         if key not in KEYS:
-            raise ValueError(f"there is no nutrient called {key}")
+            raise Wrong(f"there is no nutrient called {key}")
         if value is None:
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-            raise ValueError(f"{NUTRIENT_LABELS[key]} should be a plain number")
+            raise Wrong(f"{NUTRIENT_LABELS[key]} should be a plain number")
         if value * _GRAMS[NUTRIENT_UNITS[key]] > MOST_G:
-            raise ValueError(f"{NUTRIENT_LABELS[key]} looks too high. Check the unit on the label")
+            raise Wrong(f"{NUTRIENT_LABELS[key]} looks too high. Check the unit on the label")
         if value > 0:
             got[key] = float(value)
     if not got and not also:
-        raise ValueError("enter at least one amount from the label")
+        raise Wrong("enter at least one amount from the label")
     return {"name": name[:80], "serving": serving[:40] or "1 serving", "nutrients": got, "also": also[:300]}
 
 

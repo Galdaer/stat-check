@@ -21,6 +21,7 @@ import requests
 
 from nutrition_chart_read import Item, Unreadable, about, check, read
 from nutrition_diet import RULES, at, find, said
+from said import Missing, Wrong, words
 
 log = logging.getLogger("nutrition-api")
 
@@ -183,7 +184,7 @@ def refresh(store: Any, chart: Chart, now: datetime) -> str:
         url, data = fetch(chart)
     except (requests.RequestException, Unreadable) as e:
         # Not seen, so nothing is known to have changed. It ages out instead.
-        why = str(e) if isinstance(e, Unreadable) else "the site didn't answer"
+        why = e.said if isinstance(e, Unreadable) else "the site didn't answer"
         store.chart_missed(chart.chain, why, now)
         return why
     digest = hashlib.sha256(data).hexdigest()
@@ -193,8 +194,8 @@ def refresh(store: Any, chart: Chart, now: datetime) -> str:
     try:
         items = _read(data, chart)
     except Unreadable as e:
-        store.save_chart(chart.chain, url, digest, [], str(e), now)
-        return str(e)
+        store.save_chart(chart.chain, url, digest, [], words(e), now)
+        return words(e)
     store.save_chart(chart.chain, url, digest, _packed(items), None, now)
     return f"read {len(items)} items"
 
@@ -210,9 +211,9 @@ def bring(store: Any, data: bytes, now: datetime) -> dict:
     Whose it is comes from the chart: only one chain's known items can match.
     One that can't be read changes nothing."""
     if len(data) > MAX_BROUGHT:
-        raise ValueError("That file is too big to be an allergen chart.")
+        raise Wrong("That file is too big to be an allergen chart.")
     if not data.startswith(b"%PDF"):
-        raise ValueError("That isn't a PDF. Download the chart itself, then share that file.")
+        raise Wrong("That isn't a PDF. Download the chart itself, then share that file.")
     made, words = about(data)
     until = time.monotonic() + PATIENCE
     for chart in sorted(CHARTS, key=lambda c: _plain(c.chain) not in words):
@@ -224,14 +225,14 @@ def bring(store: Any, data: bytes, now: datetime) -> dict:
             continue
         old = store.chart(chart.chain)
         if usable(old, now) and not old["miss"]:
-            raise ValueError(f"Your server already keeps the {chart.chain} chart up to date.")
+            raise Wrong(f"Your server already keeps the {chart.chain} chart up to date.")
         if made and made < now - OUT_OF_DATE:
-            raise ValueError(f"That {chart.chain} chart is from {made:%B %Y}, which is too old to trust. Download the current one.")
+            raise Wrong(f"That {chart.chain} chart is from {made:%B %Y}, which is too old to trust. Download the current one.")
         store.save_chart(chart.chain, chart.page, hashlib.sha256(data).hexdigest(), _packed(items), None, now)
         # Still one a person brings, until the site says otherwise.
         store.chart_missed(chart.chain, NOT_WELCOME if old and old["miss"] == NOT_WELCOME else "brought by hand", now)
         return {"chain": chart.chain, "items": len(items), "made": made.date().isoformat() if made else None}
-    raise ValueError("That isn't a chart the app can read. It knows these: " + ", ".join(c.chain for c in CHARTS) + ".")
+    raise Wrong("That isn't a chart the app can read. It knows these: " + ", ".join(c.chain for c in CHARTS) + ".")
 
 
 def _plain(text: str) -> str:
@@ -393,7 +394,7 @@ def menu(store: Any, chain: str, diet: Mapping[str, str], now: datetime) -> dict
     """What fits them at one chain, under the chart's own headings."""
     chart = BY_CHAIN.get(chain)
     if not chart:
-        raise LookupError("There's no chart for that restaurant.")
+        raise Missing("There's no chart for that restaurant.")
     info = next(c for c in listing(store, diet, now) if c["name"] == chain)
     row = store.chart(chain)
     good, maybe = sort_out(row["items"], chart, diet) if not info["why"] else ([], [])

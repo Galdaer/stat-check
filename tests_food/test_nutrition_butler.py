@@ -9,6 +9,7 @@ import test_nutrition_api as base
 from test_nutrition_api import svc  # noqa: F401
 import nutrition_butler as butler
 import nutrition_keys
+from said import Wrong
 
 GOOD = "https://api.anthropic.com/v1/claude_code/routines/trig_01ABCdef/fire"
 KEY = "note-key-{}"
@@ -31,7 +32,7 @@ def chat(svc):  # noqa: F811
     def wake():
         runs.append(1)
         if svc.refuses:
-            raise ValueError(svc.refuses)
+            raise Wrong(svc.refuses)
         return f"https://claude.ai/code/session_{len(runs)}"
     svc.wake, svc.awake, svc.refuses, svc.runs = wake, lambda: True, "", runs
     return svc

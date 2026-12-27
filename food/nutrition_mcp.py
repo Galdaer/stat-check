@@ -22,6 +22,7 @@ from nutrition_fdc import FdcError
 from nutrition_service import NutritionService
 from recipe_book import BookError
 from tandoor_client import TandoorError
+from said import words
 
 INSTRUCTIONS = """\
 Nutrition log for one person, the user. Food data comes from USDA
@@ -99,13 +100,13 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
         try:
             return fn(*args, **kwargs)
         except (ValueError, LookupError) as e:
-            raise ToolError(str(e)) from e
+            raise ToolError(words(e)) from e
         except FdcError as e:
-            raise ToolError(f"FoodData Central: {e}") from e
+            raise ToolError(f"FoodData Central: {e.said}") from e
         except TandoorError as e:
-            raise ToolError(str(e) if isinstance(e, BookError) else f"Tandoor: {e}") from e
+            raise ToolError(e.said if isinstance(e, BookError) else f"Tandoor: {e.said}") from e
         except RuntimeError as e:
-            raise ToolError(str(e)) from e
+            raise ToolError(words(e)) from e
 
     @mcp.tool(annotations={**READ, "openWorldHint": True})
     def search_foods(query: str, data_types: Optional[list[str]] = None, limit: int = 10) -> dict:

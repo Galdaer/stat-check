@@ -46,6 +46,14 @@ MIN_SPAN, MIN_WEIGHTS, MIN_FOOD = 28, 12, 14
 TREND_DAYS, TREND_MIN, TREND_SPAN = 42, 8, 14
 
 
+class NotAllowed(ValueError):
+    """A goal that can't be used. said is written for them."""
+
+    def __init__(self, said: str):
+        super().__init__(said)
+        self.said = said
+
+
 def age_on(today: date, birth_year: int) -> int:
     return today.year - birth_year
 
@@ -213,27 +221,27 @@ def check(goal: dict, lb: Optional[float], today: date, last: Optional[float] = 
     not to refuse a goal to lose more. say: how to write a weight."""
     kind = goal["kind"]
     if kind not in KINDS or goal["rate"] not in RATES[kind]:
-        raise ValueError(f"for {kind}, the rate must be one of {RATES.get(kind)}")
+        raise NotAllowed(f"for {kind}, the rate must be one of {RATES.get(kind)}")
     if goal["sex"] not in FLOOR or goal["activity"] not in ACTIVITY:
-        raise ValueError("unknown sex or activity")
+        raise NotAllowed("unknown sex or activity")
     if not MIN_AGE <= age_on(today, goal["birth_year"]) <= 100:
-        raise ValueError("These rules are for adults 19 and over. Check the birth year.")
+        raise NotAllowed("These rules are for adults 19 and over. Check the birth year.")
     if not 48 <= goal["height_in"] <= 90:
-        raise ValueError("Height should be from 48 to 90 inches (122 to 228 cm).")
+        raise NotAllowed("Height should be from 48 to 90 inches (122 to 228 cm).")
     least = lb_at_bmi(UNDERWEIGHT, goal["height_in"])
     lowest = say(math.ceil(least))
     want = goal.get("target_lb")
     known = lb if lb is not None else last
     if kind == "lose" and known is not None and known <= least:
-        raise ValueError(f"You're already at or under a healthy weight for your height ({lowest}), "
+        raise NotAllowed(f"You're already at or under a healthy weight for your height ({lowest}), "
                          "so this app won't set a goal to lose more.")
     if want is not None:
         if want < least:
-            raise ValueError(f"For your height, a goal weight should be at least {lowest}.")
+            raise NotAllowed(f"For your height, a goal weight should be at least {lowest}.")
         if want > 700:
-            raise ValueError("That goal weight is too high to be right.")
+            raise NotAllowed("That goal weight is too high to be right.")
         if lb is not None and ((kind == "gain" and want <= lb) or (kind == "lose" and want >= lb)):
-            raise ValueError(f"To {kind}, the goal weight has to be {'above' if kind == 'gain' else 'below'} "
+            raise NotAllowed(f"To {kind}, the goal weight has to be {'above' if kind == 'gain' else 'below'} "
                              f"your weight now, {say(lb)}.")
 
 

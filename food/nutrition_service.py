@@ -78,6 +78,7 @@ from nutrition_voice import (
     portions_phrase,
     today_speech,
 )
+from said import Missing, NotReady, Wrong, words
 
 log = logging.getLogger("nutrition-api")
 
@@ -107,7 +108,7 @@ def parse_day(value: Optional[str]) -> date:
     try:
         return date.fromisoformat(value)
     except ValueError:
-        raise ValueError(f"'{value}' is not a date; use YYYY-MM-DD") from None
+        raise Wrong(f"'{value}' is not a date; use YYYY-MM-DD") from None
 
 
 def _hit(food_id: int, food: dict) -> dict:
@@ -177,7 +178,7 @@ class NutritionService:
         if have and not force:
             return {"loaded": False, "methods": have}
         if self.retention_fetch is None:
-            raise RuntimeError("no retention source configured")
+            raise NotReady("no retention source configured")
         rows = parse_retention_text(self.retention_fetch())
         self.store.load_retention(rows)
         return {"loaded": True, "methods": self.store.retention_count()}
@@ -201,7 +202,7 @@ class NutritionService:
         table = self.store.get_retention(wanted)
         unknown = [c for c in wanted if c not in table]
         if unknown:
-            raise ValueError(f"unknown cooking method code(s): {', '.join(unknown)}; "
+            raise Wrong(f"unknown cooking method code(s): {', '.join(unknown)}; "
                              "use find_cooking_methods")
         return table
 
@@ -227,7 +228,7 @@ class NutritionService:
                      limit: int = 10) -> dict:
         query = (query or "").strip()
         if not query:
-            raise ValueError("query is empty")
+            raise Wrong("query is empty")
         own = [
             {"food_id": f["id"], "description": f["description"], "data_type": "Custom"}
             for f in self.store.search_custom_foods(query, limit=5)
@@ -247,7 +248,7 @@ class NutritionService:
             if not local and not own:
                 raise
             return {"own_foods": own, "fdc_foods": local,
-                    "note": f"{e}. Showing saved foods only; newer or packaged "
+                    "note": f"{e.said}. Showing saved foods only; newer or packaged "
                             "products may be missing."}
         fdc = [_hit(p["fdc_id"], p) for p in map(parse_fdc_food, hits)]
         seen = {f["food_id"] for f in fdc}
@@ -297,7 +298,7 @@ class NutritionService:
             if food_id in have:
                 continue
             if food_id <= 0:
-                raise LookupError(f"No food with id {food_id}")
+                raise Missing(f"No food with id {food_id}")
             parsed = parse_fdc_food(self.fdc.get_food(food_id))
             self.store.upsert_fdc_food(parsed)
         if len(have) < len(ids):
@@ -322,7 +323,7 @@ class NutritionService:
                         nutrients_per_serving: dict[str, float]) -> dict:
         name = (name or "").strip()
         if not name:
-            raise ValueError("name is empty")
+            raise Wrong("name is empty")
         per100 = per_100g_from_serving(nutrients_per_serving, float(serving_grams))
         portions = [{"description": serving_description or "1 serving",
                      "grams": float(serving_grams)}]
@@ -336,16 +337,16 @@ class NutritionService:
                    tandoor_id: Optional[int] = None) -> dict:
         name = (name or "").strip()
         if not name:
-            raise ValueError("name is empty")
+            raise Wrong("name is empty")
         if not ingredients:
-            raise ValueError("a recipe needs at least one ingredient")
+            raise Wrong("a recipe needs at least one ingredient")
         if float(servings) <= 0:
-            raise ValueError("servings must be greater than 0")
+            raise Wrong("servings must be greater than 0")
         clean: list[dict[str, Any]] = []
         for ing in ingredients:
             grams = float(ing["grams"])
             if grams <= 0:
-                raise ValueError(f"grams must be greater than 0 ({ing.get('original_text') or ing})")
+                raise Wrong(f"grams must be greater than 0 ({ing.get('original_text') or ing})")
             clean.append({"food_id": int(ing["food_id"]), "grams": grams,
                           "original_text": ing.get("original_text"),
                           "retention_code": ing.get("retention_code") or None})
@@ -383,9 +384,9 @@ class NutritionService:
     def _to_match(self, tandoor_id: int) -> dict:
         recipe = next((o for o in self._originals() if int(o["id"]) == int(tandoor_id)), None)
         if recipe is None:
-            raise LookupError("That recipe isn't in your recipes.")
+            raise Missing("That recipe isn't in your recipes.")
         if self.store.recipes_for_tandoor([int(tandoor_id)]).get(int(tandoor_id)):
-            raise ValueError(f"{recipe['name']} has its nutrients already")
+            raise Wrong(f"{recipe['name']} has its nutrients already")
         return recipe
 
     def match_recipe(self, tandoor_id: int) -> dict:
@@ -428,7 +429,7 @@ class NutritionService:
     # Tandoor ---------------------------------------------------------------
     def _tandoor(self) -> Any:
         if self.tandoor is None:
-            raise RuntimeError("Tandoor isn't set up for nutrition-api (TANDOOR_API_TOKEN)")
+            raise NotReady("Tandoor isn't set up for nutrition-api (TANDOOR_API_TOKEN)")
         return self.tandoor()
 
     def tandoor_find(self, query: str, favorites: bool = False,
@@ -461,7 +462,7 @@ class NutritionService:
         from tandoor_client import create
 
         if not (recipe or {}).get("name"):
-            raise ValueError("the recipe needs a name")
+            raise Wrong("the recipe needs a name")
         result = create(self._tandoor(), recipe, allow_duplicate=allow_duplicate)
         self.forget_tandoor()
         if image_url or copy_picture_from:
@@ -475,7 +476,7 @@ class NutritionService:
         try:
             return {"picture": self.tandoor_set_picture(int(result["id"]), image_url, copy_from)["picture"]}
         except (ValueError, LookupError, TandoorError) as e:
-            return {"picture_error": f"{e}; the recipe is saved without one"}
+            return {"picture_error": f"{words(e)}; the recipe is saved without one"}
 
     def tandoor_edit(self, tandoor_id: int, **changes: Any) -> dict:
         """Change a Tandoor recipe in place; see tandoor_edit.edit_recipe."""
@@ -511,7 +512,7 @@ class NutritionService:
         from tandoor_client import upload_picture
 
         if bool(image_url) == bool(copy_from):
-            raise ValueError("give either image_url or copy_from")
+            raise Wrong("give either image_url or copy_from")
         client = self._tandoor()
         data = pictures.fetch(image_url) if image_url else self._picture(int(copy_from or 0))
         upload_picture(client, int(tandoor_id), pictures.as_jpeg(data, PICTURE_SIDE))
@@ -522,10 +523,10 @@ class NutritionService:
         client = self._tandoor()
         address = client.request("GET", f"recipe/{tandoor_id}/").get("image")
         if not address:
-            raise LookupError(f"Recipe {tandoor_id} has no picture")
+            raise Missing(f"Recipe {tandoor_id} has no picture")
         got = client.image(address)
         if not got:
-            raise LookupError(f"Recipe {tandoor_id}'s picture can't be read from Tandoor")
+            raise Missing(f"Recipe {tandoor_id}'s picture can't be read from Tandoor")
         return got[0]
 
     def tandoor_picture(self, tandoor_id: int) -> bytes:
@@ -536,7 +537,7 @@ class NutritionService:
 
     def link_tandoor(self, recipe_id: int, tandoor_id: Optional[int]) -> dict:
         if not self.store.set_recipe_tandoor(int(recipe_id), int(tandoor_id) if tandoor_id else None):
-            raise LookupError(f"No recipe with id {recipe_id}")
+            raise Missing(f"No recipe with id {recipe_id}")
         return {"recipe_id": int(recipe_id), "tandoor_id": int(tandoor_id) if tandoor_id else None,
                 **self._nutrients_to_tandoor(int(recipe_id))}
 
@@ -589,7 +590,7 @@ class NutritionService:
             return {"tandoor_nutrients": self._write_nutrients(recipe)}
         except (TandoorError, RuntimeError) as e:
             log.warning("nutrients of recipe %s not written to Tandoor: %s", recipe_id, e)
-            return {"tandoor_nutrients": {"error": f"{e}; run tandoor_sync_nutrients later"}}
+            return {"tandoor_nutrients": {"error": f"{words(e)}; run tandoor_sync_nutrients later"}}
 
     def tandoor_sync_nutrients(self, recipe_id: Optional[int] = None) -> list[dict]:
         """Write nutrients to Tandoor for one linked recipe, or for all."""
@@ -599,9 +600,9 @@ class NutritionService:
         else:
             recipe = self.store.get_recipe(int(recipe_id))
             if recipe is None:
-                raise LookupError(f"No recipe with id {recipe_id}")
+                raise Missing(f"No recipe with id {recipe_id}")
             if not recipe.get("tandoor_id"):
-                raise ValueError(f"recipe {recipe_id} has no Tandoor recipe; use link_tandoor_recipe first")
+                raise Wrong(f"recipe {recipe_id} has no Tandoor recipe; use link_tandoor_recipe first")
             ids = [int(recipe_id)]
         return [{"recipe_id": i, **self._nutrients_to_tandoor(i)["tandoor_nutrients"]} for i in ids]
 
@@ -610,7 +611,7 @@ class NutritionService:
         from tandoor_plan import list_meals
 
         if not 1 <= int(days) <= MAX_PERIOD_DAYS:
-            raise ValueError(f"days must be 1 to {MAX_PERIOD_DAYS}")
+            raise Wrong(f"days must be 1 to {MAX_PERIOD_DAYS}")
         first = parse_day(start)
         last = first + timedelta(days=int(days) - 1)
         return {"start": first.isoformat(), "end": last.isoformat(),
@@ -801,7 +802,7 @@ class NutritionService:
         else:
             got = None
         if not got:
-            raise LookupError("No picture")
+            raise Missing("No picture")
         if len(self._photos) >= 150:
             self._photos.pop(next(iter(self._photos)))
         self._photos[key] = got
@@ -936,16 +937,16 @@ class NutritionService:
         about = {k: v for k, v in changes.items() if k in self.ABOUT}
         goal = self.store.weight_goal()
         if goal and changes.get("status"):
-            raise ValueError(self.NO_GOAL + " Remove your weight goal first.")
+            raise Wrong(self.NO_GOAL + " Remove your weight goal first.")
         if goal and about:
             if None in about.values():
-                raise ValueError("the weight goal needs your sex, birth year and height; remove the goal first")
+                raise Wrong("the weight goal needs your sex, birth year and height; remove the goal first")
             goal = {**goal, **about}
             days = goals.daily([(r["day"], r["lb"]) for r in self._weights()[0]])
             goals.check(goal, goals.current(days, today()), today(), days[-1][1] if days else None, self._say_weight)
         if changes.get("supplements_daily") is not None:
             if not isinstance(changes["supplements_daily"], bool):
-                raise ValueError("supplements_daily is true or false")
+                raise Wrong("supplements_daily is true or false")
             self._fill_supplements()
             self._filled = None
             # The day it was turned on, so it never fills in days before that.
@@ -1006,14 +1007,14 @@ class NutritionService:
         mine = self.store.supplements()
         old: dict = next((s for s in mine if s["id"] == supplement_id), {})
         if take is not None and not 0 < take <= 50 or times is not None and not 1 <= times <= 12:
-            raise ValueError("check how many you take, and how many times a day")
+            raise Wrong("check how many you take, and how many times a day")
         given = {**pills.clean(name, serving, nutrients, also), "take": take or old.get("take"),
                  "times": times or old.get("times") or 1, "since": today()}
         if any(s["name"].casefold() == given["name"].casefold() and s["id"] != supplement_id for s in mine):
-            raise ValueError(f"{given['name']} is on the list already")
+            raise Wrong(f"{given['name']} is on the list already")
         saved = self.store.save_supplement(given, supplement_id)
         if saved is None:
-            raise LookupError(f"No supplement with id {supplement_id}")
+            raise Missing(f"No supplement with id {supplement_id}")
         self._filled = None
         self.store.redose_supplement(saved, today(), pills.dose(given)[0], pills.day_amounts(given))
         self._fill_supplements()
@@ -1023,18 +1024,18 @@ class NutritionService:
     def stop_supplement(self, supplement_id: int) -> dict:
         self._fill_supplements()
         if not self.store.stop_supplement(int(supplement_id)):
-            raise LookupError(f"No supplement with id {supplement_id}")
+            raise Missing(f"No supplement with id {supplement_id}")
         return {"id": int(supplement_id), "stopped": True}
 
     def take_supplements(self, ids: list[int], day: Optional[str] = None) -> dict:
         """The day's whole dose of each, once, however often it is ticked."""
         d = parse_day(day)
         if d > today():
-            raise ValueError("that day hasn't happened yet")
+            raise Wrong("that day hasn't happened yet")
         mine = {s["id"]: s for s in self.store.supplements()}
         for i in ids:
             if i not in mine:
-                raise LookupError(f"No supplement with id {i}")
+                raise Missing(f"No supplement with id {i}")
         for i in ids:
             self.store.take_supplement(i, d, pills.dose(mine[i])[0], pills.day_amounts(mine[i]))
         self.sync_days([d])
@@ -1043,7 +1044,7 @@ class NutritionService:
     def untake_supplement(self, entry_id: int) -> dict:
         d = self.store.untake_supplement(int(entry_id))
         if d is None:
-            raise LookupError(f"No supplement entry with id {entry_id}")
+            raise Missing(f"No supplement entry with id {entry_id}")
         self.sync_days([_as_date(d)])
         return self.supplements(_as_date(d).isoformat())
 
@@ -1122,7 +1123,7 @@ class NutritionService:
     def stimulants(self, days: int = 7) -> dict:
         """Caffeine and alcohol by day, from the food log and drinks."""
         if not 1 <= days <= 92:
-            raise ValueError("days must be 1 to 92")
+            raise Wrong("days must be 1 to 92")
         d, his = today(), self.food_settings()
         got, unsure = self._stimulants(d - timedelta(days=days - 1), d)
         status = his["status"] if his["sex"] == "female" else None
@@ -1147,7 +1148,7 @@ class NutritionService:
 
     def _wake(self) -> str:
         if self.wake is None or not self.awake():
-            raise ValueError("Claude isn't connected. Add its trigger in Settings.")
+            raise Wrong("Claude isn't connected. Add its trigger in Settings.")
         return self.wake()
 
     def butler_send(self, key: str, text: str) -> dict:
@@ -1386,16 +1387,16 @@ class NutritionService:
     def set_reward(self, name: str, cost: int) -> dict:
         name = " ".join(name.split())
         if not name:
-            raise ValueError("give the reward a name")
+            raise Wrong("give the reward a name")
         self.store.set_reward(name, int(cost))
         return self.quests()
 
     def claim_reward(self, reward_id: int) -> dict:
         now = self.quests()
         if not now["reward"] or now["reward"]["id"] != reward_id:
-            raise LookupError("that reward isn't open")
+            raise Missing("that reward isn't open")
         if not now["reward"]["ready"]:
-            raise ValueError("not enough points yet")
+            raise Wrong("not enough points yet")
         self.store.claim_reward(reward_id)
         return self.quests()
 
@@ -1503,7 +1504,7 @@ class NutritionService:
         items it may have used, so they can lower them."""
         day = parse_day(cooked_on)
         if day > today():
-            raise ValueError("that day hasn't happened yet")
+            raise Wrong("that day hasn't happened yet")
         batch = self.record_batch(recipe_id, portions, day.isoformat(), scale, client_key=key)
         used: list[dict] = []
         try:
@@ -1539,7 +1540,7 @@ class NutritionService:
         for i in items:
             name = " ".join(str(i.get("name") or "").split())[:120]
             if not name:
-                raise ValueError("an item needs a name")
+                raise Wrong("an item needs a name")
             amount = " ".join(str(i.get("amount") or "").split())[:120]
             if self._to_buy(home.food_key(name), name, amount, "") is not None:
                 added.append(name)
@@ -1551,11 +1552,11 @@ class NutritionService:
         tomorrow unless start says otherwise. Nothing is saved."""
         first = parse_day(start) if start else today() + timedelta(days=1)
         if first < today():
-            raise ValueError("start with today or a later day")
+            raise Wrong("start with today or a later day")
         types = {t.casefold(): t for t in self._meal_types()}
         wanted = [types[m.casefold()] for m in meals or ["Lunch", "Dinner"] if m.casefold() in types]
         if not wanted:
-            raise ValueError(f"meals can be: {', '.join(types.values())}")
+            raise Wrong(f"meals can be: {', '.join(types.values())}")
         his, ref = self.food_settings(), self._reference()
         diet, never = his["diet"], never_match(his["never_eat"])
         asked = [" ".join(u.split())[:60] for u in use or [] if u.strip()][:8]
@@ -1639,23 +1640,23 @@ class NutritionService:
     def change_shopping(self, item_id: int, got: Optional[bool] = None, removed: bool = False,
                         product: Optional[dict] = None) -> dict:
         if not self.store.change_shopping(int(item_id), got, removed, product):
-            raise LookupError("That isn't on the list any more.")
+            raise Missing("That isn't on the list any more.")
         return self.shopping()
 
     def cart_shopping(self, wanted: list[dict], modality: str) -> dict:
         """Adds the products they picked for these items to their Kroger cart.
         What's in it from here already isn't added again."""
         if self.cart is None:
-            raise RuntimeError("The Kroger cart isn't connected.")
+            raise NotReady("The Kroger cart isn't connected.")
         with self._carting:
             rows = {int(r["id"]): r for r in self.store.shopping() if r["got_at"] is None}
             going = []
             for w in {int(w["id"]): w for w in wanted}.values():
                 row = rows.get(int(w["id"]))
                 if row is None:
-                    raise ValueError("Your list has changed. Check it and try again.")
+                    raise Wrong("Your list has changed. Check it and try again.")
                 if not row.get("product"):
-                    raise ValueError(f"Pick a Kroger product for {row['name']} first.")
+                    raise Wrong(f"Pick a Kroger product for {row['name']} first.")
                 if not row["product"].get("carted"):
                     going.append((row, int(w["quantity"])))
             if going:
@@ -1676,14 +1677,14 @@ class NutritionService:
 
     def shopping_prices(self, q: str) -> dict:
         if not self.kroger or not self.kroger.ready:
-            raise RuntimeError("Kroger isn't connected.")
+            raise NotReady("Kroger isn't connected.")
         never = never_match(self.food_settings()["never_eat"])
         return {"q": q, "products": [p for p in self.kroger.prices(q) if not never(p["name"])]}
 
     def set_suggestion_pref(self, key: str, name: str, pref: Optional[str]) -> dict:
         """pref: "hidden", "favorite" or None to clear it."""
         if pref not in (None, "hidden", "favorite"):
-            raise ValueError("pref must be hidden, favorite or null")
+            raise Wrong("pref must be hidden, favorite or null")
         self.store.set_suggestion_pref(key, name, pref)
         return {"key": key, "pref": pref}
 
@@ -1692,13 +1693,13 @@ class NutritionService:
         to batches recorded from now on; recorded batches keep theirs."""
         recipe = self.store.get_recipe(int(recipe_id))
         if recipe is None:
-            raise LookupError(f"No recipe with id {recipe_id}")
+            raise Missing(f"No recipe with id {recipe_id}")
         in_recipe = {int(i["food_id"]) for i in recipe["ingredients"]}
         self._retention_table(c.get("retention_code") for c in cooking)
         for c in cooking:
             fid = int(c["food_id"])
             if fid not in in_recipe:
-                raise ValueError(f"food {fid} is not an ingredient of this recipe")
+                raise Wrong(f"food {fid} is not an ingredient of this recipe")
             self.store.set_ingredient_retention(int(recipe_id), fid, c.get("retention_code") or None)
         recipe = self.store.get_recipe(int(recipe_id))
         assert recipe is not None
@@ -1719,7 +1720,7 @@ class NutritionService:
                      client_key: Optional[str] = None) -> dict:
         recipe = self.store.get_recipe(int(recipe_id))
         if recipe is None:
-            raise LookupError(f"No recipe with id {recipe_id}")
+            raise Missing(f"No recipe with id {recipe_id}")
         adjustments = [
             {"food_id": int(a["food_id"]), "grams": float(a["grams"]),
              **({"note": a["note"]} if a.get("note") else {})}
@@ -1757,7 +1758,7 @@ class NutritionService:
     def batch_portion(self, batch: dict) -> Totals:
         recipe = self.store.get_recipe(int(batch["recipe_id"]))
         if recipe is None:
-            raise LookupError(f"Recipe {batch['recipe_id']} is gone")
+            raise Missing(f"Recipe {batch['recipe_id']} is gone")
         ingredients = batch_ingredients(
             [(i["food_id"], i["grams"]) for i in recipe["ingredients"]],
             float(batch["scale"]), batch.get("adjustments") or [],
@@ -1787,16 +1788,16 @@ class NutritionService:
         """How many of a batch's portions are in the freezer now; 0 for none."""
         batch = next((b for b in self.store.list_batches() if int(b["id"]) == int(batch_id)), None)
         if batch is None:
-            raise LookupError(f"No leftovers with id {batch_id}")
+            raise Missing(f"No leftovers with id {batch_id}")
         left = round(batch["portions"] - batch["portions_logged"], 2)
         if not 0 <= float(portions) <= left:
-            raise ValueError(f"there are {left:g} portions left, so frozen should be from 0 to {left:g}")
+            raise Wrong(f"there are {left:g} portions left, so frozen should be from 0 to {left:g}")
         self.store.set_batch_frozen(int(batch_id), float(portions))
         return {"batch_id": int(batch_id), "frozen": float(portions), "portions_left": left}
 
     def finish_batch(self, batch_id: int, finished: bool = True) -> dict:
         if self.store.get_batch(int(batch_id)) is None:
-            raise LookupError(f"No batch with id {batch_id}")
+            raise Missing(f"No batch with id {batch_id}")
         self.store.set_batch_finished(int(batch_id), finished)
         return {"batch_id": int(batch_id), "finished": finished}
 
@@ -1811,13 +1812,13 @@ class NutritionService:
         {"logged": False, "question"}, and confirmed=True saves it as it is."""
         day = parse_day(eaten_on)
         if (batch_id is None) == (food_id is None):
-            raise ValueError("give either batch_id (with portions) or food_id (with grams or servings)")
+            raise Wrong("give either batch_id (with portions) or food_id (with grams or servings)")
         if batch_id is not None:
             if not portions or float(portions) <= 0:
-                raise ValueError("portions must be greater than 0")
+                raise Wrong("portions must be greater than 0")
             batch = self.store.get_batch(int(batch_id))
             if batch is None:
-                raise LookupError(f"No batch with id {batch_id}")
+                raise Missing(f"No batch with id {batch_id}")
             totals = self.batch_portion(batch).scaled(float(portions))
             question = None if confirmed else self._odd(
                 ("recipe", int(batch["recipe_id"])), batch["recipe_name"], "portions", float(portions), totals,
@@ -1834,10 +1835,10 @@ class NutritionService:
             food = self.ensure_foods([int(food_id)])[int(food_id)]  # type: ignore[arg-type]
             if grams is None and servings is not None:
                 if not food["portions"]:
-                    raise ValueError("this food has no serving size; give grams")
+                    raise Wrong("this food has no serving size; give grams")
                 grams = float(servings) * float(food["portions"][0]["grams"])
             if not grams or float(grams) <= 0:
-                raise ValueError("grams must be greater than 0")
+                raise Wrong("grams must be greater than 0")
             table = self._retention_table([retention_code])
             code = retention_code or None
             nutrients = cooked_foods({int(food["id"]): food["nutrients"]},
@@ -1911,7 +1912,7 @@ class NutritionService:
         own id for this tap: the same key again changes nothing."""
         day = parse_day(eaten_on)
         if day > today():
-            raise ValueError("that day hasn't happened yet")
+            raise Wrong("that day hasn't happened yet")
         meal = meal or meal_for_hour(datetime.now(ZoneInfo(self.tz)).hour)
         done = [self.store.intake_by_key(f"{key}:{i}") for i in range(len(items))]
         fields = ("batch_id", "portions", "food_id", "grams", "retention_code")
@@ -1932,7 +1933,7 @@ class NutritionService:
         if batch_id is not None and portions:
             batch = self.store.get_batch(int(batch_id))
             if batch is None:
-                raise LookupError(f"No batch with id {batch_id}")
+                raise Missing(f"No batch with id {batch_id}")
             return self._odd(("recipe", int(batch["recipe_id"])), batch["recipe_name"], "portions", float(portions),
                              self.batch_portion(batch).scaled(float(portions)),
                              batch["portions"] - batch["portions_logged"])
@@ -1940,13 +1941,13 @@ class NutritionService:
             food = self.ensure_foods([int(food_id)])[int(food_id)]
             return self._odd(("food", int(food_id)), food["description"], "g", float(grams),
                              food_totals(food["nutrients"], float(grams)))
-        raise ValueError("each food needs an amount")
+        raise Wrong("each food needs an amount")
 
     # days ---------------------------------------------------------------
     def mark_day(self, day: str, finished: Optional[bool]) -> dict:
         d = parse_day(day)
         if d > today():
-            raise ValueError("that day hasn't happened yet")
+            raise Wrong("that day hasn't happened yet")
         self.store.mark_day(d, finished)
         return {"date": d.isoformat(), "finished": finished, "counts": self._counted(d, d).get(d, False),
                 "influx_written": self.sync_days([d])}
@@ -2022,7 +2023,7 @@ class NutritionService:
     def set_goal(self, goal: Optional[dict]) -> dict:
         if goal is not None:
             if goal["sex"] == "female" and home.settings(self.store)["status"]:
-                raise ValueError(self.NO_GOAL)
+                raise Wrong(self.NO_GOAL)
             days = goals.daily([(r["day"], r["lb"]) for r in self._weights()[0]])
             goals.check(goal, goals.current(days, today()), today(), days[-1][1] if days else None, self._say_weight)
         # Kept as their details too, so they're still known without a goal.
@@ -2036,9 +2037,9 @@ class NutritionService:
                    client_key: Optional[str] = None) -> dict:
         d = parse_day(day)
         if d > today():
-            raise ValueError("that day hasn't happened yet")
+            raise Wrong("that day hasn't happened yet")
         if not 60 <= weight_lb <= 700:
-            raise ValueError(f"Weight should be from {self._say_weight(60)} to {self._say_weight(700)}.")
+            raise Wrong(f"Weight should be from {self._say_weight(60)} to {self._say_weight(700)}.")
         others = self._weights()[0]
         if others and not confirmed:
             last = min(others, key=lambda r: abs((r["day"] - d).days))
@@ -2051,7 +2052,7 @@ class NutritionService:
 
     def undo_weight(self, entry_id: int) -> dict:
         if not self.store.delete_weigh_in(int(entry_id)):
-            raise LookupError(f"No weight with id {entry_id}")
+            raise Missing(f"No weight with id {entry_id}")
         return {"removed": int(entry_id)}
 
     # barcodes -----------------------------------------------------------
@@ -2087,7 +2088,7 @@ class NutritionService:
     def undo_intake(self, entry_id: int) -> dict:
         row = self.store.delete_intake(int(entry_id))
         if row is None:
-            raise LookupError(f"No active log entry with id {entry_id}")
+            raise Missing(f"No active log entry with id {entry_id}")
         day = _as_date(row["eaten_on"])
         influx = self.sync_days([day])
         return {"entry_id": int(entry_id), "eaten_on": day.isoformat(), "undone": True,
@@ -2230,9 +2231,9 @@ class NutritionService:
         end_d = parse_day(end)
         start_d = parse_day(start) if start else end_d - timedelta(days=6)
         if start_d > end_d:
-            raise ValueError("start is after end")
+            raise Wrong("start is after end")
         if (end_d - start_d).days >= MAX_PERIOD_DAYS:
-            raise ValueError(f"period is longer than {MAX_PERIOD_DAYS} days")
+            raise Wrong(f"period is longer than {MAX_PERIOD_DAYS} days")
         totals, entries = self._day_totals(start_d, end_d)
         counted = self._counted(start_d, end_d)
         logged = sorted(d for d in totals if counted.get(d))
@@ -2291,7 +2292,7 @@ class NutritionService:
     def sync_range(self, start: str, end: str) -> dict:
         s, e = parse_day(start), parse_day(end)
         if s > e or (e - s).days >= 366:
-            raise ValueError("range must run forward and cover at most a year")
+            raise Wrong("range must run forward and cover at most a year")
         days = [s + timedelta(days=i) for i in range((e - s).days + 1)]
         return {"days": len(days), "influx_written": self.sync_days(days)}
 

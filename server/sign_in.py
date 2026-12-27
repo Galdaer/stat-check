@@ -26,7 +26,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from accounts import Accounts, Throttle, Unavailable, new_secret
+from accounts import Accounts, Refused, Throttle, Unavailable, new_secret
 
 log = logging.getLogger("stat-check-app")
 CODE_SECONDS = 120
@@ -142,8 +142,8 @@ class SignIn:
             return self._setup_form("The two passwords don't match.", 422)
         try:
             await run_in_threadpool(self.accounts.create_first, f.get("name", ""), f.get("password", ""))
-        except ValueError as e:
-            return self._setup_form(str(e), 422)
+        except Refused as e:
+            return self._setup_form(e.said, 422)
         except Unavailable:
             return self._setup_form(self.DOWN, 503)
         except LookupError:

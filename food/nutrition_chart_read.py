@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, Optional
+from said import Said
 
 HEADS = {"milk": ("dairy",), "dairy": ("dairy",), "egg": ("egg",), "eggs": ("egg",), "soy": ("soy",),
          "wheat": ("wheat",), "gluten": ("gluten",), "wheat/gluten": ("wheat", "gluten"),
@@ -22,7 +23,7 @@ NUMBERS = {"totalcalories(cal.)": "energy_kcal", "calories": "energy_kcal", "pro
 MAX_PAGES = 60
 
 
-class Unreadable(Exception):
+class Unreadable(Said):
     """The chart isn't laid out the way its reader expects."""
 
 

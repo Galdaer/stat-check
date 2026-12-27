@@ -49,6 +49,7 @@ from nutrition_service import LOCAL_TZ, NutritionService
 from recipe_book import Book, BookError
 from tandoor_client import Client as TandoorClient
 from tandoor_client import TandoorError
+from said import Wrong, words
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 log = logging.getLogger("nutrition-api")
@@ -69,7 +70,7 @@ def _try_tandoor(fields: dict[str, str]) -> None:
     try:
         TandoorClient(fields["token"]).list("meal-type/", {"page_size": 1})
     except TandoorError as e:
-        raise ValueError("Tandoor refused that token." if e.status_code in (401, 403)
+        raise Wrong("Tandoor refused that token." if e.status_code in (401, 403)
                          else "Tandoor didn't answer. Try again in a minute.") from None
 
 
@@ -81,7 +82,7 @@ def _try_usda(fields: dict[str, str]) -> None:
     try:
         FdcClient(fields["api_key"]).search("egg", page_size=1)
     except FdcError as e:
-        raise ValueError("USDA refused that key." if "HTTP 40" in str(e)
+        raise Wrong("USDA refused that key." if "HTTP 40" in e.said
                          else "USDA didn't answer. Try again in a minute.") from None
 
 
@@ -234,15 +235,15 @@ def run(fn, *args, **kwargs) -> Any:
     try:
         return fn(*args, **kwargs)
     except LookupError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=404, detail=words(e))
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=words(e))
     except FdcError as e:
-        raise HTTPException(status_code=e.status_code, detail=str(e))
+        raise HTTPException(status_code=e.status_code, detail=words(e))
     except TandoorError as e:
-        raise HTTPException(status_code=502, detail=str(e) if isinstance(e, BookError) else f"Tandoor: {e}")
+        raise HTTPException(status_code=502, detail=e.said if isinstance(e, BookError) else f"Tandoor: {e.said}")
     except RuntimeError as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        raise HTTPException(status_code=503, detail=words(e))
 
 
 @app.get("/health")
@@ -833,7 +834,7 @@ class NearIn(BaseModel):
 def _kroger_stores(zip_code: str) -> dict:
     fields = _keys.get("kroger")
     if not (fields["client_id"] and fields["client_secret"]):
-        raise ValueError("Save your Kroger client ID and secret first.")
+        raise Wrong("Save your Kroger client ID and secret first.")
     return {"stores": _kroger_with(fields).stores(zip_code)}
 
 
@@ -897,7 +898,7 @@ def load_retention(force: bool = False) -> dict:
     try:
         return get_service().load_retention(force=force)
     except (requests.RequestException, OSError, ValueError, RuntimeError) as e:
-        raise HTTPException(status_code=502, detail=f"couldn't load the table: {e}")
+        raise HTTPException(status_code=502, detail=f"USDA's table wasn't loaded. {words(e)}") from None
 
 
 class BatchIn(BaseModel):

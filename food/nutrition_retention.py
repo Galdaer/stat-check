@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import os
 from typing import Any, Iterable, Optional
+from said import Wrong
 
 RETENTION_URL = os.environ.get(
     "NUTRITION_RETENTION_URL",
@@ -92,7 +93,7 @@ def parse_retention_text(text: str) -> list[dict[str, Any]]:
             code, {"code": code, "food_group": group, "description": desc, "factors": {}})
         row["factors"][nutr_no] = pct
     if not by_code:
-        raise ValueError("no retention factors found in the file")
+        raise Wrong("no retention factors found in the file")
     return list(by_code.values())
 
 

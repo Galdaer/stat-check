@@ -58,6 +58,14 @@ CREATE INDEX IF NOT EXISTS sign_ins_old_idx ON sign_ins (old_hash);
 """
 
 
+class Refused(ValueError):
+    """What was typed can't be used. said is written for them."""
+
+    def __init__(self, said: str):
+        super().__init__(said)
+        self.said = said
+
+
 class Unavailable(Exception):
     """The database didn't answer, so nobody can be checked."""
 
@@ -87,11 +95,11 @@ NOBODY = "scrypt17$" + "00" * 16 + "$" + "00" * 32  # a wrong name takes as long
 def clean_account(name: str, password: str) -> tuple[str, str]:
     name = " ".join(name.split())
     if not 1 <= len(name) <= 60 or not name.isprintable():
-        raise ValueError("Choose a name of up to 60 ordinary characters.")
+        raise Refused("Choose a name of up to 60 ordinary characters.")
     if not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
-        raise ValueError(f"The password needs {PASSWORD_MIN} to {PASSWORD_MAX} characters. A few random words work well.")
+        raise Refused(f"The password needs {PASSWORD_MIN} to {PASSWORD_MAX} characters. A few random words work well.")
     if password.casefold() == name.casefold() or len(set(password)) < 5:
-        raise ValueError("That password is too easy to guess.")
+        raise Refused("That password is too easy to guess.")
     return name, password
 
 
@@ -311,8 +319,8 @@ def _reset() -> None:
     try:
         accounts.set_password(row["id"], new)
         accounts.turn_off_second(row["id"])
-    except ValueError as e:
-        raise SystemExit(str(e)) from None
+    except Refused as e:
+        raise SystemExit(e.said) from None
     print("Changed. Every device has to sign in again, and the second step is off until you turn it back on.")
 
 
