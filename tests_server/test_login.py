@@ -219,8 +219,11 @@ def ticket_in(r):
     return re.search(r'name=ticket value="([^"]+)"', r.text)[1]
 
 
+STEPS = {}  # by secret: the codes change every 30 seconds, sometimes in the middle of a test
+
+
 def now_code(secret, ahead=0):
-    return accounts_mod.code_at(secret, int(time.time() // 30) + ahead)
+    return accounts_mod.code_at(secret, STEPS.setdefault(secret, int(time.time() // 30)) + ahead)
 
 
 @pytest.fixture

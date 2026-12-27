@@ -40,7 +40,13 @@ You can also give it bigger jobs: a summary for your doctor, a Sunday review, or
 
 ## Start here
 
-You need Docker with Compose. Get this repository, then:
+You need Docker with Compose and Git. Get the latest release:
+
+```bash
+git clone --branch v0.6.0 https://github.com/Galdaer/stat-check.git && cd stat-check
+```
+
+Then start it:
 
 ```bash
 docker compose -f install/compose.yml up -d --build
@@ -63,8 +69,8 @@ what to connect, and you can skip any of them. **Look around with made-up data**
 - **Delete everything** is on the same settings menu.
 - To remove it **and all its data**: `docker compose -f install/compose.yml down -v`.
 
-This isn't in a release yet, so it builds the newest version. The latest release, 0.5.0, is the analysis part alone, for use
-[beside garmin-grafana](docs/GARMIN_GRAFANA.md). If you already run that, start there.
+This install is new in 0.6.0, so please report anything odd. Already running garmin-grafana? Add Stat Check
+[beside it](docs/GARMIN_GRAFANA.md) instead.
 
 ## Connect your watch, ring or scale
 

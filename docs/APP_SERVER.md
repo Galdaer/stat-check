@@ -1,8 +1,8 @@
-# The app server (being moved in)
+# The app server
 
 What a phone app talks to. It turns Stat Check's analysis and the food service
 into screens, and looks after signing in. The phone app itself is separate and
-isn't in this repository. Nothing here is in a release yet.
+isn't in this repository. New in 0.6.0.
 
 ## Try it
 

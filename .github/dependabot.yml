@@ -11,10 +11,16 @@ updates:
     directories: ["/", "/mcp"]
     schedule:
       interval: weekly
+    ignore:  # moved by hand, with the versions the tests use
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: docker-compose
     directory: "/install"
     schedule:
       interval: weekly
+    ignore:  # a new major version can't open the data an older one saved
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
