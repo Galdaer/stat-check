@@ -87,6 +87,27 @@ def test_a_refused_sign_in_waits_for_a_new_one(at):
     assert not t.is_alive()
 
 
+def test_it_starts_again_when_the_clocks_change(at, monkeypatch):
+    sign_in(at, zone="America/New_York")
+    at.once()  # the history
+    (at.folder / "do").write_text("stay")
+    now = [timedelta(hours=-4)]
+    monkeypatch.setattr(c, "ahead", lambda zone: now[0])
+    t = threading.Thread(target=at.once, daemon=True)
+    t.start()
+    time.sleep(.6)
+    assert t.is_alive() and at.child.poll() is None
+    now[0] = timedelta(hours=-5)
+    t.join(5)
+    assert not t.is_alive() and at.child.poll() is not None
+    assert at.progress()[0]  # and the history isn't fetched again
+
+
+def test_a_time_zone_it_doesnt_know_is_no_trouble():
+    assert c.ahead("") is None and c.ahead("Nowhere/Real") is None and c.ahead("../etc/passwd") is None
+    assert c.ahead("Etc/GMT+5") == timedelta(hours=-5)
+
+
 def test_a_new_sign_in_or_none_stops_what_was_running(at):
     sign_in(at, do="stay 2026-01-02")
     for change in (lambda: sign_in(at, who="b", do="stay"), lambda: (at.folder / "signed-in").unlink()):

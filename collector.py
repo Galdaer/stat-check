@@ -1,8 +1,8 @@
 """Runs garmin-grafana's collector inside its own, unchanged container.
 
 It waits until someone has signed in on the settings page, fetches their last
-90 days, and then keeps up. It starts over when they sign in again, and says how
-it is going in status.json. Standard library only: it is copied into that
+90 days, and then keeps up. It starts over when they sign in again and when the
+clocks change, and says how it is going in status.json. It is copied into that
 container's volume (python main.py keys), which has none of Stat Check in it.
 """
 
@@ -13,14 +13,23 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HISTORY_DAYS = 90
 AGAIN = 300  # after a failure, so Garmin isn't asked over and over
 LOOK = 5
 REFUSED = "login information not present"  # what it says when the saved sign-in no longer works
 FETCHED = "health metrics for date "
+
+
+def ahead(zone: str):
+    """How far that time zone is from UTC right now."""
+    try:
+        return datetime.now(ZoneInfo(zone)).utcoffset() if zone else None
+    except (KeyError, ValueError, OSError):  # one this container doesn't know
+        return None
 
 
 class Collector:
@@ -45,7 +54,10 @@ class Collector:
         return self._text("signed-in") if self._text("garmin_tokens.json") else ""
 
     def setup(self) -> tuple:
-        return self.who(), self._text("timezone")
+        """What to start over for. The collector reads the clock's offset only when it
+        starts. An hour out, it moves on to the next day early and misses the last steps."""
+        zone = self._text("timezone")
+        return self.who(), zone, ahead(zone)
 
     def tell(self, state: str = "") -> None:
         """state, or just that this is still running."""
@@ -62,7 +74,7 @@ class Collector:
         return (bool(kept.get("done")), kept.get("day")) if kept.get("who") == self.who() else (False, None)
 
     def wait(self, seconds: float, setup: tuple) -> None:
-        """Up to so long, or until something about the sign-in changes."""
+        """Up to so long, or until any of that changes."""
         until = time.monotonic() + seconds
         while time.monotonic() < until and self.setup() == setup:
             self.tell()
@@ -81,7 +93,7 @@ class Collector:
 
     def once(self) -> None:
         setup = self.setup()
-        who, zone = setup
+        who, zone, _ = setup
         if not who:
             self.tell("waiting")
             time.sleep(self.look)
