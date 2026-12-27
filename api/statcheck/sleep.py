@@ -3,7 +3,7 @@ Battery."""
 
 import json
 import statistics
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Literal, Optional
 from zoneinfo import ZoneInfo
 
@@ -42,6 +42,17 @@ from .web import app
 # below the ~20-hour gap that separates two distinct calendar nights.
 SLEEP_SESSION_GAP_HOURS = 4
 SLEEP_REGULARITY_MIN_NIGHTS = 7
+# The Sleep Regularity Index: how often you're in the same state, asleep or
+# awake, at the same minute on two days in a row. 100 is the same every day and
+# 0 is random. Windred et al. 2024 (Sleep, 10.1093/sleep/zsad253) scored 60,977
+# people aged 43 to 79 in the UK, from at least 5 days' worth of such pairs. The
+# least regular fifth were under 71.65 and the most regular from 87.32.
+# More regular sleep went with a lower risk of dying, which doesn't show that
+# one causes the other. Their motion sensors also caught naps and short
+# wakings that a watch can miss, so a watch's score may come out higher.
+SRI_MIN_PAIRS = 5
+SRI_LOWEST_FIFTH = 71.65
+SRI_HIGHEST_FIFTH = 87.32
 
 
 class SleepRegularityResponse(BaseModel):
@@ -51,7 +62,10 @@ class SleepRegularityResponse(BaseModel):
     sleep_onset_std_minutes: float
     mean_wake_time_local: str
     mean_sleep_onset_local: str
-    interpretation: Literal["consistent", "somewhat_irregular", "irregular"]
+    # Sleep Regularity Index, and where it falls among the people in that study.
+    # None without enough nights in a row.
+    regularity_index: Optional[float] = None
+    interpretation: Optional[Literal["more_regular", "typical", "less_regular"]] = None
 
 
 def _minutes_since_local_midnight(dt_utc: datetime) -> float:
@@ -77,6 +91,34 @@ def _minutes_since_local_midnight(dt_utc: datetime) -> float:
     if local_dt.hour < 15:  # before 3pm local - treat as "still the previous night"
         minutes += 24 * 60
     return minutes
+
+
+def _regularity_index(sessions: list[tuple[datetime, datetime]], awake: list[tuple[datetime, datetime]]) -> Optional[float]:
+    """The Sleep Regularity Index over each pair of days in a row that both have
+    sleep recorded. A day without any was most likely not worn, not awake. Days
+    run from noon to noon, by the local clock."""
+    tz = ZoneInfo(data.LOCAL_TZ)
+    minutes: dict[date, bytearray] = {}
+    for spans, state in ((sessions, 1), (awake, 0)):
+        for start, end in spans:
+            day = (start.astimezone(tz) - timedelta(hours=12)).date()
+            while (noon := datetime.combine(day, dt_time(12), tz)) < end:
+                a, b = (min(max(round((t - noon).total_seconds() / 60), 0), 1440) for t in (start, end))
+                if b > a and (state or day in minutes):
+                    minutes.setdefault(day, bytearray(1440))[a:b] = bytes([state]) * (b - a)
+                day += timedelta(days=1)
+    pairs = [(now, minutes[day + timedelta(days=1)]) for day, now in minutes.items() if day + timedelta(days=1) in minutes]
+    if len(pairs) < SRI_MIN_PAIRS:
+        return None
+    same = sum(x == y for one, two in pairs for x, y in zip(one, two))
+    return round(200 * same / (1440 * len(pairs)) - 100, 1)
+
+
+def _awake_spells(days: int) -> list[tuple[datetime, datetime]]:
+    """When the watch saw them awake in the middle of a night."""
+    points = db.series("SleepIntraday", "SleepStageLevel", since=timedelta(days=days + 1), min_value=0)
+    return [(at, then) for (at, stage), (then, _) in zip(points, points[1:])
+            if SLEEP_STAGES.get(int(stage)) == "awake" and then - at <= timedelta(hours=SLEEP_SESSION_GAP_HOURS)]
 
 
 def _detect_sleep_sessions(days: int) -> list[tuple[datetime, datetime]]:
@@ -118,11 +160,10 @@ def get_health_sleep_regularity(
     the standard deviation of wake time and sleep-onset time, both
     expressed as minutes-since-local-midnight (wrapped for an overnight
     schedule - see _minutes_since_local_midnight). A smaller SD means more
-    consistent timing. interpretation bands (not SWC-based, since there's
-    no prior-period baseline to compare against here, just an absolute
-    consistency measure): <=30min SD = consistent, <=60min = somewhat
-    irregular, >60min = irregular - these are a reasonable starting point,
-    not a specific literature-sourced cutoff."""
+    consistent timing. regularity_index is the Sleep Regularity Index, up to
+    100, and interpretation says whether that is in the least regular fifth,
+    the most regular fifth or between, among 60,977 people aged 43 to 79
+    (Windred et al. 2024). Both are null without enough nights in a row."""
     sessions = _detect_sleep_sessions(days)
     if not sessions:
         raise HTTPException(status_code=404, detail=f"No SleepIntraday stage data found in the last {days} days.")
@@ -142,13 +183,11 @@ def get_health_sleep_regularity(
     wake_std = round(statistics.stdev(wake_minutes), 1) if len(wake_minutes) >= 2 else 0.0
     onset_std = round(statistics.stdev(onset_minutes), 1) if len(onset_minutes) >= 2 else 0.0
 
-    worse_std = max(wake_std, onset_std)
-    if worse_std <= 30:
-        interpretation: Literal["consistent", "somewhat_irregular", "irregular"] = "consistent"
-    elif worse_std <= 60:
-        interpretation = "somewhat_irregular"
-    else:
-        interpretation = "irregular"
+    index = _regularity_index(sessions, _awake_spells(days))
+    interpretation: Optional[Literal["more_regular", "typical", "less_regular"]] = None
+    if index is not None:
+        interpretation = ("less_regular" if index < SRI_LOWEST_FIFTH
+                          else "more_regular" if index >= SRI_HIGHEST_FIFTH else "typical")
 
     def _minutes_to_local_clock(mean_minutes: float) -> str:
         """Formats a mean minutes-since-midnight value back into a
@@ -164,6 +203,7 @@ def get_health_sleep_regularity(
         sleep_onset_std_minutes=onset_std,
         mean_wake_time_local=_minutes_to_local_clock(sum(wake_minutes) / len(wake_minutes)),
         mean_sleep_onset_local=_minutes_to_local_clock(sum(onset_minutes) / len(onset_minutes)),
+        regularity_index=index,
         interpretation=interpretation,
     )
 
@@ -187,7 +227,10 @@ def get_health_sleep_regularity(
 # variance-based stats. RA (relative amplitude) is DIFFERENT - real-world
 # literature confirms M10/L5 are computed PER CALENDAR DAY, then averaged
 # across days (unlike IS/IV's single pooled series).
-CIRCADIAN_RHYTHM_MIN_DAYS = 3
+# Interdaily stability needed more than 7 days to be reliable (Van Someren
+# 2007, Journal of Sleep Research, 10.1111/j.1365-2869.2007.00592.x: 22
+# people, with insomnia or dementia).
+CIRCADIAN_RHYTHM_MIN_DAYS = 8
 
 
 class CircadianRhythmResponse(BaseModel):

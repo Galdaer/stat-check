@@ -73,6 +73,16 @@ class TestService:
         svc.set_goal({**GOAL, "trains": False})  # never under the reference intake
         assert svc.get_goal()["plan"]["protein_g"] == pytest.approx(57)
 
+    def test_protein_past_65_needs_no_goal(self, svc):
+        def target():
+            return next(n for n in svc.get_day()["nutrients"] if n["key"] == "protein_g")["target"]
+        svc.set_food_settings({"sex": "male", "birth_year": TODAY.year - 70, "height_in": 70})
+        assert target() == 72  # 158 lb, 1 g/kg
+        svc.set_food_settings({"birth_year": TODAY.year - 50})
+        assert target() == 56
+        svc.set_food_settings({"birth_year": TODAY.year - 70, "protein_low_g": 50, "protein_high_g": 60})
+        assert target() == 50  # what they typed wins, as with kidney disease
+
     def test_typed_and_scale_weights_on_one_day_count_once(self, svc):
         a = svc.log_weight(160, ago(2).isoformat(), client_key="abcdefgh")
         assert svc.log_weight(160, ago(2).isoformat(), client_key="abcdefgh")["id"] == a["id"]

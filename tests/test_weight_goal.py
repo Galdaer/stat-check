@@ -46,6 +46,12 @@ def test_one_weight_gives_a_first_estimate_and_says_it_is_one():
     assert p["protein_g"] == round(1.6 * 160 * g.KG)
 
 
+def test_protein_rises_past_65_and_never_drops_below_training():
+    lb = 70 / g.KG
+    assert [g.protein(70, False, age, lb) for age in (40, 65, 66)] == [56, 56, 70]
+    assert g.protein(70, True, 80, lb) == 112 and g.protein(70, False, 80, None) is None
+
+
 def test_old_weights_give_no_targets():
     assert g.plan(GOAL, [(ago(31), 160.0)], {}, TODAY) == {"status": "needs_weight"}
     assert g.current([(ago(20), 150.0), (ago(3), 160.0), (ago(1), 162.0)], TODAY) == 161

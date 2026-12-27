@@ -68,14 +68,18 @@ def test_recovery_reports_the_local_activity_date(monkeypatch):
 
 
 def test_circadian_days_are_local(monkeypatch):
-    # Four full New York days, awake 8:00-22:00 local.
+    # Eight full New York days, awake 8:00-22:00 local.
     monkeypatch.setattr(api.data, "LOCAL_TZ", "America/New_York")
     start = datetime(2026, 12, 1, 5, 0, tzinfo=timezone.utc)  # local midnight
-    series = [(start + timedelta(hours=h), 500.0 if 8 <= h % 24 < 22 else 0.0) for h in range(96)]
+    series = [(start + timedelta(hours=h), 500.0 if 8 <= h % 24 < 22 else 0.0) for h in range(192)]
     monkeypatch.setattr(api.db, "series", lambda *a, **k: series)
     r = api.get_health_circadian_rhythm(days=14)
-    assert r.day_count == 4  # five UTC dates
+    assert r.day_count == 8  # nine UTC dates
     assert r.relative_amplitude == 1.0
+    monkeypatch.setattr(api.db, "series", lambda *a, **k: series[:168])
+    with pytest.raises(api.HTTPException) as e:  # a week isn't enough to be reliable
+        api.get_health_circadian_rhythm(days=14)
+    assert e.value.status_code == 422
 
 
 def test_outliers_and_mean_ignore_todays_running_total(monkeypatch):

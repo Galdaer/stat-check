@@ -2,12 +2,14 @@
 
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Query
 from pydantic import BaseModel
 
 import db
 
+from . import data
 from .data import BP_MEASUREMENT
 from .web import app
 
@@ -248,6 +250,14 @@ class HeartVitalsHistoryEntry(BaseModel):
     single_reading_category: BPCategory
 
 
+# An average is only put in a category once it has twice-daily readings' worth
+# of data from 3 days, the least that gave a reliable home average in 567
+# adults (Groenland et al. 2022, Blood Pressure, 10.1080/08037051.2022.2071674).
+# Fewer still get their average, without a category.
+AVERAGE_MIN_DAYS = 3
+AVERAGE_MIN_READINGS = 6
+
+
 class HeartVitalsHistoryResponse(BaseModel):
     days: int
     readings: list[HeartVitalsHistoryEntry]
@@ -255,8 +265,8 @@ class HeartVitalsHistoryResponse(BaseModel):
     postural_pulse_rise_flagged_count: int
     # The clinically-meaningful signal per AHA/AMA home-monitoring guidance
     # (mean of readings over the window, not a single reading) - one
-    # category per posture, keyed "sitting"/"standing". None if a posture
-    # has no readings in the window at all.
+    # category per posture, keyed "sitting"/"standing". None until a posture
+    # has AVERAGE_MIN_READINGS readings from AVERAGE_MIN_DAYS days.
     rolling_avg_category_by_posture: dict[str, Optional[BPCategory]]
     rolling_avg_systolic_by_posture: dict[str, Optional[float]]
     rolling_avg_diastolic_by_posture: dict[str, Optional[float]]
@@ -279,6 +289,7 @@ def get_heart_vitals_history(
     flagged_count = 0
     pulse_rise_count = 0
     values_by_posture: dict[str, list[tuple[float, float]]] = {"sitting": [], "standing": []}
+    days_by_posture: dict[str, set] = {}
     if rows:
         for row in rows:
             time_ns, posture = row["time_ns"], row["posture"]
@@ -290,6 +301,7 @@ def get_heart_vitals_history(
             if oc.is_postural_pulse_rise:
                 pulse_rise_count += 1
             values_by_posture.setdefault(posture, []).append((systolic, diastolic))
+            days_by_posture.setdefault(posture, set()).add(ts.astimezone(ZoneInfo(data.LOCAL_TZ)).date())
             readings.append(
                 HeartVitalsHistoryEntry(
                     timestamp=ts.isoformat(),
@@ -315,7 +327,8 @@ def get_heart_vitals_history(
         mean_diastolic = sum(d for _, d in pairs) / len(pairs)
         rolling_avg_systolic_by_posture[posture] = round(mean_systolic, 1)
         rolling_avg_diastolic_by_posture[posture] = round(mean_diastolic, 1)
-        rolling_avg_category_by_posture[posture] = classify_bp_category(mean_systolic, mean_diastolic)
+        enough = len(pairs) >= AVERAGE_MIN_READINGS and len(days_by_posture[posture]) >= AVERAGE_MIN_DAYS
+        rolling_avg_category_by_posture[posture] = classify_bp_category(mean_systolic, mean_diastolic) if enough else None
 
     # Each orthostatic pair produces two flagged entries (the sitting side
     # and the standing side both compute the same check) - halve the raw

@@ -111,6 +111,21 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
   ([Maijala et al. 2019](https://doi.org/10.1186/s12905-019-0844-9)). So it
   never raises a flag alone, and it isn't part of readiness.
 
+## Minimums and cutoffs taken from studies
+
+- **Sleep regularity** is the Sleep Regularity Index: how often you're in the
+  same state, asleep or awake, at the same minute on two days in a row. It's
+  compared with 60,977 people in the UK aged 43 to 79
+  ([Windred et al. 2024](https://doi.org/10.1093/sleep/zsad253)), where more
+  regular sleep went with a lower risk of dying. That doesn't show cause. A
+  watch can miss naps and short wakings, so its score may come out higher.
+- **An average blood pressure** gets a category once it has 6 readings from 3
+  days, since twice a day for 3 days gave a reliable home average
+  ([Groenland et al. 2022](https://doi.org/10.1080/08037051.2022.2071674)).
+- **Daily rhythm** needs 8 days. Its stability figure took more than 7 to be
+  reliable ([Van Someren 2007](https://doi.org/10.1111/j.1365-2869.2007.00592.x)),
+  in a small study of 22 people with insomnia or dementia.
+
 ## Scales and workouts
 
 - **Body composition from a scale** is an estimate. Fifteen home devices were
@@ -145,7 +160,9 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
 - **Rates** are 0.25-0.5% of body weight a week to gain ([Iraki et al. 2019](https://doi.org/10.3390/sports7070154),
   [Helms et al. 2023](https://doi.org/10.1186/s40798-023-00651-y)) and up to 0.7% to lose ([Garthe et al. 2011](https://doi.org/10.1123/ijsnem.21.2.97)).
 - **Protein** is 1.6 g/kg with strength training ([Morton et al. 2018](https://doi.org/10.1136/bjsports-2017-097608)), 0.8 g/kg
-  without.
+  without, or 1.0 past age 65, the low end of what the PROT-AGE group advises
+  ([Bauer et al. 2013](https://doi.org/10.1016/j.jamda.2013.05.021)). They
+  except severe kidney disease, where a typed amount should be used instead.
 - **It refuses** a goal to lose from or to a BMI under 18.5, and anyone under
   19. A loss target never goes under resting calories, or 1,500 kcal (male) or
   1,200 kcal (female).
@@ -164,7 +181,7 @@ the size of a day's deviation is judged against ordinary day-to-day variation:
 | `GET /health-baseline-deviation` | Whether resting HR has stayed 1.5+ SD above your own baseline for 2+ days in a row, with respiration, steps and sleep score as context. The baseline ends two weeks before the tested days so a slow shift can't hide in it |
 | `GET /health-drift` | Slow, multi-signal change: the last 7 days vs the 60 before, across resting HR, HRV, sleep score, steps and respiration |
 | `GET /health-weekend-pattern` | Weekday vs weekend difference for a metric |
-| `GET /health-sleep-regularity` | Consistency of sleep onset and wake times (SD in minutes), from intraday sleep stages |
+| `GET /health-sleep-regularity` | Consistency of sleep onset and wake times (SD in minutes) and the Sleep Regularity Index, from intraday sleep stages |
 | `GET /health-circadian-rhythm` | Interdaily Stability, Intradaily Variability and Relative Amplitude from 15-minute step data (Van Someren et al. 1999) |
 | `GET /health-body-battery-cycle` | Overnight Body Battery charge rate vs daytime drain rate |
 | `GET /health-body-battery-now` | The newest synced Body Battery level and its time |

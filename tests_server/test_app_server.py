@@ -473,7 +473,7 @@ class TestHeart:
                         "last_7_days_count": 3 if week else 0, "ln_rmssd_7d_mean": week}
             if path == "/heart-vitals-history":
                 return {"readings": list(readings), **{f"rolling_avg_{k}_by_posture": {"sitting": v if readings else None}
-                                                       for k, v in (("systolic", 122.0), ("diastolic", 78.0))}}
+                                                       for k, v in (("systolic", 122.0), ("diastolic", 78.0), ("category", None))}}
             raise core.Upstream(500, "down")
         return stat
 
@@ -489,7 +489,7 @@ class TestHeart:
         assert got["rhr"]["latest"]["value"] == 49 and got["rhr"]["range"]["n"] == 7
         assert got["rhr"]["trend"]["error"]  # one part failing leaves the rest
         assert got["mornings"]["week_ms"] == 46.2 and got["mornings"]["readings"][0]["misread_pct"] == 7.8
-        assert got["pressure"]["latest"]["posture"] == "sitting" and got["pressure"]["sitting"] == 1
+        assert got["pressure"]["latest"]["posture"] == "sitting" and got["pressure"]["sitting"] == 1 and got["pressure"]["enough"] is False
         assert [p["key"] for p in got["scale"]["parts"]] == ["heart_rate_bpm"]
         assert list(got["scale"]["history"]) == ["heart_rate_bpm"]
 

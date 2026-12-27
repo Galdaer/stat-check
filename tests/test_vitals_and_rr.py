@@ -99,6 +99,20 @@ class TestOrthostaticCheck:
         assert h.orthostatic_hypotension_flagged_count == 0
         assert h.postural_pulse_rise_flagged_count == 1
 
+    def test_an_average_needs_six_readings_from_three_days_for_a_category(self, monkeypatch):
+        t0 = int(datetime(2026, 7, 7, 15, tzinfo=timezone.utc).timestamp() * 1_000_000_000)
+
+        def history(*days):
+            rows = [{"time_ns": t0 + (d * 86400 + i * 60) * 10**9, "posture": "sitting", "systolic": 135, "diastolic": 78, "pulse": 60}
+                    for i, d in enumerate(days)]
+            monkeypatch.setattr(api.db, "select_rows", lambda *a, tags=None, **k: [] if tags else rows)
+            h = api.get_heart_vitals_history(days=30)
+            assert h.rolling_avg_systolic_by_posture["sitting"] == 135  # the average itself is always given
+            return h.rolling_avg_category_by_posture["sitting"]
+
+        assert history(0) is None and history(0, 0, 0, 1, 1, 1) is None and history(0, 0, 1, 1, 2) is None
+        assert history(0, 0, 1, 1, 2, 2) == "Stage 1 Hypertension"
+
     def test_no_pair_within_window(self, monkeypatch):
         self._patch_query(monkeypatch, [])
         oc = api.compute_orthostatic_check("sitting", 120, 80, 72, datetime.now(timezone.utc))

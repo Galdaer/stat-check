@@ -18,7 +18,9 @@ endpoint. A general wellness tool for adults, not medical advice. Where the numb
   adds fat (Helms 2023). Lose up to 0.7% a week (Garthe 2011: 0.7% kept or
   built lean mass, about 1% didn't).
 - Protein: 1.6 g/kg with strength training (Morton 2018: no further gain in
-  lean mass above it). Without training, the RDA of 0.8 g/kg.
+  lean mass above it). Without training, the RDA of 0.8 g/kg, or 1.0 past age
+  65, the low end of the PROT-AGE group's 1.0-1.2 (Bauer 2013). They except
+  severe kidney disease, where a typed amount in the settings takes over.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ WATCH_SD = 0.15
 WATCH_DAYS, WATCH_MIN = 28, 14
 UNDERWEIGHT = 18.5
 MIN_AGE = 19
+OLDER = 65  # past this, 0.8 g/kg of protein is too little
 FLOOR = {"male": 1500, "female": 1200}  # AHA/ACC/TOS 2013, for losing
 FRESH_DAYS = 30  # an older weight can't set today's targets
 WINDOW = 42
@@ -198,12 +201,12 @@ def burn(goal: dict, lb: float, seen: dict, today: date, rest: Optional[float] =
             "source": "your food and weight" if seen["ready"] else source}
 
 
-def protein(goal: dict, lb: Optional[float]) -> Optional[float]:
+def protein(height_in: float, trains: bool, age: int, lb: Optional[float]) -> Optional[float]:
     if lb is None:
         return None
     # Above a BMI of 30 the extra weight needs little protein.
-    kg = min(lb, lb_at_bmi(30, goal["height_in"])) * KG
-    return float(round((1.6 if goal["trains"] else 0.8) * kg))
+    kg = min(lb, lb_at_bmi(30, height_in)) * KG
+    return float(round((1.6 if trains else 1.0 if age > OLDER else 0.8) * kg))
 
 
 def _tens(v: float) -> int:
@@ -279,7 +282,7 @@ def plan(goal: dict, days: list[tuple[date, float]], intake: dict[date, float], 
         "extra": _tens(floor if floored else target) - _tens(b["kcal"]),
         "burn": _tens(b["kcal"]), "burn_low": _tens(b["low"]), "burn_high": _tens(b["high"]), "burn_from": b["source"],
         "log_short": log_short,
-        "protein_g": protein(goal, lb), "lb_per_week": round(per_week, 2),
+        "protein_g": protein(goal["height_in"], goal["trains"], age_on(today, goal["birth_year"]), lb), "lb_per_week": round(per_week, 2),
         "weeks_left": math.ceil((want - lb) / per_week) if want is not None and per_week else None,
         "trend": t, "progress": progress(acting, per_week, t),
         "learning": {k: seen[k] for k in ("ready", "weighins", "weighins_needed", "food_days", "food_days_needed",

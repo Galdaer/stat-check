@@ -551,7 +551,8 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
         return {"latest": last and {k: last[k] for k in ("timestamp", "posture", "systolic", "diastolic", "pulse")},
                 "sitting": len(sitting),
                 "systolic": got["rolling_avg_systolic_by_posture"].get("sitting"),
-                "diastolic": got["rolling_avg_diastolic_by_posture"].get("sitting")}
+                "diastolic": got["rolling_avg_diastolic_by_posture"].get("sitting"),
+                "enough": got["rolling_avg_category_by_posture"].get("sitting") is not None}
 
     def scale() -> dict:
         body = food("GET", "/api/goal", None, None).get("body") or {}

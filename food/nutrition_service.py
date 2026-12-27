@@ -2311,10 +2311,13 @@ class NutritionService:
         if his["protein_low_g"]:
             return {"protein_g": (his["protein_low_g"], his["protein_high_g"])}
         goal = self.store.weight_goal()
-        if goal is None:
+        d, by = today(), goal or his
+        height = by["height_in"] or self._height()
+        age = goals.age_on(d, by["birth_year"]) if by["birth_year"] else 0
+        if not height or (goal is None and (age <= goals.OLDER or his["status"])):
             return {}
-        now = goals.current(goals.daily([(r["day"], r["lb"]) for r in self._weights()[0]]), today())
-        grams = goals.protein(goal, now)
+        now = goals.current(goals.daily([(r["day"], r["lb"]) for r in self._weights()[0]]), d)
+        grams = goals.protein(height, bool(goal and goal["trains"]), age, now)
         return {"protein_g": (grams, None)} if grams and grams > self._reference().targets.get("protein_g", 0.0) else {}
 
     @staticmethod
