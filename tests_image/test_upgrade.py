@@ -71,6 +71,9 @@ def missing(before, after, at=""):
         return []
     if isinstance(before, dict) and isinstance(after, dict):
         return [x for k, v in before.items() for x in (missing(v, after[k], f"{at}.{k}") if k in after else [f"{at}.{k} is gone"])]
+    if isinstance(before, list) and isinstance(after, list) and before and all(isinstance(x, dict) and "name" in x for x in before):
+        now = {x["name"]: x for x in after}  # such as the list of metrics, which grows
+        return [x for b in before for x in (missing(b, now[b["name"]], f"{at}.{b['name']}") if b["name"] in now else [f"{at}.{b['name']} is gone"])]
     if isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
         return [x for i, (a, b) in enumerate(zip(before, after)) for x in missing(a, b, f"{at}[{i}]")]
     same = abs(before - after) < 1e-6 if isinstance(before, float) and isinstance(after, (int, float)) else before == after

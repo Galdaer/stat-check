@@ -259,6 +259,10 @@ READINESS_SIGNALS = {
 def _readiness_points(days: int) -> dict[str, list[DailyPoint]]:
     """Each signal's daily values, or a 404 naming the one that has none."""
     points_by_metric = {m: data.query_daily(m, MEASUREMENT_BY_METRIC[m], days) for m in READINESS_SIGNALS}
+    if not points_by_metric["avgOvernightHrv"]:
+        # A device that measures SDNN instead. Each day is compared only with the
+        # person's own SDNN, and the two kinds are never in one baseline.
+        points_by_metric["avgOvernightHrv"] = data.query_daily("avgOvernightHrvSdnn", MEASUREMENT_BY_METRIC["avgOvernightHrvSdnn"], days)
     for metric, points in points_by_metric.items():
         if not points:
             raise HTTPException(status_code=404, detail=f"No data found for {metric} - can't compute readiness without it.")

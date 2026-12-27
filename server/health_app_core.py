@@ -70,6 +70,20 @@ def points_of(stat: Callable, metric: str, days: int) -> list[dict]:
     return stat("GET", "/health-metric", {"metric": metric, "days": days}, None)["points"]
 
 
+def name_of(stat: Callable, metric: str) -> str:
+    """HRV is RMSSD, unless their device only measures the other kind."""
+    if metric != "hrv":
+        return METRICS[metric]
+    for name in (METRICS["hrv"], "avgOvernightHrvSdnn"):
+        try:
+            points_of(stat, name, HEART_DAYS)
+            return name
+        except Upstream as e:
+            if e.status != 404:
+                break
+    return METRICS["hrv"]
+
+
 def reading(stat: Callable, metric: str, today: str) -> dict:
     points = points_of(stat, metric, RANGE_DAYS + 5)
     latest = points[-1] if points else None
@@ -189,7 +203,7 @@ def today_screen(stat: Callable, food: Callable, now: datetime) -> dict:
     today = now.date().isoformat()
     return {"today": today, "loaded_at": now.isoformat(), **together(
         readiness=lambda: stat("GET", "/health-readiness", {}, None),
-        hrv=lambda: reading(stat, METRICS["hrv"], today),
+        hrv=lambda: reading(stat, name_of(stat, "hrv"), today),
         rhr=lambda: reading(stat, METRICS["rhr"], today),
         sleep=lambda: reading(stat, METRICS["sleep"], today),
         battery=lambda: battery(stat, today),
@@ -437,7 +451,7 @@ def sleep_stages(stat: Callable, days: int, start: str) -> list[dict]:
 def trends_screen(stat: Callable, now: datetime, metric: str, period: int) -> dict:
     if metric not in METRICS or period not in PERIODS:
         raise ValueError("unknown metric or period")
-    today, name = now.date().isoformat(), METRICS[metric]
+    today, name = now.date().isoformat(), name_of(stat, metric)
     start = (now.date() - timedelta(days=period - 1)).isoformat()
     extra = {"stages": lambda: sleep_stages(stat, period, start)} if metric == "sleep" else {}
     got = together(
@@ -494,11 +508,12 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
     today = now.date().isoformat()
 
     def nightly(metric: str) -> dict:
-        points = points_of(stat, METRICS[metric], HEART_DAYS)
+        name = name_of(stat, metric)
+        points = points_of(stat, name, HEART_DAYS)
         latest = points[-1] if points else None
         return {"points": points, "latest": latest, "is_today": latest is not None and latest["date"] == today,
                 "range": normal_range(points, latest["date"] if latest else today),
-                "trend": block(lambda: stat("GET", "/health-trend", {"metric": METRICS[metric], "period_days": 28}, None))}
+                "trend": block(lambda: stat("GET", "/health-trend", {"metric": name, "period_days": 28}, None))}
 
     def mornings() -> dict:
         got = stat("GET", "/health-morning-hrv", {"days": HEART_DAYS}, None)

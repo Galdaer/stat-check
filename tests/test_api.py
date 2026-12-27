@@ -488,6 +488,21 @@ class TestPartialTodaySteps:
 
 
 class TestReadiness:
+    def test_a_device_that_only_measures_sdnn(self, monkeypatch):
+        asked, dates = [], _recent_dates(20)
+
+        def query(metric, measurement, days, offset_days=0):
+            asked.append(metric)
+            return [] if metric == "avgOvernightHrv" else _points([(d, 50.0 + i % 4) for i, d in enumerate(dates)])
+        monkeypatch.setattr(api.data, "query_daily", query)
+        monkeypatch.setattr(api.readiness, "_chest_readings", lambda days: [])
+        r = api.get_health_readiness()
+        assert "avgOvernightHrvSdnn" in asked and r.wrist_hrv_value == 53.0
+        asked.clear()
+        monkeypatch.setattr(api.data, "query_daily", lambda m, *a, **k: asked.append(m) or _points([(d, 50.0 + i % 4) for i, d in enumerate(dates)]))
+        api.get_health_readiness()
+        assert "avgOvernightHrvSdnn" not in asked  # never both
+
     def test_wrist_hrv_at_half_weight(self, monkeypatch):
         dates = _recent_dates(31)
         series = {

@@ -285,6 +285,10 @@ def finish(env: MutableMapping[str, str]) -> None:
         except (KeyError, ValueError, OSError, TypeError):
             pass
     said.pop("zone", None)
+    if "done" in said and what == "delete":
+        zone |= {"wearables": None, "wearables_now": None, "alerts": None}
+    elif "done" in said and now.get("wearables"):  # fetched again, which fills what the backup misses
+        zone["wearables_now"] = {"state": "history"}
     kept.change(delete=None, restore=None, data_said=said, **zone)
     file.unlink(missing_ok=True)
 

@@ -37,6 +37,6 @@ Nearly all are MIT, BSD, Apache 2.0, ISC or similar. The two others:
 
 ## Services you connect yourself
 
-Tandoor, Kroger, Logo.dev, Garmin and Claude aren't part of Stat Check. Your
+Tandoor, Kroger, Logo.dev, Garmin, Open Wearables and Claude aren't part of Stat Check. Your
 own account and their terms apply. Restaurant charts and logos belong to the
 restaurants.

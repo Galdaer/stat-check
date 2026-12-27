@@ -39,6 +39,7 @@ from typing import Callable, Optional
 
 import alerts
 import kept
+import wearables
 
 log = logging.getLogger("stat-check")
 
@@ -185,6 +186,7 @@ def run(parts: list[Part]) -> int:
     if any(p.name == "analysis" for p in parts) and not os.environ.get("STAT_CHECK_DEMO"):
         port = next(p.port for p in parts if p.name == "analysis")
         threading.Thread(target=alerts.watch, args=(stop, port), name="alerts", daemon=True).start()
+        threading.Thread(target=wearables.watch, args=(stop,), name="wearables", daemon=True).start()
     watch = Watch(parts)
     while not stop.wait(CHECK_EVERY):
         if stuck := watch.stuck():

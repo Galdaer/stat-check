@@ -7,6 +7,7 @@ import pytest
 import accounts as accounts_mod
 import alerts
 import kept
+import wearables
 from health_app_core import Upstream
 from test_login import NAME, PASSWORD, api, app, ready, sign_in  # noqa: F401  (fixtures)
 
@@ -248,3 +249,51 @@ class TestAlerts:
     def test_another_site_cant_send_them_elsewhere(self, browser, phone):
         assert browser.post("/settings/alerts", data={"to": "https://ntfy.sh/theirs", "mark": "x"}).status_code == 403
         assert not phone and not kept.read().get("alerts")
+
+
+class TestOtherWatches:
+    PEOPLE = [{"id": "11111111-2222-3333-4444-555555555555", "name": "Sam <b>"}, {"id": "21111111-2222-3333-4444-555555555555", "name": "Alex"}]
+
+    @pytest.fixture
+    def theirs(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("STAT_CHECK_DATA", str(tmp_path))
+        asked, people = [], [self.PEOPLE[0]]
+
+        def found(source):
+            asked.append((source.to, source.key))
+            if source.key == "wrong":
+                raise wearables.CantConnect("Open Wearables didn't accept that key.")
+            return people
+        monkeypatch.setattr(wearables.Source, "people", found)
+        return asked, people
+
+    def test_connecting_and_disconnecting(self, browser, theirs):
+        r = post(browser, "/settings/wearables", do="on", to="http://192.0.2.4:8000/", key="sk-secret")
+        assert r.status_code == 303 and "Connected." in browser.get(r.headers["location"]).text
+        assert kept.read()["wearables"] == {"to": "http://192.0.2.4:8000", "key": "sk-secret", "person": self.PEOPLE[0]["id"]}
+        page = browser.get("/settings/wearables").text
+        assert "sk-secret" not in page and "192.0.2.4" in page and "Disconnect" in page
+        post(browser, "/settings/wearables", do="off")
+        assert not kept.read()["wearables"]
+
+    def test_a_saved_key_never_goes_to_a_new_address(self, browser, theirs):
+        post(browser, "/settings/wearables", do="on", to="http://192.0.2.4:8000", key="sk-secret")
+        assert post(browser, "/settings/wearables", do="on", to="http://192.0.2.4:8000", key="").status_code == 303
+        r = post(browser, "/settings/wearables", do="on", to="http://192.0.2.99:8000", key="")
+        assert r.status_code == 422 and "Type the API key" in r.text and {to for to, _ in theirs[0]} == {"http://192.0.2.4:8000"}
+
+    def test_choosing_who_you_are(self, browser, theirs):
+        theirs[1].append(self.PEOPLE[1])
+        r = post(browser, "/settings/wearables", do="on", to="http://192.0.2.4:8000", key="sk-secret")
+        assert "Choose who you are" in r.text and "Sam &lt;b&gt;" in r.text and "sk-secret" not in r.text and not kept.read().get("wearables")
+        post(browser, "/settings/wearables", do="on", to="http://192.0.2.4:8000", key="sk-secret", person=self.PEOPLE[1]["id"])
+        assert kept.read()["wearables"]["person"] == self.PEOPLE[1]["id"]
+
+    def test_what_is_refused_changes_nothing(self, browser, theirs, monkeypatch):
+        for given, why in (({"to": "nope", "key": "k"}, "full address"), ({"to": "http://192.0.2.4", "key": "wrong"}, "accept that key"), ({"to": "http://192.0.2.4", "key": ""}, "Type the API key")):
+            r = post(browser, "/settings/wearables", do="on", **given)
+            assert r.status_code == 422 and why in r.text
+        assert browser.post("/settings/wearables", data={"to": "http://192.0.2.4", "key": "k", "mark": "x"}).status_code == 403
+        monkeypatch.setenv("STAT_CHECK_DEMO", "yes")
+        assert post(browser, "/settings/wearables", do="on", to="http://192.0.2.4", key="k").status_code == 422
+        assert not kept.read().get("wearables")

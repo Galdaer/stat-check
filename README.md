@@ -56,7 +56,17 @@ what to connect, and you can skip any of them. **Look around with made-up data**
 **Garmin watches:** connect yours under **Your watch**. Your password goes to Garmin once and isn't kept. It fetches your last 90
 days first, which usually takes 10 to 20 minutes, then new data every few minutes. This runs
 [garmin-grafana](https://github.com/arpanghosh8453/garmin-grafana)'s collector in a container of its own. Garmin doesn't
-offer or support reading data this way, and could stop it. Other watches aren't supported yet.
+offer or support reading data this way, and could stop it.
+
+**Other watches and rings:** Oura, Whoop, Polar, Apple Health and others come through
+[Open Wearables](https://github.com/the-momentum/open-wearables), a free program you run yourself. Connect your device there,
+then enter its address and an API key under **Other watches and rings**. Stat Check takes the last 90 days, then looks every 10
+minutes. It has only been tested with Open Wearables' made-up data, so please report anything odd. Good to know:
+
+- HRV comes in two kinds, RMSSD and SDNN (Apple's). They are kept as separate metrics and never mixed.
+- Readiness needs a sleep score, which Apple Watch doesn't send.
+- While a Garmin watch is connected directly, only glucose, blood pressure and weight are taken from Open Wearables.
+- Blood pressure counts as taken sitting, and only when the cuff also sent a pulse.
 
 It isn't in a release yet. The phone app is separate and isn't in this repository.
 
@@ -114,7 +124,7 @@ curl -X POST http://localhost:8011/health-weight-goal -H 'Content-Type: applicat
   -d '{"kind": "gain", "rate_pct_per_week": 0.25, "sex": "female", "birth_year": 1990, "height": 170, "strength_training": true}'
 ```
 
-It uses kilograms and centimetres, or pounds and inches with `"units": "imperial"`. Weigh-ins come from Garmin Connect if you have a scale there; otherwise send your own as `"weigh_ins": [{"date": "2026-12-20", "weight": 65.2}]`. Send complete days of eating as `"food_days": [{"date": "2026-12-20", "kcal": 2300}]` and, after about four weeks of both, your own results correct the estimate. The rules and studies behind it are in [docs/ANALYTICS.md](docs/ANALYTICS.md#weight-goal).
+It uses kilograms and centimeters, or pounds and inches with `"units": "imperial"`. Weigh-ins come from Garmin Connect if you have a scale there; otherwise send your own as `"weigh_ins": [{"date": "2026-12-20", "weight": 65.2}]`. Send complete days of eating as `"food_days": [{"date": "2026-12-20", "kcal": 2300}]` and, after about four weeks of both, your own results correct the estimate. The rules and studies behind it are in [docs/ANALYTICS.md](docs/ANALYTICS.md#weight-goal).
 
 It's for healthy adults. It won't set a goal to lose weight from or to an underweight BMI, and it isn't for pregnancy, eating disorders or any condition that changes what you should eat.
 

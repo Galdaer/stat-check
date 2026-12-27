@@ -505,3 +505,18 @@ def test_the_sleep_page_says_how_long_he_sleeps(monkeypatch):
     assert core.sleep_screen(lambda *a: {}, at)["lately"] == {"nights": 2, "average_seconds": 23400, "enough": 1}
     nights.clear()
     assert core.sleep_screen(lambda *a: {}, at)["lately"]["average_seconds"] is None
+
+
+def test_hrv_from_a_device_that_measures_the_other_kind():
+    import health_app_core as core
+
+    def stat(has, status=404):
+        def ask(method, path, params, body):
+            if params["metric"] in has:
+                return {"points": [{"date": "2026-03-10", "value": 40.0}]}
+            raise core.Upstream(status, "none")
+        return ask
+    assert core.name_of(stat({"avgOvernightHrvSdnn"}), "hrv") == "avgOvernightHrvSdnn"
+    assert core.name_of(stat({"avgOvernightHrv", "avgOvernightHrvSdnn"}), "hrv") == "avgOvernightHrv"
+    assert core.name_of(stat(set()), "hrv") == core.name_of(stat(set(), 502), "hrv") == "avgOvernightHrv"
+    assert core.name_of(stat(set()), "steps") == "totalSteps"

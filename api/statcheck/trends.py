@@ -63,7 +63,7 @@ class HealthTrendResponse(BaseModel):
 # (Plews et al. 2013, Buchheit). Only avgOvernightHrv is log-transformed
 # here - the other metrics in this API (HR, sleep stages, etc.) don't have the same
 # established log-normal convention.
-LOG_TRANSFORM_METRICS = {"avgOvernightHrv"}
+LOG_TRANSFORM_METRICS = {"avgOvernightHrv", "avgOvernightHrvSdnn"}
 
 # How far back to look, at least, to learn how alike consecutive days are.
 # Two 7-day windows alone are too short to measure it.

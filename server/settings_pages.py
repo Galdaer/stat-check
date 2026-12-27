@@ -27,6 +27,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response, Streamin
 from starlette.concurrency import run_in_threadpool
 
 import alerts
+import wearables
 import backup
 import kept
 from accounts import Throttle, Unavailable
@@ -37,7 +38,7 @@ from sign_in import SignIn, _form, _page, _wrong
 log = logging.getLogger("stat-check-app")
 COOKIE = "stat_check_settings"
 STEPS = ("about", "diet", "pages", "watch", "keys", "server")
-NAMES = {"about": "About you", "diet": "What you eat", "pages": "Pages in the app", "watch": "Your watch", "keys": "Connections",
+NAMES = {"about": "About you", "diet": "What you eat", "pages": "Pages in the app", "watch": "Your watch", "wearables": "Other watches and rings", "keys": "Connections",
          "server": "This server", "alerts": "Alerts", "devices": "Signed-in devices", "data": "Your data", "delete": "Delete everything"}
 PAGES = {"quests": "Castle and quests", "food": "Food", "water": "Water", "supplements": "Supplements", "weight": "Weight goal",
          "pressure": "Blood pressure", "strap": "Chest strap", "butler": "Notes to Claude"}
@@ -220,7 +221,7 @@ class SettingsPages:
 
     def _page(self, request: Request, page: str, message: str = "", status: int = 200) -> Response:
         said = ("<p role=status>Saved.</p>" if request.query_params.get("saved") else
-                ("<p role=status>A test was sent. Check your phone.</p>" if page == "alerts" else "<p role=status>It answered. That connection works.</p>") if request.query_params.get("works") else "")
+                ("<p role=status>A test was sent. Check your phone.</p>" if page == "alerts" else "<p role=status>Connected. The first data arrives in a minute or two.</p>" if page == "wearables" else "<p role=status>It answered. That connection works.</p>") if request.query_params.get("works") else "")
         body = getattr(self, "_" + page)(request)
         first = _first(request)
         after = (f"<p><a href='{self._after(page)}'>{'Next' if page in ('keys', 'watch') else 'Skip'}</a></p>" if first and page in STEPS
@@ -242,6 +243,7 @@ class SettingsPages:
             try:
                 who = self._who(request) or ("", 0, 0)
                 to = (self._save_devices(f, who[1]) if page == "devices" else self._save_watch(request, f, who[1]) if page == "watch"
+                      else self._save_wearables(request, f) if page == "wearables"
                       else self._save_delete(request, f, who) if page == "delete"
                       else getattr(self, "_save_" + page)(f))
             except Upstream as e:
@@ -316,7 +318,7 @@ class SettingsPages:
         on, said = self.garmin.status()
         form = f"<form method=post action=/settings/watch>{self._hidden(request)}"
         off = f"{form}<button name=do value=off class=quiet>Disconnect</button><small>What was collected is kept.</small></form>" if on else ""
-        return (f"<p>Garmin watches only, for now. <b>{esc(said)}</b></p>{form}"
+        return (f"<p>For a Garmin watch. For anything else, see <a href=/settings/wearables>Other watches and rings</a>. <b>{esc(said)}</b></p>{form}"
                 + text("email", "Garmin Connect email", "", "type=email autocomplete=off required")
                 + text("password", "Garmin Connect password", "", "type=password autocomplete=off required",
                        "It goes to Garmin once and isn't kept. Garmin may then send you a code.")
@@ -465,6 +467,48 @@ class SettingsPages:
         r = _page("Starting again", f"<p>{esc(told)} The page then opens by itself.</p><p><a href={to}>Open it now</a></p>")
         r.headers["Refresh"] = f"25;url={to}"
         return r
+
+    # other watches and rings
+    def _wearables(self, request: Request, people: tuple = (), given: Optional[dict] = None) -> str:
+        if os.environ.get("STAT_CHECK_DEMO"):
+            return "<p>Stop the made-up data first, then connect.</p>"
+        on, said = wearables.status()
+        now, form = given or wearables.saved(), f"<form method=post action=/settings/wearables>{self._hidden(request)}"
+        who = choice("person", "Whose data is it?", [(p["id"], p["name"]) for p in people], "") if people else ""
+        return ("<p>For Oura, Whoop, Polar, Apple Health and others. Stat Check reads them through <a href=https://openwearables.io rel=noreferrer>Open Wearables</a>, "
+                f"a separate free program you run yourself. Connect your device there first.</p><p><b>{esc(said)}</b></p>{form}"
+                + text("to", "Its address", now.get("to", ""), 'type=url autocomplete=off maxlength=300 required placeholder="http://192.168.1.20:8000"')
+                + text("key", "API key", "", "type=password autocomplete=off maxlength=300",
+                       "One is saved. Leave this empty to keep it." if now.get("key") else "Made there, under Settings, Credentials.")
+                + who + f"<button name=do value=on>{'Save' if on else 'Connect'}</button><small>While a Garmin watch is connected here directly, only glucose, blood "
+                "pressure and weight are taken from Open Wearables. Tested with made-up data only, so please report anything odd.</small></form>"
+                + (f"{form}<button name=do value=off class=quiet>Disconnect</button><small>What was collected is kept.</small></form>" if on else ""))
+
+    def _save_wearables(self, request: Request, f: dict) -> Any:
+        if os.environ.get("STAT_CHECK_DEMO"):
+            raise Upstream(409, "Stop the made-up data first.")
+        try:
+            if f.get("do") == "off":
+                wearables.forget()
+                return "/settings?saved=yes"
+            now, to = wearables.saved(), wearables.address(f.get("to", ""))
+            # A saved key only goes where it was saved for.
+            key = f.get("key", "").strip() or (now.get("key", "") if to == now.get("to") else "")
+            if not key or not key.isascii() or not key.isprintable():
+                raise Upstream(422, "Type the API key.")
+            people = wearables.Source(to, key).people()
+            if not people:
+                raise Upstream(422, "Open Wearables has nobody in it yet. Add yourself there and connect your device first.")
+            person = f.get("person") or (people[0]["id"] if len(people) == 1 else now.get("person") if to == now.get("to") else "")
+            if person not in {p["id"] for p in people}:
+                return self._frame(request, NAMES["wearables"], "<p role=status>It answered. Choose who you are, and type the key once more.</p>"
+                                   + self._wearables(request, tuple(people), {"to": to}))
+            wearables.connect(to, key, person)
+        except wearables.CantConnect as e:
+            raise Upstream(422, f"{e.said} Nothing was changed.") from None
+        except OSError:
+            raise Upstream(500, "This server has nowhere to keep that. Give it a data volume.") from None
+        return "/settings/wearables?works=yes"
 
     # alerts
     def _alerts(self, request: Request) -> str:

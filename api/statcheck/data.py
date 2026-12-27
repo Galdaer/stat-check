@@ -32,7 +32,10 @@ MEASUREMENT_BY_METRIC = {
     "remSleepSeconds": "SleepSummary",
     "lightSleepSeconds": "SleepSummary",
     "sleepScore": "SleepSummary",
-    "avgOvernightHrv": "SleepSummary",
+    "avgOvernightHrv": "SleepSummary",  # RMSSD
+    # Apple and some others measure SDNN, a different number that is never mixed with RMSSD.
+    "avgOvernightHrvSdnn": "SleepSummary",
+    "avgSkinTempDeviationC": "SleepSummary",  # from your own usual, as the device works it out
     "avgSleepStress": "SleepSummary",
     "averageSpO2Value": "SleepSummary",
     "averageRespirationValue": "SleepSummary",
