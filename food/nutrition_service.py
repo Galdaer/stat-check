@@ -1369,7 +1369,9 @@ class NutritionService:
     def _how(q: dict, cards: list[dict], sources: list[dict]) -> Optional[str]:
         key = q["key"]
         if q["kind"] in ("reach", "build"):
-            best = sorted(cards, key=lambda c: -c["amounts"].get(key, 0.0))[:2]
+            # The same dish can be there twice, as leftovers and as a recipe.
+            best = list({c["title"]: c for c in sorted(cards, key=lambda c: c["amounts"].get(key, 0.0))}.values())
+            best = sorted(best, key=lambda c: -c["amounts"].get(key, 0.0))[:2]
             unit = "calories" if key == "energy_kcal" else NUTRIENT_UNITS[key].replace("ug", "mcg")
             good = [f"{c['title']} ({questing.say(c['amounts'][key])} {unit})" for c in best
                     if c["amounts"].get(key, 0.0) >= 0.05 * q["goal"]]

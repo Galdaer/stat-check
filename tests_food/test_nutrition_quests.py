@@ -336,3 +336,10 @@ class TestPlanned:
         everything = {k: 1e6 for k in NUTRIENT_KEYS if k not in ("sodium_mg", "fiber_g", "potassium_mg")}
         assert first({**everything, "potassium_mg": 1e6}) == ("1 carrot", ["fiber_g"])
         assert first({**everything, "fiber_g": 1e6}) == ("1 banana", ["potassium_mg"])
+
+
+def test_a_dish_is_named_once_even_when_its_there_twice():
+    from nutrition_service import NutritionService
+    cards = [{"title": t, "amounts": {"iron_mg": n}} for t, n in (("Lentil soup", 5.0), ("Lentil soup", 6.0), ("Oats", 4.0))]
+    said = NutritionService._how({"key": "iron_mg", "kind": "reach", "goal": 15}, cards, [])
+    assert said.count("Lentil soup") == 1 and "6 mg" in said and "Oats" in said
