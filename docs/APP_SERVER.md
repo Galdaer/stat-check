@@ -55,6 +55,11 @@ from your phone. In order of preference:
 - `GET /app/api/devices` lists the phones that are signed in, and
   `DELETE /app/api/devices/<id>` removes one, for example a lost phone.
 - `PUT /app/api/password` changes the password and signs out every other phone.
+- `/app/api/phone-health` takes readings a phone app has from its own health store,
+  such as Android's Health Connect. `PUT {"on": true}` turns it on, `GET` says which
+  day to send from, and `POST` takes up to 15 days at a time. The fields are in
+  [`phone_health.py`](../phone_health.py). Health Connect has no sleep score, so
+  readiness can't be worked out from it.
 - `/app/api/second-step` turns the second step on or off, with the password and a
   code.
 - A name passed on by a reverse proxy (`Remote-User`) is ignored. Only the login

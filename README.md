@@ -78,7 +78,7 @@ minutes. It has only been tested with Open Wearables' made-up data, so please re
 
 - HRV comes in two kinds, RMSSD and SDNN (Apple's). They are kept as separate metrics and never mixed.
 - Readiness needs a sleep score, which Apple Watch doesn't send.
-- One of Ultrahuman and Open Wearables can be connected at a time. While a Garmin watch is connected directly, only glucose, blood
+- One of Ultrahuman, Open Wearables and a phone app can be connected at a time. While a Garmin watch is connected directly, only glucose, blood
   pressure and weight are taken from them.
 - Blood pressure counts as taken sitting, and only when the cuff also sent a pulse.
 

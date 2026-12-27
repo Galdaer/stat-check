@@ -509,7 +509,7 @@ class SettingsPages:
                 + text("to", "Its address", now.get("to", ""), 'type=url autocomplete=off maxlength=300 required placeholder="http://192.168.1.20:8000"')
                 + text("key", "API key", "", "type=password autocomplete=off maxlength=300",
                        "One is saved. Leave this empty to keep it." if now.get("key") and not ring else "Made there, under Settings, Credentials.")
-                + who + f"<button name=do value=on>{'Save' if on and not ring else 'Connect'}</button><small>While a Garmin watch is connected here directly, only glucose, blood "
+                + who + f"<button name=do value=on>{'Save' if now.get('to') else 'Connect'}</button><small>While a Garmin watch is connected here directly, only glucose, blood "
                 "pressure and weight are taken from another device. Tested with made-up data only, so please report anything odd.</small></form>"
                 + (f"{form}<button name=do value=off class=quiet>Disconnect</button><small>What was collected is kept.</small></form>" if on else ""))
 

@@ -6,6 +6,7 @@ keys, so a phone never sees them. See docs/APP_SERVER.md.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from datetime import datetime
@@ -21,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 import health_app_core as core
+import phone_health
 from accounts import Accounts, Refused, Unavailable, new_secret
 from garmin_link import GarminLink
 from health_app_guard import Guard
@@ -28,6 +30,7 @@ from health_app_token import SignInUnavailable, TokenCheck
 from settings_pages import SettingsPages
 from sign_in import SignIn, otpauth
 
+logger = logging.getLogger("stat-check-app")
 # Web pages of your own to serve, if any. None come with this.
 STATIC = os.environ.get("HEALTH_APP_STATIC", "")
 TZ = ZoneInfo(os.environ.get("HEALTH_APP_TZ") or os.environ.get("HEALTH_METRICS_TZ") or "UTC")
@@ -721,7 +724,53 @@ def change_shopping(item_id: int, body: ShopChangeIn) -> dict:
 
 @app.get("/api/settings")
 def settings(request: Request) -> dict:
-    return core.settings_screen(stat, food, now(), getattr(request.state, "account", ""))
+    return {**core.settings_screen(stat, food, now(), getattr(request.state, "account", "")), **phone_state()}
+
+
+def phone_state() -> dict:
+    """Left out where a phone's own data can't be taken, so the app doesn't offer it."""
+    if os.environ.get("STAT_CHECK_DEMO"):
+        return {}
+    try:
+        return {"phone_health": phone_health.state(now().date())}
+    except Exception as e:  # noqa: BLE001 - the rest of the settings don't need it
+        logger.warning("phone data isn't available (%s)", type(e).__name__)
+        return {}
+
+
+def phone(fn, *args):
+    if os.environ.get("STAT_CHECK_DEMO"):
+        raise HTTPException(409, "Your server is showing made-up data. Stop that first.")
+    try:
+        return fn(*args)
+    except phone_health.Refused as e:
+        raise HTTPException(409, e.said) from None
+    except OSError:
+        raise HTTPException(500, "Your server has nowhere to keep that. Give it a data volume.") from None
+    except Exception as e:  # noqa: BLE001 - its database, whose own words stay in the log
+        logger.warning("phone data failed (%s)", type(e).__name__)
+        raise HTTPException(503, "Your server's database didn't answer. Try again soon.") from None
+
+
+@app.get("/api/phone-health")
+def phone_health_state() -> dict:
+    return phone(phone_health.state, now().date())
+
+
+class OnIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    on: bool
+
+
+@app.put("/api/phone-health")
+def turn_phone_health(body: OnIn) -> dict:
+    phone(phone_health.turn, body.on)
+    return phone_health_state()
+
+
+@app.post("/api/phone-health")
+def take_phone_health(body: phone_health.SentIn) -> dict:
+    return {"stored": phone(phone_health.take, body, TZ)}
 
 
 @app.put("/api/settings")

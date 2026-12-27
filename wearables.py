@@ -32,7 +32,7 @@ import kept
 log = logging.getLogger("stat-check")
 HEADER = "X-Open-Wearables-API-Key"
 DEVICE = "open-wearables"  # the Device tag on everything written here
-OTHERS = {DEVICE, "ultrahuman"}  # what this connects. Any other Device is a Garmin's.
+OTHERS = {DEVICE, "ultrahuman", "health-connect"}  # what this connects. Any other Device is a Garmin's.
 FIRST, CHUNK, AGAIN, REVISED = 90, 10, 2, 14  # days: at first, per request, each time, and once a day
 EVERY = 600
 MOST_PAGES = 200
@@ -293,6 +293,8 @@ def status() -> tuple[bool, str]:
     now = kept.read().get("wearables_now") or {}
     if not saved():
         return False, "Not connected."
+    if saved().get("brand") == "phone":
+        return True, f"Your phone's health data is connected, from the app. Last sent: {now.get('sent') or 'not yet'}."
     back = f" It has got back to {now['back_to']}." if now.get("back_to") else ""
     return True, {"history": f"Connected. It is fetching your last {FIRST} days, newest first.{back}",
                   "collecting": "Connected. New data is looked for every 10 minutes."}.get(
@@ -302,7 +304,7 @@ def status() -> tuple[bool, str]:
 def step(today: date, tz: ZoneInfo, source: Any = None) -> bool:
     """One round. True while there is more history to fetch."""
     who = saved()
-    if not who:
+    if not who or who.get("brand") == "phone":  # the phone sends its own (phone_health.py)
         return False
     if who.get("brand") == "ultrahuman":
         import ultrahuman
