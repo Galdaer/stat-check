@@ -23,7 +23,7 @@ from typing import Optional
 import requests
 
 DATABASE_BACKEND = os.environ.get("DATABASE_BACKEND", "influxdb").strip().lower()
-if DATABASE_BACKEND not in ("influxdb", "postgres"):
+if DATABASE_BACKEND not in ("influxdb", "postgres", "sqlite"):  # sqlite is the phone's
     raise RuntimeError(f"DATABASE_BACKEND must be 'influxdb' or 'postgres', not '{DATABASE_BACKEND}'")
 
 QUERY_TIMEOUT_SECONDS = 15
@@ -660,7 +660,12 @@ def _pg_type(value) -> str:
     return "text"
 
 
-_backend = _PostgresBackend() if DATABASE_BACKEND == "postgres" else _InfluxBackend()
+if DATABASE_BACKEND == "sqlite":
+    from db_sqlite import SqliteBackend
+
+    _backend = SqliteBackend(DatabaseError, ANNOTATIONS_MEASUREMENT)
+else:
+    _backend = _PostgresBackend() if DATABASE_BACKEND == "postgres" else _InfluxBackend()
 
 
 # ---------------------------------------------------------------------------

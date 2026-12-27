@@ -38,6 +38,7 @@ A third loads the demo data into a real InfluxDB and a real PostgreSQL and check
 docker run -d --rm -p 8086:8086 influxdb:1.8
 docker run -d --rm -p 5432:5432 -e POSTGRES_USER=garmin -e POSTGRES_PASSWORD=test -e POSTGRES_DB=garmin_stats postgres:16-alpine
 POSTGRES_PASSWORD=test python -m pytest -q tests_db
+POSTGRES_USER=garmin POSTGRES_PASSWORD=test python -m pytest -q tests_phone
 ```
 
 Food and the app server have their own. The second needs a throwaway PostgreSQL, named by `APP_DB_HOST`, `APP_DB_PORT`, `APP_DB_USER` and `APP_DB_PASSWORD`:

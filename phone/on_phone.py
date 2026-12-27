@@ -1,0 +1,148 @@
+"""Stat Check inside a phone app, with no server. See docs/ON_A_PHONE.md.
+
+    start(folder, timezone, foods)   once, before anything else
+    ask(verb, path, body)            what the app server would have answered
+    photo(key)                       a picture's bytes, or None
+
+Everything is kept in `folder`. Nothing listens on the network: the three parts
+are called straight from here, with the same code a server runs.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import logging
+import os
+import secrets
+import threading
+from pathlib import Path
+from typing import Any, Callable, Optional
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+log = logging.getLogger("stat-check")
+WENT_WRONG = "Something went wrong in the app."
+_app: Any = None
+_food: Any = None
+_starting = threading.Lock()
+# A server's database lets changes wait for each other. Here they take turns.
+_changing = threading.RLock()
+
+
+def _settings(folder: Path, timezone: str) -> dict[str, str]:
+    kept = folder / "stat-check"
+    kept.mkdir(parents=True, exist_ok=True)
+    return {
+        "DATABASE_BACKEND": "sqlite", "SQLITE_PATH": str(kept / "health.db"),
+        "FOOD_SQLITE_DIR": str(kept), "NUTRITION_DB_NAME": "food", "STAT_CHECK_DATA": str(kept),
+        "HEALTH_METRICS_TZ": timezone, "HEALTH_APP_TZ": timezone, "NUTRITION_TZ": timezone,
+        # Nobody can call it from outside, so these only have to be there.
+        "NUTRITION_API_TOKEN": secrets.token_urlsafe(32), "HEALTH_API_KEY": "",
+        # The phone's own lock is the login. An issuer turns the built-in one off.
+        "HEALTH_APP_OIDC_ISSUER": "https://none.invalid",
+        "RESTAURANT_CHARTS": "off",
+    }
+
+
+def load_foods(store: Any, packed: str) -> int:
+    """USDA's generic foods and cooking losses, from pack_foods.py's file. Only when that file is
+    new, and a food already saved is left alone. The number of foods read."""
+    import kept
+
+    this = hashlib.sha256(Path(packed).read_bytes()).hexdigest()[:16]
+    if kept.read().get("foods") == this:
+        return 0
+    with gzip.open(packed, "rt", encoding="utf-8") as f:
+        got = json.load(f)
+    store.add_fdc_foods(got["foods"])
+    if not store.retention_count():
+        store.load_retention(got["retention"])
+    kept.change(foods=this)
+    return len(got["foods"])
+
+
+def _inside(name: str, app: Any, wins: Any, app_wins: Any, upstream: type[Exception]) -> Callable:
+    """What app_api.client() does over HTTP, without the HTTP."""
+    def call(verb: str, path: str, params: Optional[dict], body: Optional[dict]) -> Any:
+        won: list[dict] = []
+        token = app_wins.set(won)
+        try:
+            status, out = app.call(verb, path, {k: v for k, v in (params or {}).items() if v is not None}, body)
+        except Exception:  # noqa: BLE001 - a server answers 500 and writes it down
+            log.exception("%s %s", verb, path)
+            status, out = 500, {}
+        finally:
+            app_wins.reset(token)
+        if status >= 400:
+            detail = out.get("detail") if isinstance(out, dict) else None
+            raise upstream(status, detail if isinstance(detail, str) else f"{name} returned an error ({status}).")
+        if won and (here := wins.get()) is not None:
+            here.append({"titles": [t for w in won for t in w["titles"]], "level": max((w["level"] or 0 for w in won)) or None})
+        return out
+    return call
+
+
+def start(folder: str, timezone: str, foods: str = "") -> int:
+    """Ready to answer once this returns. The first time, it also loads the foods."""
+    global _app, _food
+    with _starting:
+        if _app is not None:
+            return 0
+        os.environ.update(_settings(Path(folder), timezone))
+        # The food service looks for the cooking losses as it starts, and would ask USDA for them.
+        from nutrition_db import PostgresStore
+
+        new = load_foods(PostgresStore(), foods) if foods else 0
+        import food_api
+        import health_app_core as core
+        import nutrition_quests
+        from api import app as analysis  # with the chest strap pages, which statcheck.web alone lacks
+
+        import app_api
+
+        for name in ("", "nutrition-api"):  # a phone's log can be read by others, so only what went wrong
+            logging.getLogger(name).setLevel(logging.WARNING)
+
+        if not food_api._fdc.api_key:  # nothing to ask, so a search that finds nothing says just that
+            food_api._fdc.search = lambda *_, **__: []
+            food_api._fdc.by_barcode = lambda *_: None
+        app_api.stat = _inside("Stat Check", analysis, core.WINS, nutrition_quests.APP_WINS, core.Upstream)
+        app_api.food = _inside("The nutrition service", food_api.app, core.WINS, nutrition_quests.APP_WINS, core.Upstream)
+        _app, _food = app_api.app, food_api
+        return new
+
+
+def _answer(verb: str, path: str, body: Optional[dict]) -> dict:
+    import health_app_core as core
+
+    at = urlsplit(path)
+    won: list[dict] = []
+    token = core.WINS.set(won)
+    try:
+        status, out = _app.call(verb, "/api/" + unquote(at.path).lstrip("/"), dict(parse_qsl(at.query, keep_blank_values=True)), body)
+    except Exception:  # noqa: BLE001 - as a server would
+        log.exception("%s %s", verb, at.path)
+        status, out = 500, {"detail": WENT_WRONG}
+    finally:
+        core.WINS.reset(token)
+    return {"status": status, "body": out, "won": won[-1] if won else None}
+
+
+def ask(verb: str, path: str, body: str = "") -> str:
+    """`path` is what follows /api/ on a server, with any query. JSON in, and {status, body, won} out."""
+    given = json.loads(body) if body else None
+    if verb == "GET":
+        return json.dumps(_answer(verb, path, None), ensure_ascii=False)
+    with _changing:
+        return json.dumps(_answer(verb, path, given), ensure_ascii=False)
+
+
+def photo(key: str) -> Optional[bytes]:
+    """Never worth an error on screen."""
+    try:
+        got = _food.get_service().photo(key)
+        return bytes(got[0]) if got else None
+    except Exception as e:  # noqa: BLE001
+        log.info("no picture: %s", type(e).__name__)
+        return None

@@ -28,7 +28,7 @@ Point = tuple[int, dict, dict]
 
 def connected() -> bool:
     """db.py has a default address for InfluxDB; here, unset means not used."""
-    return db.DATABASE_BACKEND == "postgres" or bool(os.environ.get("INFLUXDB_URL"))
+    return db.DATABASE_BACKEND in ("postgres", "sqlite") or bool(os.environ.get("INFLUXDB_URL"))
 
 
 def day_timestamp_ns(day: date, tz: str) -> int:

@@ -102,6 +102,28 @@ jobs:
         env:
           POSTGRES_PASSWORD: test
 
+  # Inside a phone app, on SQLite and small stand-ins, it must answer as a server does.
+  phone:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest httpx2
+      - run: python -m pytest -q tests_phone
+        env:
+          POSTGRES_PASSWORD: test
+
   # Sign in to the MCP server through real identity providers.
   sign-in:
     runs-on: ubuntu-latest
