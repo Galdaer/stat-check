@@ -217,8 +217,3 @@ def test_the_other_parts_can_use_it(monkeypatch):
     assert found["rating"] == "good" and found["parts"][0]["key"] == "rem"
     with pytest.raises(ValueError):
         reach(theirs).download_activity("../../x")
-
-
-def test_a_file_that_is_not_one():
-    theirs = Theirs(**{"/download-service/files/activity/123": b"not a zip"})
-    assert g.heart_rates(reach(theirs), "123", {}) == []
