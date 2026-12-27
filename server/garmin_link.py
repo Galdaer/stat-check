@@ -95,8 +95,8 @@ class GarminLink:
             return True, "Signed in, but the collector isn't running. Check that its container (garmin) is up."
         back = f" It has got back to {now['back_to']}." if now.get("back_to") else ""
         return True, {
-            "history": f"Connected. It is fetching your last 90 days, newest first, which can take an hour or more.{back}",
+            "history": f"Connected. It is fetching your last 90 days, newest first, which usually takes 10 to 20 minutes.{back}",
             "collecting": "Connected. New data arrives a few minutes after your watch syncs.",
             "refused": "Garmin ended the sign-in. Sign in again below.",
             "again": "Connected, but the last try failed. It tries again every 5 minutes, and its log has the details.",
-        }.get(now.get("state", ""), "Signed in. The collector is starting.")
+        }.get(now.get("state", ""), "Signed in. The collector is starting. Open this page again in a minute to see how it is going.")

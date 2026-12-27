@@ -51,7 +51,7 @@ what to connect, and you can skip any of them. **Look around with made-up data**
 - To remove it **and all its data**: `docker compose -f install/compose.yml down -v`.
 
 **Garmin watches:** connect yours under **Your watch**. Your password goes to Garmin once and isn't kept. It fetches your last 90
-days first, which can take an hour or more, then new data every few minutes. This runs
+days first, which usually takes 10 to 20 minutes, then new data every few minutes. This runs
 [garmin-grafana](https://github.com/arpanghosh8453/garmin-grafana)'s collector in a container of its own. Garmin doesn't
 offer or support reading data this way, and could stop it. Other watches aren't supported yet.
 
