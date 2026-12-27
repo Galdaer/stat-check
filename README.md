@@ -43,7 +43,7 @@ docker compose -f install/compose.yml logs stat-check | grep "enter this code"
 ```
 
 Open `http://127.0.0.1:8018/setup` on the same computer and enter it. The pages after that ask who you are, what you eat and
-what to connect, and you can skip any of them. **Look around with made-up data** fills it with 90 days nobody lived, kept apart from yours.
+what to connect, and you can skip any of them. **Look around with made-up data** fills it with 90 days nobody lived, meals included, kept apart from yours.
 
 - Change anything later at `http://127.0.0.1:8018/settings`.
 - Reach it from your phone: [docs/SECURE_ADDRESS.md](docs/SECURE_ADDRESS.md).

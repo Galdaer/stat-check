@@ -2,7 +2,8 @@
 
 While it is on, the analysis and food both use that database, so nothing made up
 mixes with what is real, and nothing tried out is kept. Only the login stays in
-the real one. PostgreSQL only. The data is demo/generate_demo_data.py's.
+the real one. PostgreSQL only. The watch data is demo/generate_demo_data.py's and
+the meals are food/demo_food.py's.
 """
 
 from __future__ import annotations
@@ -78,6 +79,21 @@ def fill(tz: str) -> None:
     for measurement, rows in points(tz).items():
         for i in range(0, len(rows), 5000):
             db.write_points(measurement, rows[i:i + 5000])
+
+
+def fill_food() -> None:
+    """Made-up meals beside it, through the food service's own code."""
+    import demo_food
+    import nutrition_service
+    import nutrition_totals
+    from nutrition_db import PostgresStore
+    from recipe_book import Book
+
+    store = PostgresStore()
+    service = nutrition_service.NutritionService(store, None, totals_write=nutrition_totals.write, tandoor=lambda: Book(store),
+                                                 totals_delete=lambda days: nutrition_totals.delete_days(days, nutrition_service.LOCAL_TZ))
+    service.set_food_settings({"birth_year": 1988, "sex": "female", "height_in": 67})
+    demo_food.fill(service, nutrition_service.today())
 
 
 def today(tz: str) -> str:

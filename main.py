@@ -95,7 +95,7 @@ def settings(env, food: bool = True) -> None:
     give("NUTRITION_API_URL", f"http://127.0.0.1:{PARTS['food'].port}")
 
 
-def demo(env) -> None:
+def demo(env, food: bool = True) -> None:
     """The made-up data, made fresh each day it is used, or removed once it isn't."""
     import demo_data
 
@@ -113,6 +113,8 @@ def demo(env) -> None:
         demo_data.use(env)
         if now.get("demo_day") != day:
             demo_data.fill(env["HEALTH_METRICS_TZ"])
+            if food:
+                demo_data.fill_food()
             kept.change(demo_day=day)
         env["STAT_CHECK_DEMO"] = "yes"
     except Exception as e:  # noqa: BLE001 - the real program mustn't be held up by it
@@ -209,7 +211,7 @@ def main(argv: list[str]) -> int:
 
         backup.tidy()
         backup.finish(os.environ)
-        demo(os.environ)
+        demo(os.environ, any(p.name == "food" for p in parts))
         if garmin := os.environ.get("GARMIN_FOLDER"):
             kept.write(Path(garmin) / "timezone", os.environ["HEALTH_METRICS_TZ"])
         if os.environ.get("STAT_CHECK_DEMO"):  # Garmin's data mustn't land among the made-up

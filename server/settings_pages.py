@@ -18,9 +18,9 @@ import secrets
 import tempfile
 import threading
 import time
-from datetime import date
+from datetime import datetime
 from typing import Any, Callable, Optional
-from zoneinfo import available_timezones
+from zoneinfo import ZoneInfo, available_timezones
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
@@ -78,6 +78,10 @@ def number(given: str, what: str) -> Optional[float]:
     if not abs(got) < 1e6:
         raise Upstream(422, f"{what} should be a number.")
     return got
+
+
+def _today() -> str:
+    return datetime.now(ZoneInfo(os.environ.get("HEALTH_METRICS_TZ") or "UTC")).date().isoformat()
 
 
 def zones() -> list[str]:
@@ -438,7 +442,7 @@ class SettingsPages:
             zone = (f"<form method=post action=/settings/server>{self._hidden(request)}" + choice("zone", "Your time zone, which decides when a day starts",
                     [(z, z.replace("_", " ")) for z in zones()], now) + "<button>Save</button><small>Stat Check starts again to use it, which takes about half a minute.</small></form>")
         if self._demo_possible() and not os.environ.get("STAT_CHECK_DEMO") and not _first(request):
-            zone += (f"<h2>Made-up data</h2><p>Look around with 90 days of it. It is kept apart from yours, and removed when you stop.</p>"
+            zone += (f"<h2>Made-up data</h2><p>Look around with 90 days of it, meals included. It is kept apart from yours, and removed when you stop.</p>"
                      f"<form method=post action=/settings/demo>{self._hidden(request)}<button name=do value=start class=quiet>Look around</button></form>")
         return zone
 
@@ -510,7 +514,7 @@ class SettingsPages:
             backup.save(os.environ, made)
             size = made.seek(0, 2)
             made.seek(0)
-            kept.change(saved_on=date.today().isoformat(), data_said=None)
+            kept.change(saved_on=_today(), data_said=None)
         except Exception as e:  # noqa: BLE001 - the database or the disk
             log.warning("a copy couldn't be made: %s", type(e).__name__)
             raise Upstream(500, "The copy couldn't be made. This server's log has the details.") from None
@@ -518,7 +522,7 @@ class SettingsPages:
             self._busy.release()
         return StreamingResponse(iter(lambda: made.read(backup.CHUNK), b""), media_type="application/zip", headers={
             "Content-Length": str(size), "Cache-Control": "no-store",
-            "Content-Disposition": f'attachment; filename="stat-check-{date.today().isoformat()}.zip"'})
+            "Content-Disposition": f'attachment; filename="stat-check-{_today()}.zip"'})
 
     def _is_them(self, request: Request, who: tuple, password: str) -> None:
         address = self.login.address(request)

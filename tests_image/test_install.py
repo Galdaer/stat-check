@@ -91,6 +91,10 @@ def test_made_up_data_is_apart_and_goes_away(installed):
         wait()
         assert ("stat_check_demo" in databases()) is on
         assert (nights() > 20) is on
+        if on:
+            eaten = compose("exec", "-T", "database", "psql", "-U", "stat_check", "-d", "stat_check_demo", "-Atc",
+                            'SELECT (SELECT count(*) FROM intake_log), (SELECT count(*) FROM "NutritionDaily")').split("|")
+            assert int(eaten[0]) > 300 and int(eaten[1]) > 70
 
 
 def test_the_collector_waits_for_a_sign_in_and_notices_one_that_is_no_good(installed):

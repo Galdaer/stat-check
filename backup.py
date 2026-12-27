@@ -21,7 +21,7 @@ import time
 import zipfile
 import zlib
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Mapping, MutableMapping, Optional
 from zoneinfo import ZoneInfo
@@ -113,7 +113,7 @@ DIARY = """SELECT i.eaten_on AS day, i.meal, coalesce(f.description, r.name) AS 
 def save(env: Mapping[str, str], to: BinaryIO) -> None:
     from psycopg import sql
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(ZoneInfo(env.get("HEALTH_METRICS_TZ") or "UTC"))
     with _connect(env) as conn, zipfile.ZipFile(to, "w", zipfile.ZIP_DEFLATED) as z:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")  # all of it from one moment
 
@@ -130,7 +130,7 @@ def save(env: Mapping[str, str], to: BinaryIO) -> None:
             tables.append({"name": name, "file": file, "columns": columns, "tags": tags})
         if any(t["name"] == "intake_log" for t in tables):
             put("food-diary.csv", sql.SQL(DIARY))
-        z.writestr("read-me.txt", READ_ME.format(when=f"{now:%Y-%m-%d %H:%M} UTC"))
+        z.writestr("read-me.txt", READ_ME.format(when=f"{now:%Y-%m-%d %H:%M}"))
         z.writestr("stat-check.json", json.dumps({"format": FORMAT, "saved": now.isoformat(), "timezone": env.get("HEALTH_METRICS_TZ") or "UTC",
                                                   "tables": tables, "sequences": _sequences(conn)}))
 
