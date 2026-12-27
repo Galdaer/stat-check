@@ -223,6 +223,9 @@ STEPS = {}  # by secret: the codes change every 30 seconds, sometimes in the mid
 
 
 def now_code(secret, ahead=0):
+    # A code from just before is good for one more window, so a test mustn't start at the end of one.
+    if secret not in STEPS and (left := 30 - time.time() % 30) < 10:
+        time.sleep(left + 0.1)
     return accounts_mod.code_at(secret, STEPS.setdefault(secret, int(time.time() // 30)) + ahead)
 
 
