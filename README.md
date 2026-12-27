@@ -239,7 +239,7 @@ python -m pytest -q tests
 The unit tests cover the statistics and the InfluxDB query building with stubbed dependencies, so they need no database. A second suite runs the real FastAPI app against a fake database, checking routes, validation and the OpenAPI spec:
 
 ```bash
-pip install -r api/requirements.txt httpx2
+pip install -r requirements.txt httpx2
 python -m pytest -q tests_http
 ```
 
@@ -251,6 +251,12 @@ docker run -d --rm -p 5432:5432 -e POSTGRES_USER=garmin -e POSTGRES_PASSWORD=tes
 POSTGRES_PASSWORD=test python -m pytest -q tests_db
 ```
 
+This one builds the image and starts all of it, with food and the app server on:
+
+```bash
+python -m pytest -q tests_image
+```
+
 The last one signs in to the MCP server through real identity providers (Keycloak and Dex), which it starts in Docker:
 
 ```bash
@@ -258,9 +264,9 @@ pip install -r mcp/requirements.txt
 python -m pytest -q tests_oidc
 ```
 
-All four run on every push, and a release is published only if they pass.
+All of these run on every push, and a release is published only if they pass.
 
-`requirements.txt` in `api/` and `mcp/` lists the exact version of every package, so a release can be rebuilt as it was. After changing a `requirements.in`, regenerate it with Python 3.12: `pip-compile --strip-extras --annotation-style=line requirements.in`.
+`requirements.txt`, here and in `mcp/`, lists the exact version of every package, so a release can be rebuilt as it was. After changing a `requirements.in`, regenerate it with Python 3.12: `pip-compile --strip-extras --annotation-style=line requirements.in`.
 
 ## Contributing
 

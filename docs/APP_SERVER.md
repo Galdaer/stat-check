@@ -6,16 +6,22 @@ isn't in this repository. Nothing here is in a release yet.
 
 ## Try it
 
-Set up the food service first ([FOOD.md](FOOD.md)), then:
+Set up food first ([FOOD.md](FOOD.md)), change this line in `.env`:
+
+```
+STAT_CHECK_PARTS=app
+```
+
+and start it again:
 
 ```bash
-docker compose --profile app up -d --build
+docker compose up -d --build
 ```
 
 Find the setup code in the log:
 
 ```bash
-docker logs stat-check-app 2>&1 | grep "enter this code"
+docker logs stat-check-api 2>&1 | grep "enter this code"
 ```
 
 Open `http://127.0.0.1:8018/setup`, enter the code, and choose a name and
@@ -56,7 +62,7 @@ it runs on. To reach it from your phone, in order of preference:
   the second step off and signs every phone out:
 
 ```bash
-docker exec -it stat-check-app python accounts.py reset
+docker exec -it stat-check-api python main.py reset-password
 ```
 
 If a reverse proxy is in front of port 8018, set `HEALTH_APP_PROXY_IP` to

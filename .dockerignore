@@ -1,0 +1,8 @@
+*
+!main.py
+!requirements.txt
+!api
+!food
+!server
+**/__pycache__
+**/*.pyc

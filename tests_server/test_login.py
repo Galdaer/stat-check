@@ -37,7 +37,7 @@ def api():
     with psycopg.connect(**where) as conn:
         conn.execute(f"DROP DATABASE IF EXISTS {db} WITH (FORCE)")
         conn.execute(f"CREATE DATABASE {db}")
-    import api as module
+    import app_api as module
     yield module
     with psycopg.connect(**where) as conn:
         conn.execute(f"DROP DATABASE IF EXISTS {db} WITH (FORCE)")
@@ -353,7 +353,7 @@ class TestFoundInReview:
         from pathlib import Path
 
         run = subprocess.run([sys.executable, "-c", """
-import api
+import app_api as api
 from fastapi.testclient import TestClient
 c = TestClient(api.app, client=("10.0.0.2", 1))
 for method, headers in (("GET", {}), ("PUT", {"Sec-Fetch-Site": "same-origin"})):
@@ -387,5 +387,5 @@ for method, headers in (("GET", {}), ("PUT", {"Sec-Fetch-Site": "same-origin"}))
 
 
 def api_file():
-    import api
+    import app_api as api
     return api.__file__

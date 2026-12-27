@@ -1,14 +1,23 @@
 # Joins garmin-grafana's existing Docker network so it can reach InfluxDB or
 # PostgreSQL by its service name. Copy .env.example to .env first.
 services:
+  # Analysis, and with STAT_CHECK_PARTS also food and the app server. See main.py.
   health-api:
     image: ghcr.io/galdaer/stat-check-api:${STAT_CHECK_VERSION:-latest}
-    build: ./api
+    build: .
     container_name: stat-check-api
     restart: unless-stopped
     env_file: .env
-    ports:
-      - "127.0.0.1:8011:8011"  # this machine only; set HEALTH_API_KEY before opening it up
+    depends_on:
+      food-db:
+        condition: service_healthy
+        required: false  # only when it has a database of its own
+    volumes:
+      - stat-check-data:/data
+    ports:  # this machine only
+      - "127.0.0.1:8011:8011"  # analysis; set HEALTH_API_KEY before opening it up
+      - "127.0.0.1:8016:8016"  # food, if it is on
+      - "127.0.0.1:8018:8018"  # app server, if it is on; read docs/APP_SERVER.md before opening it up
 
   # Optional: R-R interval extractor for chest-strap HRV (morning HRV, Sample
   # Entropy, DFA alpha1), and Garmin's rating of each part of the sleep score.
@@ -16,7 +25,7 @@ services:
   # Garmin Connect tokens through a read-only mount and never writes them.
   rr-extractor:
     image: ghcr.io/galdaer/stat-check-api:${STAT_CHECK_VERSION:-latest}
-    build: ./api
+    build: .
     container_name: stat-check-rr-extractor
     restart: unless-stopped
     profiles: ["chest-strap"]
@@ -60,83 +69,12 @@ services:
     ports:
       - "127.0.0.1:8012:8012"
 
-  # Optional and still being moved in: food and nutrition. See docs/FOOD.md.
-  food-api:
-    build:
-      context: .
-      dockerfile: food/Dockerfile
-    container_name: stat-check-food
-    restart: unless-stopped
-    profiles: ["food", "app"]
-    depends_on:
-      food-db:
-        condition: service_healthy
-    environment:
-      # Where it keeps its own data. See docs/FOOD.md to use one PostgreSQL for everything.
-      NUTRITION_DB_HOST: ${FOOD_DB_HOST:-food-db}
-      NUTRITION_DB_PORT: ${FOOD_DB_PORT:-5432}
-      NUTRITION_DB_NAME: ${FOOD_DB_NAME:-nutrition}
-      NUTRITION_DB_USER: ${FOOD_DB_USER:-nutrition}
-      # Where the watch data is: daily food totals are saved beside it.
-      DATABASE_BACKEND: ${DATABASE_BACKEND:-influxdb}
-      INFLUXDB_URL: ${INFLUXDB_URL:-}
-      INFLUXDB_DB: ${INFLUXDB_DB:-GarminStats}
-      INFLUXDB_USER: ${INFLUXDB_USER:-}
-      INFLUXDB_PASSWORD: ${INFLUXDB_PASSWORD:-}
-      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
-      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
-      POSTGRES_USER: ${POSTGRES_USER:-garmin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
-      POSTGRES_DATABASE: ${POSTGRES_DATABASE:-garmin_stats}
-      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-prefer}
-      NUTRITION_DB_PASSWORD: ${FOOD_DB_PASSWORD:-}
-      NUTRITION_API_TOKEN: ${FOOD_API_TOKEN:-}
-      NUTRITION_SECRET_KEY: ${FOOD_SECRET_KEY:-}
-      HEALTH_METRICS_TZ: ${HEALTH_METRICS_TZ:-UTC}
-      TANDOOR_URL: ${TANDOOR_URL:-}
-    volumes:
-      - food-data:/data
-    ports:
-      - "127.0.0.1:8016:8016"
-
-  # Optional and still being moved in: what a phone app talks to, with its own
-  # login. Needs the food service. See docs/APP_SERVER.md.
-  app-server:
-    build: ./server
-    container_name: stat-check-app
-    restart: unless-stopped
-    profiles: ["app"]
-    depends_on:
-      food-api:
-        condition: service_healthy
-    environment:
-      HEALTH_API_URL: http://health-api:8011
-      HEALTH_API_KEY: ${HEALTH_API_KEY:-}
-      NUTRITION_API_URL: http://food-api:8016
-      NUTRITION_API_TOKEN: ${FOOD_API_TOKEN:-}
-      HEALTH_METRICS_TZ: ${HEALTH_METRICS_TZ:-UTC}
-      HEALTH_APP_TANDOOR_URL: ${TANDOOR_URL:-}
-      APP_DB_HOST: ${FOOD_DB_HOST:-food-db}
-      APP_DB_PORT: ${FOOD_DB_PORT:-5432}
-      APP_DB_NAME: ${FOOD_DB_NAME:-nutrition}
-      APP_DB_USER: ${FOOD_DB_USER:-nutrition}
-      APP_DB_PASSWORD: ${FOOD_DB_PASSWORD:-}
-      APP_SECRET_KEY: ${FOOD_SECRET_KEY:-}
-      HEALTH_APP_CLIENT_ID: ${HEALTH_APP_CLIENT_ID:-}
-      HEALTH_APP_REDIRECT_URIS: ${HEALTH_APP_REDIRECT_URIS:-}
-      HEALTH_APP_PROXY_IP: ${HEALTH_APP_PROXY_IP:-}
-      HEALTH_APP_OIDC_ISSUER: ${HEALTH_APP_OIDC_ISSUER:-}
-      HEALTH_APP_OIDC_CLIENT_ID: ${HEALTH_APP_CLIENT_ID:-}
-      HEALTH_APP_OIDC_AUDIENCE: ${HEALTH_APP_OIDC_AUDIENCE:-}
-      HEALTH_APP_ALLOWED_USERS: ${HEALTH_APP_ALLOWED_USERS:-}
-    ports:
-      - "127.0.0.1:8018:8018"  # this machine only; read docs/APP_SERVER.md before opening it up
-
+  # Food's own PostgreSQL. Not needed if it shares garmin-grafana's, see docs/FOOD.md.
   food-db:
     image: postgres:16-alpine
     container_name: stat-check-food-db
     restart: unless-stopped
-    profiles: ["food", "app"]
+    profiles: ["food-db"]
     environment:
       POSTGRES_USER: nutrition
       POSTGRES_DB: nutrition
@@ -151,7 +89,7 @@ services:
 
 volumes:
   mcp-data:
-  food-data:
+  stat-check-data:
   food-db:
 
 networks:

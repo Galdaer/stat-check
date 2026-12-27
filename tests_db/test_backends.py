@@ -1,7 +1,7 @@
 """InfluxDB and PostgreSQL must give the same answers. Loads the same demo data
 into a real database of each kind and compares every endpoint.
 
-Needs api/requirements.txt, httpx2 and both databases (see the README's
+Needs requirements.txt, httpx2 and both databases (see the README's
 Development section): python -m pytest tests_db
 It writes to and deletes from the databases it is given, so it makes a new
 InfluxDB database and PostgreSQL schema for each run and drops them after."""

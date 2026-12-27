@@ -180,7 +180,7 @@ phone also asks for the code it shows, so a stolen password isn't enough.</p>{pi
         got = self._halfway_there(ticket, setting_up=True)
         if got is None:
             return _page("That took too long", "<p>Your account is ready, without the second step. Sign in on the app, or start again with "
-                                               "<code>python accounts.py reset</code> on the server.</p>", 410)
+                                               "<code>python main.py reset-password</code> on the server.</p>", 410)
         if f.get("do") == "skip":
             self._finished(ticket)
             return self._ready()

@@ -658,7 +658,7 @@ def test_restaurants_can_be_turned_off_and_their_own_added(svc):  # noqa: F811
 
 def test_every_connection_can_be_saved_from_the_app():
     """The server lists the names it takes, and leaving one out refuses its key with a 422."""
-    listed = re.findall(r"Literal\[(\"tandoor\"[^\]]*)\]", (Path(__file__).resolve().parents[1] / "food" / "api.py").read_text())
+    listed = re.findall(r"Literal\[(\"tandoor\"[^\]]*)\]", (Path(__file__).resolve().parents[1] / "food" / "food_api.py").read_text())
     assert listed and all(set(nutrition_keys.SERVICES) <= set(re.findall(r'"(\w+)"', names)) for names in listed)
 
 

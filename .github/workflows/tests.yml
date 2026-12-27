@@ -24,7 +24,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install -r api/requirements.txt pytest httpx2
+      - run: pip install -r requirements.txt pytest httpx2
       - run: python -m pytest -q tests_http
 
   # Food and nutrition, with nothing outside it connected.
@@ -35,9 +35,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install -r food/requirements.txt pytest
+      - run: pip install -r requirements.txt pytest
       - run: python -m pytest -q tests_food
-      - run: docker build -f food/Dockerfile .
 
   # What a phone app talks to: its screens, and the login on a real database.
   app-server:
@@ -56,13 +55,23 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install -r server/requirements.txt pytest httpx2
+      - run: pip install -r requirements.txt pytest httpx2
       - run: python -m pytest -q tests_server
         env:
           APP_DB_HOST: localhost
           APP_DB_USER: postgres
           APP_DB_PASSWORD: test
-      - run: docker build ./server
+
+  # All of it as one program, from the image people run.
+  one-program:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pytest
+      - run: python -m pytest -q tests_image
 
   # The same demo data in both databases must give the same answers.
   databases:
@@ -86,7 +95,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install -r api/requirements.txt pytest httpx2
+      - run: pip install -r requirements.txt pytest httpx2
       - run: python -m pytest -q tests_db
         env:
           POSTGRES_PASSWORD: test

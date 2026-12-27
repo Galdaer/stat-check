@@ -6,7 +6,7 @@ an authenticator app) needs its secret itself, so that is encrypted with
 APP_SECRET_KEY, which only the server's settings hold. A device holds an access
 token for an hour and a refresh token that is replaced each time it is used.
 
-Forgotten password or lost authenticator: docker exec -it stat-check-app python accounts.py reset
+Forgotten password or lost authenticator: docker exec -it stat-check-api python main.py reset-password
 """
 
 from __future__ import annotations
@@ -305,7 +305,7 @@ class Throttle:
             self._wrong = deque(x for x in self._wrong if x[1] != address)
 
 
-def _reset() -> None:
+def reset() -> None:
     import getpass
 
     accounts = Accounts()
@@ -322,11 +322,3 @@ def _reset() -> None:
     except Refused as e:
         raise SystemExit(e.said) from None
     print("Changed. Every device has to sign in again, and the second step is off until you turn it back on.")
-
-
-if __name__ == "__main__":
-    import sys
-
-    if sys.argv[1:] != ["reset"]:
-        raise SystemExit("Usage: python accounts.py reset")
-    _reset()

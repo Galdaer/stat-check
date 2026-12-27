@@ -1,6 +1,6 @@
 """The app as it really runs: FastAPI routing, validation, response models and
 the OpenAPI spec the MCP server builds its tools from. The unit tests in
-tests/ stub all of that out, so this needs api/requirements.txt and runs on
+tests/ stub all of that out, so this needs requirements.txt and runs on
 its own: python -m pytest tests_http
 Only the database is faked."""
 

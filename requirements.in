@@ -6,3 +6,12 @@ psycopg[binary]==3.3.10
 # token files it reads.
 garminconnect==0.3.22
 fitparse==1.2.0
+# Food
+fastmcp==4.2.11
+cryptography==51.0.1
+pillow==13.0.0
+pdfplumber==0.11.11
+# App server
+pyjwt==2.15.1
+segno==1.6.6
+tzdata==2026.6
