@@ -497,12 +497,30 @@ class NutritionService:
         got = self.tandoor_import_url(url)
         return {"id": got["id"], "name": got["name"], "created": got["created"], "picture": bool(got.get("image"))}
 
-    def change_recipe(self, tandoor_id: int, seen: list[int], steps: list[dict], **details: Any) -> dict:
-        """Its name, servings, times and steps as one save. seen is every step the page showed; see change_ingredients."""
-        if sorted(s["id"] for s in self.recipe_page(tandoor_id)["steps"]) != sorted(seen):
+    def change_recipe(self, tandoor_id: int, seen: list[int], steps: list[dict], tags: Optional[list[str]] = None, **details: Any) -> dict:
+        """Its name, servings, times, tags and steps as one save. seen is every step the page showed; see change_ingredients.
+        tags is all it should have."""
+        page = self.recipe_page(tandoor_id)
+        if tags is not None:
+            want = {t.strip().casefold() for t in tags}
+            details |= {"add_keywords": [t for t in tags if t.strip()], "remove_keywords": [t for t in page["tags"] if t.casefold() not in want]}
+        if sorted(s["id"] for s in page["steps"]) != sorted(seen):
             raise Wrong("The recipe has changed since you opened it. Go back and open it again to see how it is now.")
         out = self.tandoor_edit(tandoor_id, steps=steps or None, **details)
         return {**self.recipe_page(tandoor_id), "changed": out["changed"]}
+
+    def change_tag(self, tag: str, to: Optional[str] = None) -> dict:
+        """Take a tag off every recipe, or give it another name. One name for two tags makes them one."""
+        from tandoor_edit import edit_recipe
+
+        client, changed = self._tandoor(), 0
+        for r in self._read_originals():  # as they are now, not the copy kept for a few minutes
+            if tag in r["keywords"]:
+                changed += edit_recipe(client, int(r["id"]), remove_keywords=[tag], add_keywords=[to] if to else None)["changed"]
+        self.forget_tandoor()
+        if not changed:
+            raise Missing("No recipe has that tag anymore")
+        return {"changed": changed}
 
     def delete_recipe(self, tandoor_id: int) -> dict:
         if tandoor_id < FIRST_ID:
@@ -1605,6 +1623,7 @@ class NutritionService:
             out.append({"tandoor_id": o["id"], "name": o["name"], "servings": o.get("servings"),
                         "kcal": round(got["energy_kcal"]) if "energy_kcal" in got else None,
                         "never": any(never(n["food"]) for n in home.ingredient_names(o)), "has_picture": bool(o.get("has_picture")),
+                        "tags": o.get("keywords") or [],
                         "diet": self._against(o, diet)})
         return sorted(out, key=lambda x: x["name"].casefold())
 

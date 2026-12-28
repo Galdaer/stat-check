@@ -622,6 +622,7 @@ class RecipeChangeIn(BaseModel):
     description: Optional[str] = Field(None, max_length=512)
     working_time_min: Optional[int] = Field(None, ge=0, le=10_000)
     waiting_time_min: Optional[int] = Field(None, ge=0, le=100_000)
+    tags: Optional[list[Annotated[str, Field(min_length=1, max_length=64)]]] = Field(None, max_length=60)
 
 
 @app.post("/api/recipe")
@@ -642,6 +643,18 @@ def change_recipe(body: RecipeChangeIn, tandoor_id: int = Path(ge=1, le=9_999_99
 @app.delete("/api/recipe/{tandoor_id}")
 def delete_recipe(tandoor_id: int = Path(ge=1, le=9_999_999_999)) -> dict:
     return change(food, "DELETE", f"/api/recipe-page/{tandoor_id}", None, None)
+
+
+class TagIn(BaseModel):
+    """A tag on every recipe that has it: another name for it, or none to take it off."""
+    model_config = ConfigDict(extra="forbid")
+    tag: str = Field(min_length=1, max_length=128)
+    to: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"\S")
+
+
+@app.put("/api/recipe-tags")
+def change_tag(body: TagIn) -> dict:
+    return change(food, "PUT", "/api/recipe-tags", None, body.model_dump())
 
 
 @app.get("/api/plan-ideas")

@@ -201,3 +201,18 @@ def test_the_list_has_every_recipe_and_says_what_does_not_fit(home):
     pasta, soup = home.dishes()
     assert pasta["diet"] == {"verdict": "no", "foods": ["breadcrumbs"]} and pasta["never"] and not pasta["has_picture"]
     assert soup["name"] == "Leek soup" and (soup["diet"] or {}).get("verdict") != "no"
+
+
+def test_tags_are_set_on_one_recipe_and_changed_on_all(home):
+    a, b = home.write_recipe(**TYPED)["id"], home.tandoor_add({**SOUP, "keywords": ["Soups", "www.example.test"]})["id"]
+    seen = [s["id"] for s in home.recipe_page(a)["steps"]]
+    assert home.change_recipe(a, seen, [], tags=["quick", "soup"])["tags"] == ["quick", "soup"]
+    assert home.change_recipe(a, seen, [], tags=["Quick", "winter"])["tags"] == ["quick", "winter"]  # the same tag in other letters stays
+    assert {d["name"]: d["tags"] for d in home.dishes()}["Leek pasta"] == ["quick", "winter"]
+    assert home.change_tag("www.example.test") == {"changed": 1} and "www.example.test" not in home.recipe_page(b)["tags"]
+    home.change_recipe(a, seen, [], tags=["quick", "soup"])
+    assert home.change_tag("Soups", "soup") == {"changed": 1} and "soup" in home.recipe_page(b)["tags"]
+    assert home.change_tag("soup", "Soup") == {"changed": 2} and "Soup" in home.recipe_page(a)["tags"]
+    assert home.change_recipe(a, seen, [], tags=[])["tags"] == []
+    with pytest.raises(LookupError, match="No recipe has that tag"):
+        home.change_tag("soups")

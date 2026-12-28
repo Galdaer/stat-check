@@ -181,7 +181,7 @@ def page(client, recipe_id):
             "servings_text": r.get("servings_text") or None, "description": r.get("description") or None,
             "source_url": r.get("source_url") or None, "working_minutes": r.get("working_time") or None,
             "waiting_minutes": r.get("waiting_time") or None, "has_picture": bool(r.get("image")),
-            "properties": _properties(r), "steps": [s for s in steps if s["text"] or s["ingredients"]]}
+            "tags": [k["name"] for k in r.get("keywords") or []], "properties": _properties(r), "steps": [s for s in steps if s["text"] or s["ingredients"]]}
 
 
 UNIT_KINDS = {"count": ("piece", "clove", "can", "slice", "bunch", "pinch"), "weight": ("g", "kg", "oz", "lb"),

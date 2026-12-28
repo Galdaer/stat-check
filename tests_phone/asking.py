@@ -58,6 +58,9 @@ ask("POST", "recipe", {**typed, "name": " "})
 steps = [s["id"] for s in ask("GET", f"recipe/{own}")["steps"]]
 ask("PUT", f"recipe/{own}", {"seen": steps, "name": "Leeks", "servings": 2, "steps": [{"step_id": steps[0], "text": "Fry."}, {"step_id": steps[1], "remove": True}, {"text": "Serve."}]})
 ask("PUT", f"recipe/{own}", {"seen": steps, "name": "An old page"})
+ask("PUT", f"recipe/{own}", {"seen": [s["id"] for s in go("GET", f"recipe/{own}")[1]["steps"]], "tags": ["quick", "soup"]})
+ask("PUT", "recipe-tags", {"tag": "soup", "to": "Soup"})
+ask("PUT", "recipe-tags", {"tag": "nobody has this"})
 ask("POST", "recipe/from-link", {"url": "http://127.0.0.1/soup"})  # not a public address
 ask("GET", "dishes")
 ask("DELETE", f"recipe/{own}")
