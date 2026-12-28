@@ -214,20 +214,22 @@ It's for healthy adults. It won't set a goal to lose weight from or to an underw
 | `GET /health-drift` | Slow, multi-signal change: the last 7 days vs the 60 before, across resting HR, HRV, sleep score, steps and respiration |
 | `GET /health-weekend-pattern` | Weekday vs weekend difference for a metric |
 | `GET /health-sleep-regularity` | Consistency of sleep onset and wake times (SD in minutes) and the Sleep Regularity Index, from intraday sleep stages |
-| `GET /health-circadian-rhythm` | Interdaily Stability, Intradaily Variability and Relative Amplitude from 15-minute step data (Van Someren et al. 1999) |
+| `GET /health-circadian-rhythm` | Interdaily Stability, Intradaily Variability and Relative Amplitude from 15-minute step data (Van Someren et al. 1999), with the average day by the hour, its 10 busiest hours and its 5 quietest |
 | `GET /health-body-battery-cycle` | Overnight Body Battery charge rate vs daytime drain rate |
 | `GET /health-body-battery-now` | The newest synced Body Battery level and its time |
 | `GET /health-body-battery-history` | Body Battery through the last hours (24 by default, up to 168), one reading per quarter hour |
 | `GET /health-stress` | Garmin's stress score: the newest reading, the last week by the quarter hour, and each day's average and share of readings at rest, low, medium and high (90 days by default) |
 | `GET /health-glucose` | A glucose sensor's newest day, each day's average, lowest and highest, and time in range. `low` and `high` set your own range |
-| `GET /health-workouts` | Recorded workouts, newest first: kind, length, distance, heart rate and the device's estimate of calories |
+| `GET /health-workouts` | Recorded workouts, newest first: kind, length, distance, heart rate and the device's estimate of calories. Garmin's also have the time in each heart rate zone and its training effect |
+| `GET /health-active-minutes` | Moderate and vigorous minutes each day and in every 7 days, against the 150 a week the World Health Organization advises ([Bull et al. 2020](https://doi.org/10.1136/bjsports-2020-102955)). A vigorous minute counts as two |
+| `GET /health-heart-rate-day` | Heart rate through the last week by the quarter hour, and each day's lowest and highest |
 | `GET /health-sleep-night` | The latest night in detail: score, stages in order, and Garmin's rating of each part of the score if the optional extractor stored it. `unscored=true` also accepts a night from a device that gives no score |
 | `GET /health-calories-burned` | Calories burned on each of the last 7 days and today so far, against your average over 28 full days |
 | `POST /health-weight-goal` | Daily calories and protein to gain, maintain or lose, with likely ranges. Stores nothing |
 | `GET /health-threshold-count` | On how many days a metric met your own threshold (e.g. "resting HR at most 55") |
 | `GET /health-active-rest-comparison` | An outcome (e.g. sleep score) on more-active vs less-active days, with an optional next-day lag |
-| `GET /health-lifestyle-effects` | For each Garmin Connect lifestyle-journal behavior (alcohol, caffeine, fasting, ...), next-night sleep score, HRV and resting HR after "yes" days vs "no" days. Unlogged days count in neither group; thin groups are reported as not analyzable or low-confidence, and results are corrected for how many behaviors you log |
-| `GET /health-heart-rate-recovery` | Heart rate drop 60 seconds after peak effort in a recorded activity, or over the shorter window captured if the recording ends sooner |
+| `GET /health-lifestyle-effects` | For each Garmin Connect lifestyle-journal behavior (alcohol, caffeine, fasting, ...), next-night sleep score, HRV and resting HR after "yes" days vs "no" days. Alcohol and caffeine also come from the food log. Unlogged days count in neither group; thin groups are reported as not analyzable or low-confidence, and results are corrected for how many behaviors you log |
+| `GET /health-heart-rate-recovery` | Heart rate drop 60 seconds after peak effort in a recorded activity, or over the shorter window captured if the recording ends sooner. The newest workout by default, never a chest strap reading |
 | `GET /health-was-active-recently` | Whether a recorded activity overlaps the last N minutes (useful for home-automation rules) |
 | `GET /health-data-summary` | Markdown document: daily table, trend and outlier summary, methodology notes |
 | `GET /health-data-summary-pdf` | The same as a PDF (needs `GOTENBERG_URL`) |

@@ -57,8 +57,8 @@ def points(tz: str) -> dict[str, list[tuple[int, dict, dict]]]:
 
     device, out = {"Device": "demo-watch"}, defaultdict(list)
 
-    def line(measurement, fields, when):
-        out[measurement].append((int(when.timestamp()) * 10**9, device, fields))
+    def line(measurement, fields, when, tags=()):
+        out[measurement].append((int(when.timestamp()) * 10**9, {**device, **dict(tags)}, fields))
 
     def journal_line(behavior, category, status, value, day):
         at = int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp()) * 10**9

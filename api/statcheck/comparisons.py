@@ -244,8 +244,15 @@ class LifestyleOutcome(BaseModel):
     low_confidence: bool = False
 
 
+# The food log knows about these without anyone filling in a journal. Only days with all their food
+# logged count. The least that makes a day a "yes" is a choice, not from research: half a standard
+# drink (14 g of alcohol), and about a cup of tea.
+FOOD_LOG_BEHAVIORS = (("Alcohol", "alcohol_g", 7.0, 14.0), ("Caffeine", "caffeine_mg", 40.0, 1.0))
+
+
 class LifestyleBehaviorEffect(BaseModel):
     behavior: str
+    from_food_log: bool = False
     yes_days: int
     no_days: int
     mean_amount_on_yes_days: Optional[float] = None
@@ -309,7 +316,8 @@ def get_health_lifestyle_effects(
     For each behavior in the Garmin Connect lifestyle journal (alcohol,
     morning caffeine, fasting, ...), compares an outcome after days logged
     "yes" against days logged "no", e.g. "does alcohol lower my HRV the
-    next night?". Unlogged days count in neither group. A difference counts
+    next night?". Alcohol and caffeine also come from the food log, on days with
+    all their food logged. Unlogged days count in neither group. A difference counts
     as real only when it reaches the Smallest Worthwhile Change of the "no"
     days and stays significant after correcting for how many behaviors and
     outcomes were compared; otherwise it's "inconclusive", or
@@ -320,6 +328,9 @@ def get_health_lifestyle_effects(
     a correlation in your own data, not proof of cause."""
     since = timedelta(days=days)
     behaviors = sorted(db.distinct_tag_values(["LifestyleJournal"], "behavior", since=since))
+    logged = {name: {d: (v, least, unit) for d, v in db.daily_mean("NutritionDaily", field, days, 0, data.LOCAL_TZ)}
+              for name, field, least, unit in FOOD_LOG_BEHAVIORS}
+    behaviors = sorted({*behaviors, *(name for name, found in logged.items() if found)})
     if not behaviors:
         raise HTTPException(
             status_code=404,
@@ -343,13 +354,17 @@ def get_health_lifestyle_effects(
     for behavior in behaviors:
         tags = {"behavior": behavior}
         status_by_day = dict(db.daily_mean("LifestyleJournal", "status", days, 0, "UTC", tags))
+        amounts = dict(db.daily_mean("LifestyleJournal", "value", days, 0, "UTC", tags)) if status_by_day else {}
+        eaten = logged.get(behavior) or {}
+        for day, (v, least, unit) in eaten.items():  # logged in either place is a yes
+            if v >= least or status_by_day.get(day, 0.0) < 0.5:
+                status_by_day[day], amounts[day] = float(v >= least), v / unit
         if not status_by_day:
             # InfluxDB's tag listing can ignore the time filter, so a
             # behavior last logged before the window still shows up here.
             continue
         yes = [d for d, v in status_by_day.items() if v >= 0.5]
         no = [d for d, v in status_by_day.items() if v < 0.5]
-        amounts = dict(db.daily_mean("LifestyleJournal", "value", days, 0, "UTC", tags))
         yes_amounts = [amounts[d] for d in yes if amounts.get(d)]
         mean_amount = round(sum(yes_amounts) / len(yes_amounts), 2) if yes_amounts else None
 
@@ -383,6 +398,7 @@ def get_health_lifestyle_effects(
         results.append(
             LifestyleBehaviorEffect(
                 behavior=behavior,
+                from_food_log=bool(eaten),
                 yes_days=len(yes),
                 no_days=len(no),
                 mean_amount_on_yes_days=mean_amount,

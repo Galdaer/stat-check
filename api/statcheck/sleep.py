@@ -241,6 +241,9 @@ class CircadianRhythmResponse(BaseModel):
     intradaily_variability: float
     relative_amplitude: Optional[float] = None
     interpretation: str
+    hours: list[float]  # average steps in each hour of the day, from midnight
+    most_active_from: int  # the hour the 10 busiest hours in a row begin, on the average day
+    quietest_from: int  # and the 5 quietest
 
 
 @app.get("/health-circadian-rhythm", response_model=CircadianRhythmResponse)
@@ -259,6 +262,9 @@ def get_health_circadian_rhythm(
     data, or 422s - IS specifically is undefined/meaningless with only one
     day of data (see Van Someren et al.)."""
     step_points = db.series("StepsIntraday", "StepsCount", since=timedelta(days=days))
+    if step_points and step_points[0][0].minute:  # the oldest hour is only partly there
+        whole = step_points[0][0].replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        step_points = [p for p in step_points if p[0] >= whole]
     if not step_points:
         raise HTTPException(status_code=404, detail=f"No StepsIntraday data found in the last {days} days.")
 
@@ -330,6 +336,12 @@ def get_health_circadian_rhythm(
 
     relative_amplitude = round(sum(daily_ra) / len(daily_ra), 4) if daily_ra else None
 
+    hours = [round(sum(by_hour_of_day.get(h, [0.0])) / min(day_count, days), 1) for h in range(24)]
+
+    def around(length: int) -> list[float]:
+        return [sum(hours[(start + i) % 24] for i in range(length)) for start in range(24)]
+
+    busy, quiet = around(10), around(5)
     if interdaily_stability >= 0.6:
         stability_note = "a very consistent day-to-day activity pattern"
     elif interdaily_stability >= 0.4:
@@ -349,6 +361,9 @@ def get_health_circadian_rhythm(
         intradaily_variability=intradaily_variability,
         relative_amplitude=relative_amplitude,
         interpretation=interpretation,
+        hours=hours,
+        most_active_from=busy.index(max(busy)),
+        quietest_from=quiet.index(min(quiet)),
     )
 
 

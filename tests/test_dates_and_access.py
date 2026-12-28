@@ -61,6 +61,7 @@ def test_staleness_counts_local_days(new_york_evening):
 
 def test_recovery_reports_the_local_activity_date(monkeypatch):
     monkeypatch.setattr(api.data, "LOCAL_TZ", "America/New_York")
+    monkeypatch.setattr(api.beats, "get_health_workouts", lambda **k: api.records.WorkoutsResponse(days=365, workouts=[]))
     monkeypatch.setattr(api.db, "latest_tag_value", lambda *a: "1")
     series = [(EVENING_UTC + timedelta(seconds=s), 150.0 - s / 3) for s in range(90)]
     monkeypatch.setattr(api.db, "series", lambda *a, **k: series)

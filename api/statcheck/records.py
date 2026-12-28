@@ -262,6 +262,11 @@ class Workout(BaseModel):
     calories: Optional[float] = None  # the device's estimate
     average_hr: Optional[float] = None
     max_hr: Optional[float] = None
+    activity_id: Optional[str] = None  # for /health-heart-rate-recovery
+    zone_seconds: Optional[list[float]] = None  # in the watch's heart rate zones 1 to 5
+    zone_starts: Optional[list[float]] = None  # the lowest heart rate of each
+    aerobic_effect: Optional[float] = None  # Garmin's training effect, 0 to 5
+    anaerobic_effect: Optional[float] = None
 
 
 class WorkoutsResponse(BaseModel):
@@ -287,6 +292,10 @@ WORKOUTS = {
 }
 
 
+_DETAILS = [("activity_id", "Activity_ID"), ("aerobic_effect", "aerobicTrainingEffect"), ("anaerobic_effect", "anaerobicTrainingEffect"),
+            *((f"zone{i}", f"hrTimeInZone_{i}") for i in range(1, 6)), *((f"from{i}", f"hrZoneLowBoundary_{i}") for i in range(1, 6))]
+
+
 @app.get("/health-workouts", response_model=WorkoutsResponse)
 def get_health_workouts(days: int = Query(30, gt=0, le=365, description="How many days back to list"),
     strap_name: Optional[str] = Query(None, max_length=60, description=(
@@ -297,7 +306,8 @@ def get_health_workouts(days: int = Query(30, gt=0, le=365, description="How man
     rate. Chest strap R-R readings are left out. Calories are the device's own estimate. Across 60 studies those
     differed in accuracy by activity (O'Driscoll et al. 2020, British Journal
     of Sports Medicine, 10.1136/bjsports-2018-099643), so use them to compare
-    your own sessions and not as food to eat back."""
+    your own sessions and not as food to eat back. Garmin's also have the time in each
+    heart rate zone and its training effect, 0 to 5."""
     zone, found = ZoneInfo(data.LOCAL_TZ), []
     for table, (kind, seconds) in WORKOUTS.items():
         rows = {r["time_ns"]: {"kind": r[kind]} for r in db.select_rows(table, [kind], since=timedelta(days=days))
@@ -313,7 +323,17 @@ def get_health_workouts(days: int = Query(30, gt=0, le=365, description="How man
             for r in db.select_rows(table, [column], since=timedelta(days=days)) if rows else []:
                 if r["time_ns"] in rows and r[column]:
                     rows[r["time_ns"]][name] = float(r[column])
+        for name, column in _DETAILS if table == "ActivitySummary" and rows else ():
+            for r in db.select_rows(table, [column], since=timedelta(days=days)):
+                if r["time_ns"] in rows and r[column] is not None:
+                    rows[r["time_ns"]][name] = float(r[column])
         for at, row in rows.items():
+            zones, starts = ([row.pop(f"{k}{i}", None) for i in range(1, 6)] for k in ("zone", "from"))
+            if None not in zones and sum(zones) > 0:
+                row["zone_seconds"] = zones
+                row["zone_starts"] = starts if None not in starts else None
+            if "activity_id" in row:
+                row["activity_id"] = str(int(row["activity_id"]))
             start = datetime.fromtimestamp(at / 1e9, tz=timezone.utc).astimezone(zone)
             found.append(Workout(date=start.date().isoformat(), start=start.isoformat(), **row))
     return WorkoutsResponse(days=days, workouts=sorted(found, key=lambda w: datetime.fromisoformat(w.start), reverse=True))

@@ -29,11 +29,11 @@ TRAVEL_DAYS = range(18, 25)  # days ago
 TAGS = "Database_Name=GarminStats,Device=demo-watch"
 
 
-def line(measurement, fields, when):
+def line(measurement, fields, when, tags=()):
     parts = []
     for key, value in fields.items():
         parts.append(f"{key}={value}i" if isinstance(value, int) else f"{key}={float(value)!r}")
-    return f"{measurement},{TAGS} {','.join(parts)} {int(when.timestamp())}"
+    return f"{','.join([measurement, TAGS, *(f'{k}={v}' for k, v in tags)])} {','.join(parts)} {int(when.timestamp())}"
 
 
 def journal_line(behavior, category, status, value, day):
@@ -90,6 +90,8 @@ def build(tz_name, seed=7):
             "activeKilocalories": round(steps * 0.045 + rng.gauss(0, 40), 1),
             "bmrKilocalories": round(1790.0 * (now - midnight).total_seconds() / 86400, 1) if days_ago == 0 else 1790.0,
             "restStressPercentage": round(max(5.0, stress), 2),
+            "moderateIntensityMinutes": max(0, int((steps - 6000) / 180)),
+            "vigorousIntensityMinutes": 24 if days_ago % 4 == 1 else 0,
             "bodyBatteryHighestValue": min(100, int(score * 0.9 + rng.gauss(10, 5))),
             "bodyBatteryLowestValue": int(max(5, rng.gauss(22, 7))),
             "bodyBatteryAtWakeTime": min(100, int(score * 0.85 + rng.gauss(8, 5))),
@@ -143,6 +145,26 @@ def build(tz_name, seed=7):
             if t <= now:
                 level = stress_rng.gauss(15, 5) if asleep else 38 + 18 * math.sin(m / 95 + days_ago) + stress_rng.gauss(0, 6)
                 lines.append(line("StressIntraday", {"stressLevel": int(max(1, min(100, level))) if asleep or stress_rng.random() > 0.15 else -2}, t))
+
+        # Heart rate every 2 minutes, and a run every fourth day.
+        beat_rng = random.Random(f"beat {days_ago}")
+        ran = midnight + timedelta(hours=17, minutes=30)
+        for m in range(0, 24 * 60, 2):
+            t = midnight + timedelta(minutes=m)
+            asleep = t < wake or t >= bedtime + timedelta(days=1)
+            running = days_ago % 4 == 1 and ran <= t < ran + timedelta(minutes=30)
+            if t <= now and days_ago < 10:
+                lines.append(line("HeartRateIntraday", {"HeartRate": int(rhr + (beat_rng.gauss(1, 2) if asleep else beat_rng.gauss(95, 5) if running else beat_rng.gauss(18, 6)))}, t))
+        if days_ago % 4 == 1:
+            lines.append(line("ActivitySummary", {
+                "Activity_ID": 9000 + days_ago, "activityName": "Evening run", "activityType": "running", "elapsedDuration": 1800.0, "distance": 5000.0,
+                "calories": 320.0, "averageHR": 148.0, "maxHR": 171.0, "aerobicTrainingEffect": 3.2, "anaerobicTrainingEffect": 0.8,
+                **{f"hrTimeInZone_{i}": s for i, s in enumerate((60.0, 240.0, 780.0, 600.0, 120.0), 1)},
+                **{f"hrZoneLowBoundary_{i}": b for i, b in enumerate((95, 114, 133, 152, 171), 1)}}, ran))
+        if days_ago == 1:  # every 5 seconds: up to 171 at the end, then two minutes standing still
+            for s in range(0, 1800, 5):
+                hr = 110 + 61 * min(1.0, s / 1680) if s <= 1680 else 171 - 31 * min(1.0, (s - 1680) / 70)
+                lines.append(line("ActivityGPS", {"HeartRate": int(hr)}, ran + timedelta(seconds=s), [("ActivityID", str(9000 + days_ago))]))
 
         if day.day == 1 or days_ago == DAYS:
             utc_midnight = datetime.combine(day, datetime.min.time(), timezone.utc)

@@ -127,6 +127,22 @@ def stress() -> dict:
     return core.stress_screen(stat, now())
 
 
+@app.get("/api/moving")
+def moving() -> dict:
+    return core.moving_screen(stat, now())
+
+
+@app.get("/api/effects")
+def effects() -> dict:
+    return core.effects_screen(stat, now())
+
+
+@app.get("/api/workout/{activity}/recovery")
+def recovery(activity: str = Path(pattern=r"^\d{1,20}$")) -> dict:
+    """How far heart rate fell in the minute after a workout's highest."""
+    return change(stat, "GET", "/health-heart-rate-recovery", {"activity_id": activity}, None)
+
+
 @app.get("/api/breathing")
 def breathing() -> dict:
     return core.breathing_screen(stat, now())

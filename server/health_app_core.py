@@ -569,6 +569,19 @@ def _nights(stat: Callable, name: str, today: str) -> dict:
             "range": normal_range(points, latest["date"] if latest else today)}
 
 
+def moving_screen(stat: Callable, now: datetime) -> dict:
+    """Active minutes, heart rate through the day, and the shape of an average day."""
+    return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), **together(
+        active=lambda: stat("GET", "/health-active-minutes", {"days": HEART_DAYS}, None),
+        pulse=lambda: stat("GET", "/health-heart-rate-day", {"days": 30}, None),
+        rhythm=lambda: stat("GET", "/health-circadian-rhythm", {"days": 28}, None))}
+
+
+def effects_screen(stat: Callable, now: datetime) -> dict:
+    """What followed days with alcohol, caffeine and whatever else they keep in their watch's journal."""
+    return {"today": now.date().isoformat(), "effects": block(lambda: stat("GET", "/health-lifestyle-effects", {"days": 365}, None))}
+
+
 def breathing_screen(stat: Callable, now: datetime) -> dict:
     """Breathing rate and blood oxygen, each averaged over the night, and VO2 max from a watch that estimates it."""
     today = now.date().isoformat()
@@ -617,6 +630,7 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
 
     return {"today": today, "loaded_at": now.isoformat(), **together(
         stress=lambda: stat("GET", "/health-stress", {"days": 1}, None)["now"],
+        active=lambda: {k: v for k, v in stat("GET", "/health-active-minutes", {"days": 1}, None).items() if k != "daily"},
         breaths=lambda: last_night("averageRespirationValue"), oxygen=lambda: last_night("averageSpO2Value"),
         rhr=lambda: nightly("rhr"), hrv=lambda: nightly("hrv"), mornings=mornings, pressure=pressure, scale=scale,
         workouts=lambda: stat("GET", "/health-workouts", {

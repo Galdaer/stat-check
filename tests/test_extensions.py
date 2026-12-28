@@ -245,6 +245,61 @@ def test_stress_leaves_out_what_the_watch_could_not_read_and_short_days(monkeypa
     assert getattr(e.value, "status_code", None) == 404
 
 
+def test_active_minutes_count_a_vigorous_minute_twice(monkeypatch):
+    today = datetime.now(ZoneInfo(api.data.LOCAL_TZ)).date()
+
+    def daily(metric, measurement, days, offset_days=0):
+        each = {"moderateIntensityMinutes": 10.0, "vigorousIntensityMinutes": 5.0}[metric]
+        return [api.data.DailyPoint(date=(today - timedelta(days=i)).isoformat(), value=each) for i in range(9, -1, -1) if i != 7]
+    monkeypatch.setattr(api.data, "query_daily", daily)
+    got = api.moving.get_health_active_minutes(days=10)
+    assert (got.moderate, got.vigorous, got.week, got.advised) == (70, 35, 140, 150)
+    # One day without readings still leaves a week its total. Too few days don't make one.
+    assert [d.week for d in got.daily] == [None, None, None, None, None, 120, 120, 120, 140]
+    monkeypatch.setattr(api.data, "query_daily", lambda *a, **k: [])
+    with pytest.raises(Exception) as e:
+        api.moving.get_health_active_minutes(days=10)
+    assert getattr(e.value, "status_code", None) == 404
+
+
+def test_heart_rate_through_the_day(monkeypatch):
+    tz = ZoneInfo(api.data.LOCAL_TZ)
+    start = datetime.combine(datetime.now(tz).date() - timedelta(days=2), datetime.min.time(), tz)
+    monkeypatch.setattr(api.db, "series", lambda *a, **k: [(start + timedelta(minutes=5 * i), 60.0 + i) for i in range(6)])
+    monkeypatch.setattr(api.data, "query_daily", lambda m, *a, **k: [api.data.DailyPoint(date="2026-12-27", value=48.0 if m.startswith("min") else 130.0)])
+    got = api.moving.get_health_heart_rate_day(days=30)
+    assert [p.value for p in got.points] == [61.0, 64.0] and [(d.low, d.high) for d in got.daily] == [(48.0, 130.0)]
+
+
+def test_recovery_is_never_from_a_chest_strap_reading(monkeypatch):
+    end = datetime(2026, 12, 27, 18, tzinfo=ZoneInfo("UTC"))
+    workout = api.records.Workout(date="2026-12-27", start=end.isoformat(), kind="running", activity_id="5")
+    monkeypatch.setattr(api.beats, "get_health_workouts", lambda **k: api.records.WorkoutsResponse(days=365, workouts=[workout]))
+    monkeypatch.setattr(api.db, "tag_value_exists", lambda *a: True)
+    monkeypatch.setattr(api.db, "latest_tag_value", lambda *a: "9")
+    asked = []
+    monkeypatch.setattr(api.db, "series", lambda *a, tag=None, **k: asked.append(tag[1]) or [(end, 160.0), (end + timedelta(seconds=60), 130.0)])
+    assert api.get_health_heart_rate_recovery(activity_id=None).hr_drop == 30 and asked == ["5"]
+    monkeypatch.setattr(api.db, "tag_value_exists", lambda *a: False)
+    with pytest.raises(Exception) as e:
+        api.get_health_heart_rate_recovery(activity_id=None)
+    assert getattr(e.value, "status_code", None) == 404
+
+
+def test_the_food_log_answers_for_alcohol_and_caffeine(monkeypatch):
+    today = datetime.now(ZoneInfo(api.data.LOCAL_TZ)).date()
+    day = lambda i: (today - timedelta(days=i)).isoformat()  # noqa: E731
+    drank = {i: 28.0 if i % 2 else 0.0 for i in range(1, 25)}
+    stored = {"alcohol_g": [(day(i), v) for i, v in drank.items()], "caffeine_mg": [],
+              "status": [(day(1), 0.0), (day(2), 1.0), (day(30), 1.0)], "value": [(day(2), 1.0), (day(30), 1.0)]}
+    monkeypatch.setattr(api.db, "distinct_tag_values", lambda *a, **k: ["Alcohol"])
+    monkeypatch.setattr(api.db, "daily_mean", lambda measurement, field, *a: stored[field])
+    monkeypatch.setattr(api.data, "query_daily", lambda *a, **k: [api.data.DailyPoint(date=day(i), value=50.0 - (15.0 if drank.get(i + 1) else 0.0) + i % 3) for i in range(24, -1, -1)])
+    got = api.get_health_lifestyle_effects(days=90, lag_days=1, outcome_metric="avgOvernightHrv").behaviors
+    assert [(b.behavior, b.from_food_log, b.yes_days, b.no_days) for b in got] == [("Alcohol", True, 14, 11)], "a yes in either place is a yes"
+    assert got[0].outcomes[0].direction == "lower_after_yes" and round(got[0].mean_amount_on_yes_days, 1) == 1.9
+
+
 def test_body_battery_history_keeps_the_last_reading_of_each_quarter_hour(monkeypatch):
     start = datetime(2026, 12, 1, 12, 0, tzinfo=ZoneInfo("UTC"))
     raw = [(start + timedelta(minutes=3 * i), 50.0 + i) for i in range(10)]  # 12:00 to 12:27

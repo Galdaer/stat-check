@@ -483,6 +483,10 @@ def test_workouts_from_either_table(monkeypatch):
     for name, kinds in {"r r": ["yoga", "other", "running"], "Matey": ["yoga", "other", "running"], "": ["yoga", "other", "other", "running"],
                         "mate": ["yoga", "other", "other", "running"], "--": ["yoga", "other", "other", "running"]}.items():
         assert [w.kind for w in api.get_health_workouts(days=30, strap_name=name).workouts] == kinds, name
+    assert got[2].activity_id is None and got[2].zone_seconds is None
+    stored["ActivitySummary"][noon].update({"Activity_ID": 12345678901, "aerobicTrainingEffect": 3.1, **{f"hrTimeInZone_{i}": 60.0 * i for i in range(1, 6)}, **{f"hrZoneLowBoundary_{i}": 80.0 + 20 * i for i in range(1, 6)}})
+    run = api.get_health_workouts(days=30, strap_name=None).workouts[2]
+    assert (run.activity_id, run.aerobic_effect, run.zone_seconds, run.zone_starts[0]) == ("12345678901", 3.1, [60, 120, 180, 240, 300], 100)
     stored["ActivitySummary"][noon]["activityName"] = "Springfield Heart check"
     assert [w.kind for w in api.get_health_workouts(days=30, strap_name="heart check").workouts] == ["yoga", "other", "other"], "whatever kind it was filed as"
     assert [(w.kind, w.seconds, w.distance_m, w.average_hr) for w in got] == [("yoga", 3600.0, None, None), ("other", 900.0, None, None), ("running", 1800.0, 5000.0, 150.0)]
@@ -587,6 +591,8 @@ class TestLifestyleEffects:
             return list(journal)
 
         def fake_daily_mean(measurement, field, days, offset_days, bucket_tz, tags=None):
+            if measurement == "NutritionDaily":
+                return []  # nothing in the food log
             assert measurement == "LifestyleJournal"
             # Journal points sit at UTC midnight of the logged date, so they
             # must be bucketed by UTC day, never the local zone.

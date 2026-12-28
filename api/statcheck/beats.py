@@ -15,6 +15,7 @@ import db
 
 from . import data
 from .data import RR_MEASUREMENT
+from .records import get_health_workouts
 from .web import app
 
 
@@ -76,8 +77,12 @@ def get_health_heart_rate_recovery(
             raise HTTPException(status_code=404, detail=f"No ActivityGPS data found for activity_id={activity_id}.")
         target_id = activity_id
     else:
-        # The activity whose last heart-rate point is the most recent.
-        target_id = db.latest_tag_value("ActivityGPS", "HeartRate", "ActivityID")
+        # The newest workout. A chest strap reading is recorded as an activity too, but nobody
+        # recovers from sitting still. With no list of workouts, the newest activity with heart rate.
+        listed = get_health_workouts(days=365, strap_name=None).workouts
+        target_id = next((w.activity_id for w in listed if w.activity_id and db.tag_value_exists("ActivityGPS", "ActivityID", w.activity_id)), None)
+        if target_id is None and not any(w.activity_id for w in listed):
+            target_id = db.latest_tag_value("ActivityGPS", "HeartRate", "ActivityID")
         if target_id is None:
             raise HTTPException(status_code=404, detail="No ActivityGPS data found.")
 

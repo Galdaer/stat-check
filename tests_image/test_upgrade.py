@@ -114,7 +114,9 @@ def images(tmp_path_factory):
 
 
 # Changed on purpose since the last release. Empty this at the next one.
-MEANT = {"/health-sleep-regularity?days=180": "[1].interpretation:"}  # now the study's words: more_regular, typical, less_regular
+MEANT = {"/health-sleep-regularity?days=180": "[1].interpretation:",  # now the study's words: more_regular, typical, less_regular
+         "/health-circadian-rhythm": tuple(f"[1].{k}:" for k in (  # no longer counts an hour that's only partly there
+             "day_count", "interdaily_stability", "intradaily_variability", "relative_amplitude", "interpretation"))}
 
 
 def test_the_last_releases_answers_survive_the_update(images):
@@ -123,7 +125,7 @@ def test_the_last_releases_answers_survive_the_update(images):
     sys.path[:0] = [str(ROOT / "demo")]
     import generate_demo_data as demo
     now = datetime.now(timezone.utc)
-    demo.line = lambda name, fields, when: (name, {"Device": "demo-watch"}, fields, int(when.timestamp()))
+    demo.line = lambda name, fields, when, tags=(): (name, {"Device": "demo-watch", **dict(tags)}, fields, int(when.timestamp()))
     demo.journal_line = lambda behavior, category, status, value, day: (
         "LifestyleJournal", {"behavior": behavior, "category": category}, {"status": status, "value": float(value)},
         int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp()))
