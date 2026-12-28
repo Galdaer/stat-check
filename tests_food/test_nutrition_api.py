@@ -1701,3 +1701,19 @@ class TestPlanService:
             svc.meal_plan(days=0)
         svc.stock_pantry([RICE])
         assert svc.pantry()["items"][0]["food"] == "rice"
+
+
+def test_the_usda_key_is_never_in_the_address(monkeypatch):
+    import nutrition_fdc as fdc
+
+    asked = []
+
+    class Got:
+        status_code = 200
+
+        def json(self):
+            return {"foods": []}
+    monkeypatch.setattr(fdc.requests, "request", lambda *a, **k: asked.append((a, k)) or Got())
+    fdc.FdcClient(api_key="made-up-key").search("egg")
+    (method, url), given = asked[0]
+    assert "made-up-key" not in url and "params" not in given and given["headers"] == {"X-Api-Key": "made-up-key"}

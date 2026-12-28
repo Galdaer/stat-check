@@ -46,9 +46,12 @@ def both(tmp_path_factory):
 
 
 def differences(a, b, where=""):
+    if where.endswith(".connections.connections"):  # a phone offers only what it can use a key for
+        ours, all_of_them = sorted(([x["id"] for x in side] for side in (a, b)), key=len)
+        return [] if set(ours) <= set(all_of_them) else [f"{where}: {ours} not in {all_of_them}"]
     if isinstance(a, dict) and isinstance(b, dict) and a.keys() == b.keys():
         return [d for k in a if k not in WHEN for d in differences(a[k], b[k], f"{where}.{k}")]
-    if where.endswith(".week.points"):  # the last seven days, so the oldest can leave between the two
+    if where.endswith((".week.points", ".stress.points")):  # the last seven days, so the oldest can leave between the two
         both = {x["at"] for x in a} & {x["at"] for x in b}
         assert len(both) >= max(len(a), len(b)) - 1
         a, b = ([x for x in side if x["at"] in both] for side in (a, b))

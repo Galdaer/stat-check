@@ -5,8 +5,8 @@ repo.
 
 [`phone/on_phone.py`](../phone/on_phone.py) has these functions:
 
-- `start(folder, timezone, foods, shrink)` once, before anything else. `shrink` is the
-  app's own object for making pictures small; without it, recipes have no pictures
+- `start(folder, timezone, foods, shrink, safe)` once, before anything else. `shrink` is the
+  app's own object for making pictures small; without it, recipes have no pictures. `safe` is for [keys](#keys)
 - `ask(verb, path, body)` gives what the [app server](APP_SERVER.md) would have answered, as `{status, body, won}`
 - `photo(key)` gives a picture's bytes, or nothing
 - `save(to)`, `look(file)`, `bring_back(file)` and `said()` are for [backups](#backups)
@@ -34,6 +34,16 @@ docker compose exec -T stat-check python - < phone/pack_foods.py > foods.json.gz
 They come from the phone's own health store, such as Health Connect. Send them to `phone-health` as an app would to a
 server: see [OTHER_DEVICES.md](OTHER_DEVICES.md).
 
+## Keys
+
+With a key for USDA, barcodes and searches that find nothing on the phone are looked up there too. The app gives `start` an object that encrypts with the
+phone's own key store, so Stat Check only ever keeps the encrypted copy:
+
+- `safe.seal(bytes)` gives the encrypted bytes
+- `safe.open(bytes)` gives them back, or `None` if it can't, as when the phone's key is gone
+
+Without `safe`, no key can be saved. Keys are never shown again, and they stay out of backups.
+
 ## Backups
 
 `save(to)` writes everything to one zip file, the same kind a server saves. So a backup moves from phone to phone, from a
@@ -55,7 +65,7 @@ nothing that was saved. If the phone dies partway, the next `start` finishes the
 ## What doesn't work there yet
 
 - Reading a restaurant's chart, and logos
-- Saving keys, so no Kroger, Tandoor or USDA search
+- Kroger and Tandoor
 - AI apps, which need a server to connect to
 
 ## Tests

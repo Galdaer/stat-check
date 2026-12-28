@@ -1,6 +1,6 @@
 """Stat Check inside a phone app, with no server. See docs/ON_A_PHONE.md.
 
-    start(folder, timezone, foods, shrink)   once, before anything else
+    start(folder, timezone, foods, shrink, safe)   once, before anything else
     ask(verb, path, body)            what the app server would have answered
     photo(key)                       a picture's bytes, or None
     save(to)                         everything, as one zip file (phone_backup.py)
@@ -175,7 +175,34 @@ def _pictures(shrink: Any) -> None:
     tandoor_picture.as_jpeg = as_jpeg
 
 
-def start(folder: str, timezone: str, foods: str = "", shrink: Any = None) -> int:
+class _Safe:
+    """The phone's key store, which does the encrypting. safe.seal(bytes) gives bytes. safe.open(bytes) gives them
+    back, or nothing if it can't, as when the phone's key is gone."""
+
+    def __init__(self, safe: Any):
+        self._safe = safe
+
+    def encrypt(self, plain: bytes) -> bytes:
+        return bytes(self._safe.seal(plain))
+
+    def decrypt(self, sealed: bytes) -> bytes:
+        got = self._safe.open(sealed)
+        if got is None:
+            raise ValueError
+        return bytes(got)
+
+
+KEYS = ("usda",)  # what a phone can use a key for so far
+
+
+def _usda(fdc: Any) -> None:
+    """Without a key there is nothing to ask, so a search that finds nothing says just that."""
+    search, by_barcode = fdc.search, fdc.by_barcode
+    fdc.search = lambda *a, **k: search(*a, **k) if fdc.api_key else []
+    fdc.by_barcode = lambda code: by_barcode(code) if fdc.api_key else None
+
+
+def start(folder: str, timezone: str, foods: str = "", shrink: Any = None, safe: Any = None) -> int:
     """Ready to answer once this returns. The first time, it also loads the foods."""
     global _app, _food
     with _starting:
@@ -199,9 +226,8 @@ def start(folder: str, timezone: str, foods: str = "", shrink: Any = None) -> in
         for name in ("", "nutrition-api"):  # a phone's log can be read by others, so only what went wrong
             logging.getLogger(name).setLevel(logging.WARNING)
 
-        if not food_api._fdc.api_key:  # nothing to ask, so a search that finds nothing says just that
-            food_api._fdc.search = lambda *_, **__: []
-            food_api._fdc.by_barcode = lambda *_: None
+        food_api._keys.keep_with(_Safe(safe) if safe is not None else None, KEYS if safe is not None else ())
+        _usda(food_api._fdc)
         app_api.stat = _inside("Stat Check", analysis, core.WINS, nutrition_quests.APP_WINS, core.Upstream)
         app_api.food = _inside("The nutrition service", food_api.app, core.WINS, nutrition_quests.APP_WINS, core.Upstream)
         _app, _food = app_api.app, food_api

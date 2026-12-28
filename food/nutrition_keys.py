@@ -10,6 +10,9 @@ only whether one is set and where it came from. A new key is tried against
 the real service first, so a typo can't cut the app off. The services'
 addresses can't be changed here: a wrong one would send a key to a stranger.
 Claude's trigger has an address of its own per task, held to Anthropic's host.
+
+Inside a phone app there is no such setting. The phone's own key store does the
+encrypting instead: see keep_with().
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ import logging
 import os
 import re
 import threading
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Collection, Optional
 
 from nutrition_butler import TRIGGER
 from said import Missing, Wrong, words
@@ -55,6 +58,24 @@ LATER = {("kroger", "location_id"): "Now choose your store."}
 PLACEHOLDER = "REPLACE_WITH"
 
 
+class _Fernet:
+    def __init__(self, secret: str):
+        from cryptography.fernet import Fernet
+
+        self._it = Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
+
+    def encrypt(self, plain: bytes) -> bytes:
+        return self._it.encrypt(plain)
+
+    def decrypt(self, sealed: bytes) -> bytes:
+        from cryptography.fernet import InvalidToken
+
+        try:
+            return self._it.decrypt(sealed)
+        except InvalidToken:
+            raise ValueError from None
+
+
 class Keys:
     """store needs saved_keys() -> {name: bytes}, save_key(name, bytes) and
     drop_key(name). tests: {service: callable(fields) -> None}, which raises
@@ -66,11 +87,16 @@ class Keys:
         secret = os.environ.get("NUTRITION_SECRET_KEY", "") if secret is None else secret
         self._box: Any = None
         if secret and not secret.startswith(PLACEHOLDER):
-            from cryptography.fernet import Fernet
-
-            self._box = Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
+            self._box = _Fernet(secret)
+        self._offered = tuple(SERVICES)
         self._lock = threading.Lock()
         self._kept: Optional[dict[str, dict[str, str]]] = None
+
+    def keep_with(self, box: Any, offered: Collection[str]) -> None:
+        """box: encrypt(bytes) and decrypt(bytes), which raises ValueError for what it didn't seal.
+        Only the services in offered can have a key."""
+        with self._lock:
+            self._box, self._offered, self._kept = box, tuple(s for s in SERVICES if s in offered), None
 
     @property
     def can_save(self) -> bool:
@@ -81,8 +107,6 @@ class Keys:
             if self._kept is None:
                 self._kept = {}
                 if self._box is not None:
-                    from cryptography.fernet import InvalidToken
-
                     try:
                         rows = self.store.saved_keys()
                     except Exception as e:  # noqa: BLE001 - the database being down mustn't cost the keys too
@@ -92,8 +116,8 @@ class Keys:
                     for name, sealed in rows.items():
                         try:
                             self._kept[name] = json.loads(self._box.decrypt(bytes(sealed)))
-                        except (InvalidToken, ValueError):
-                            continue  # sealed with an older NUTRITION_SECRET_KEY: use the environment
+                        except ValueError:
+                            continue  # sealed with an older key: use the environment
             return self._kept
 
     def get(self, service: str) -> dict[str, str]:
@@ -111,7 +135,8 @@ class Keys:
     def status(self) -> dict:
         saved = self._saved()
         out = []
-        for sid, s in SERVICES.items():
+        for sid in self._offered:
+            s = SERVICES[sid]
             now = self.get(sid)
             fields = [{"key": f, "label": label, "set": bool(now[f]),
                        "value": now[f] if (sid, f) in PUBLIC else None}
@@ -129,7 +154,7 @@ class Keys:
 
     def check(self, service: str, given: Optional[dict[str, str]] = None) -> dict:
         """Try the keys in use, or these, against the service itself."""
-        if service not in SERVICES:
+        if service not in self._offered:
             raise Missing("There is no such connection.")
         fields = {**self.get(service), **(given or {})}
         after = self._next(service, fields)
@@ -142,7 +167,7 @@ class Keys:
         return {"id": service, "ok": True, "said": " ".join(filter(None, (f"{SERVICES[service]['name']} answered.", after)))}
 
     def save(self, service: str, given: dict[str, str]) -> dict:
-        if service not in SERVICES:
+        if service not in self._offered:
             raise Missing("There is no such connection.")
         if self._box is None:
             raise Wrong("Saving keys isn't set up yet. Add NUTRITION_SECRET_KEY to your server's config first.")
@@ -166,11 +191,11 @@ class Keys:
 
     def clear(self, service: str) -> dict:
         """Back to the key in the server's own config."""
-        if service not in SERVICES:
+        if service not in self._offered:
             raise Missing("There is no such connection.")
         self.store.drop_key(service)
         self._forget(service)
-        return {"id": service, "ok": True, "said": "Removed. Your server's own key is used again."}
+        return {"id": service, "ok": True, "said": "Removed. Your server's own key is used again." if self.ready(service) else "Removed."}
 
     def _forget(self, service: str) -> None:
         with self._lock:

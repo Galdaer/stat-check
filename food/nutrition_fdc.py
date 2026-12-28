@@ -48,10 +48,9 @@ class FdcClient:
         if not self.api_key or self.api_key.startswith("REPLACE_WITH"):
             raise FdcError("FDC_API_KEY is not set (still the bootstrap placeholder?)",
                            status_code=503)
-        params = dict(kwargs.pop("params", {}) or {})
-        params["api_key"] = self.api_key
         try:
-            resp = requests.request(method, f"{self.base_url}{path}", params=params,
+            # Not in the address, which errors and logs repeat.
+            resp = requests.request(method, f"{self.base_url}{path}", headers={"X-Api-Key": self.api_key},
                                     timeout=TIMEOUT_SECONDS, **kwargs)
         except requests.RequestException as e:
             raise FdcError(f"FoodData Central unreachable: {type(e).__name__}") from e
@@ -61,7 +60,6 @@ class FdcClient:
         if resp.status_code == 404:
             raise FdcError("No such FDC food", status_code=404)
         if resp.status_code != 200:
-            # Never echo the request URL: it carries the API key.
             raise FdcError(f"FoodData Central returned HTTP {resp.status_code}")
         return resp.json()
 

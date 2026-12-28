@@ -42,6 +42,41 @@ print(json.dumps({'new': new, 'food': food, 'today': ask('GET', 'today')['status
     assert again["new"] == 0 and "300" in json.dumps(again["water"])
 
 
+def test_a_key_is_kept_only_as_the_phone_sealed_it(tmp_path):
+    safe = """
+import os, sqlite3, food_api, nutrition_fdc
+class Got:
+    status_code = 200
+    def json(self): return {'foods': [{'fdcId': 7, 'description': 'Made Up Bar', 'dataType': 'Branded', 'gtinUpc': '000000000024'}]}
+class Refused(Got): status_code = 403
+nutrition_fdc.requests.request = lambda m, u, headers=None, **k: Got() if headers == {'X-Api-Key': 'made-up-key'} else Refused()
+class Safe:
+    def seal(self, b): return b'S' + bytes(x ^ 90 for x in b)
+    def open(self, b): return bytes(x ^ 90 for x in b[1:]) if b[:1] == b'S' and OPENS else None
+OPENS = True
+food_api._keys.keep_with(on_phone._Safe(Safe()), on_phone.KEYS)
+"""
+    got = inside(tmp_path, safe + """
+before = ask('GET', 'foods?q=zzbar')
+wrong = ask('PUT', 'connections/usda', {'fields': {'api_key': 'wrong'}})
+saved = ask('PUT', 'connections/usda', {'fields': {'api_key': 'made-up-key'}})
+db = open(os.path.join(os.environ['STAT_CHECK_DATA'], 'food.db'), 'rb').read() + b''.join(open(os.path.join(os.environ['STAT_CHECK_DATA'], f), 'rb').read() for f in os.listdir(os.environ['STAT_CHECK_DATA']) if f.endswith('-wal'))
+on_phone.save('""" + str(tmp_path / "b.zip") + """')
+print(json.dumps({'before': before, 'wrong': wrong, 'saved': saved, 'plain': b'made-up-key' in db, 'settings': ask('GET', 'settings')['body']['connections'],
+                  'kroger': ask('PUT', 'connections/kroger', {'fields': {'client_id': 'x'}})['status'], 'test': ask('POST', 'connections/usda/test')['body'],
+                  'key': food_api._keys.get('usda')}))""")
+    assert got["before"]["status"] == 200 and got["wrong"]["status"] == 400 and "refused" in json.dumps(got["wrong"]["body"])
+    assert got["saved"]["status"] == 200 and got["plain"] is False and got["key"] == {"api_key": "made-up-key"}
+    assert [c["id"] for c in got["settings"]["connections"]] == ["usda"] and got["settings"]["can_save"] and "made-up-key" not in json.dumps(got["settings"])
+    assert got["kroger"] == 404 and got["test"]["ok"]
+    import zipfile
+    with zipfile.ZipFile(tmp_path / "b.zip") as z:
+        assert not any("saved_keys" in n for n in z.namelist())
+    # The next start, and then a phone whose key store has lost its key.
+    again = inside(tmp_path, safe + "a = food_api._keys.get('usda')\nOPENS = False\nfood_api._keys.keep_with(on_phone._Safe(Safe()), on_phone.KEYS)\nprint(json.dumps([a, food_api._keys.get('usda'), ask('GET', 'foods?q=zzbar')['status']]))")
+    assert again == [{"api_key": "made-up-key"}, {"api_key": ""}, 200]
+
+
 def test_what_goes_wrong_is_an_answer(tmp_path):
     got = inside(tmp_path, """
 import food_api

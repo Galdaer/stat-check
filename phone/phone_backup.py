@@ -84,6 +84,9 @@ def _kinds(health: sqlite3.Connection, table: str, tags: list[str]) -> list[tupl
 
 def save(food: str, health: str, to: Union[str, BinaryIO], tz: str) -> None:
     now = datetime.now(ZoneInfo(tz))
+    for path in (food, health):
+        if not os.path.exists(path):  # nothing has been kept in it yet
+            sqlite3.connect(path).close()
     f, h = (sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=15) for path in (food, health))
     tables: list[dict] = []
     try:

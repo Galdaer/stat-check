@@ -717,6 +717,30 @@ class TestSavedKeys:
         other = nutrition_keys.Keys(store, {}, "another secret")
         assert other.get("tandoor") == {"token": "env-token"}
 
+    def test_a_phone_seals_them_itself_and_offers_only_what_it_can_use(self, monkeypatch):
+        keys, store, _ = self._keys(monkeypatch, secret="")
+        monkeypatch.delenv("FDC_API_KEY", raising=False)
+
+        class Box:
+            def encrypt(self, plain):
+                return b"sealed" + plain[::-1]
+
+            def decrypt(self, sealed):
+                if not sealed.startswith(b"sealed"):
+                    raise ValueError
+                return sealed[6:][::-1]
+        keys.keep_with(Box(), ("usda",))
+        assert [c["id"] for c in keys.status()["connections"]] == ["usda"] and keys.status()["can_save"]
+        keys.save("usda", {"api_key": "made-up-key"})
+        assert keys.get("usda") == {"api_key": "made-up-key"} and store.sealed["usda"].startswith(b"sealed")
+        store.sealed["usda"] = b"another phone's"
+        keys.keep_with(Box(), ("usda",))
+        assert keys.get("usda") == {"api_key": ""}
+        assert keys.clear("usda")["said"] == "Removed." and store.sealed == {}
+        for ask in (lambda: keys.save("kroger", {"client_id": "x"}), lambda: keys.check("tandoor"), lambda: keys.clear("claude")):
+            with pytest.raises(LookupError):
+                ask()
+
     def test_a_down_database_falls_back_and_is_asked_again(self, monkeypatch):
         keys, store, _ = self._keys(monkeypatch)
 
