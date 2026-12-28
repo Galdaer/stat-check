@@ -948,6 +948,11 @@ def pick_products() -> dict:
     return change(food, "POST", "/api/shopping/pick", None, None)
 
 
+@app.get("/api/shopping/{item_id}/search")
+def search_products(item_id: int, q: str = Query(min_length=1, max_length=120)) -> dict:
+    return change(food, "GET", f"/api/shopping/{item_id}/search", {"q": q}, None)
+
+
 class PicksIn(BaseModel):
     items: list[dict] = Field(min_length=1, max_length=100)  # checked by the food service
 

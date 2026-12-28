@@ -174,3 +174,21 @@ def test_from_the_list_to_the_list(svc):  # noqa: F811
     assert shop.asked["Paprika"] == "0000000000002"
     with pytest.raises(ValueError):
         svc.keep_picks([{"id": 999, "product": {}}])
+
+
+def test_their_own_search(svc):  # noqa: F811
+    svc.kroger = Shop({"wonton wraps": [
+        thing(1, "Wonton Wraps", "12 oz", 3, "Bakery", "Wheat flour, water."), thing(2, "Rice Wraps", "12 oz", 4, "International", "Rice flour, water."),
+        thing(3, "Limes", "1 ct", .5), thing(4, "Shrimp Wraps", "12 oz", 5, "International", "Rice."), thing(5, "Gone Wraps", "12 oz", 1, "International", "Rice.", stock=pick.GONE)]})
+    svc.set_food_settings({"diet": STRICT, "never_eat": ["shrimp"]})
+    [item] = svc.add_shopping([{"name": "wrappers", "amount": "24 oz"}])["items"]
+    got = svc.search_products(item["id"], " wonton wraps ")
+    assert [f["product"]["name"] for f in got["found"]] == ["Rice Wraps", "Limes"], "any kind of food, since they asked for it"
+    assert got["left_out"] == 2, "wheat, and a food they never eat"
+    assert got["found"][0]["packages"] == 2 and "Check the label" in got["found"][0]["check"][0]
+    assert svc.shopping()["items"][0]["product"] is None, "looking saves nothing"
+    kept = svc.keep_picks([{"id": item["id"], "product": {**got["found"][0]["product"], "packages": 2}}])
+    assert kept["items"][0]["product"]["name"] == "Rice Wraps"
+    for ask, wrong in (((item["id"], "ab"), ValueError), ((999, "wonton wraps"), LookupError), ((item["id"], "kelp"), RuntimeError)):
+        with pytest.raises(wrong):
+            svc.search_products(*ask)

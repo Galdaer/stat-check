@@ -170,6 +170,24 @@ def _measure_of(row: dict) -> Optional[str]:
     return next((k for k in ("g", "ml", "ct") if k in row["holds"]), None)
 
 
+def look(products: list[dict], q: str, amount: str, diet: Mapping[str, str], never: Callable[[str], bool],
+         weigh: Callable[[str], Optional[float]]) -> tuple[list[dict], int]:
+    """What their own search found, in Kroger's order, each with what to check, and how many were left out
+    for their diet or the foods they never eat. It's for them to choose, so it can be any kind of food."""
+    want, out, left = need(amount, q, weigh), [], 0
+    for p in products:
+        shown = for_the_list(p)
+        stock = ((p.get("items") or [{}])[0].get("inventory") or {}).get("stockLevel")
+        if not shown or not shown["cost"] or stock == GONE:
+            continue
+        ask = None if never(shown["name"]) else check(p, q, diet)
+        if ask is None:
+            left += 1
+            continue
+        out.append({"product": shown, "packages": min(packages(want, package(p), shown["by_weight"]) or 1, MOST), "check": ask})
+    return out, left
+
+
 def choose(line: dict, products: list[dict], diet: Mapping[str, str], never: Callable[[str], bool],
            weigh: Callable[[str], Optional[float]], rules: Mapping[str, Any]) -> dict:
     """line: {"name", "amount", "usual": upc or None, "ok_for": the strict rules they

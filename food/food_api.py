@@ -987,6 +987,12 @@ def pick_products() -> dict:
     return run(get_service().pick_products)
 
 
+@app.get("/api/shopping/{item_id}/search")
+def search_products(item_id: int, q: str = Query(min_length=1, max_length=120)) -> dict:
+    """Kroger products for one line, found by their own words. What breaks a strict diet is left out and counted."""
+    return run(get_service().search_products, item_id, q)
+
+
 class PickedIn(BaseModel):
     id: int
     product: ProductIn

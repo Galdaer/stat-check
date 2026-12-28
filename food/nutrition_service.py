@@ -65,6 +65,7 @@ from nutrition_retention import (
     parse_retention_text,
 )
 from nutrition_ideas import FOOD_IDS, IDEAS
+from nutrition_kroger import searched
 from nutrition_places import PLACES
 import nutrition_charts as charts
 import nutrition_match as matching
@@ -2115,22 +2116,42 @@ class NutritionService:
                     self.store.change_shopping(int(row["id"]), product={**row["product"], "carted": n})
         return {**self.shopping(), "added": [row["name"] for row, _ in going]}
 
+    def _weigher(self) -> Callable[[str], Optional[float]]:
+        learned = matching.learn(self.store.recipe_lines())
+
+        def weigh(text: str) -> Optional[float]:
+            got = matching.match([text], self._matching(), learned, self.store.get_foods)[0]
+            return got["grams"] if got["food_id"] else None
+        return weigh
+
+    def search_products(self, item_id: int, q: str) -> dict:
+        """Kroger products for one line of the list, searched for in their own words."""
+        if not self.kroger or not self.kroger.ready:
+            raise NotReady("Kroger isn't connected.")
+        row = next((r for r in self.store.shopping() if int(r["id"]) == int(item_id)), None)
+        if row is None:
+            raise Missing("That isn't on the list any more.")
+        q, his = q.strip(), self.food_settings()
+        if len(searched(q)) < 3:
+            raise Wrong("Type at least 3 letters.")
+        found = self.kroger.found({q: None})
+        if q not in found:
+            raise NotReady("Kroger didn't answer. Try again in a minute.")
+        got, left = picking.look(found[q], q, row["amount"] or "", his["diet"], never_match(his["never_eat"]), self._weigher())
+        return {"found": got, "left_out": left}
+
     def pick_products(self) -> dict:
         """What to buy for each line that isn't in the cart, worked out by
         nutrition_pick. Saves nothing. A remembered product is looked up
         again, for today's price and whether it still fits."""
         if not self.kroger or not self.kroger.ready:
             raise NotReady("Kroger isn't connected.")
-        his = self.food_settings()
+        his, weigh = self.food_settings(), self._weigher()
         rows = [r for r in self.store.shopping() if r["got_at"] is None and not (r.get("product") or {}).get("carted")
                 and not ((r.get("product") or {}).get("upc") and not r["product"].get("again"))][:SPOTS_AT_ONCE]
         names = {r["key"]: home.less_salt(r["name"]) if his["low_sodium"] else r["name"] for r in rows}
         found = self.kroger.found({names[r["key"]]: (r.get("product") or {}).get("upc") for r in rows}) if rows else {}
-        never, bought, learned = never_match(his["never_eat"]), self.store.times_bought(BOUGHT_DAYS), matching.learn(self.store.recipe_lines())
-
-        def weigh(text: str) -> Optional[float]:
-            got = matching.match([text], self._matching(), learned, self.store.get_foods)[0]
-            return got["grams"] if got["food_id"] else None
+        never, bought = never_match(his["never_eat"]), self.store.times_bought(BOUGHT_DAYS)
         out = []
         for r in rows:
             line = {"name": names[r["key"]], "amount": r["amount"] or "", "usual": (r.get("product") or {}).get("upc"),
