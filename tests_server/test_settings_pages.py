@@ -143,7 +143,7 @@ class TestForms:
 
     def test_pages(self, browser, food):
         post(browser, "/settings/pages", food="yes", water="yes")
-        assert food.sent[0][2] == {"pages_off": ["quests", "supplements", "weight", "pressure", "strap", "butler"]}
+        assert food.sent[0][2] == {"pages_off": ["quests", "supplements", "weight", "pressure", "strap", "illness", "butler"]}
 
     def test_keys_are_sent_on_and_never_shown(self, browser, food):
         r = post(browser, "/settings/keys", service="kroger", do="save", kroger_client_id="abc", other_thing="x")

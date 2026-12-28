@@ -32,7 +32,7 @@ PLAN_DAYS = 7
 SETTLED_DAYS = 3  # what they ticked or took off isn't added again by the plan
 
 # What the apps can leave out. Turning one off hides it and deletes nothing.
-PAGES = ("quests", "food", "water", "supplements", "weight", "pressure", "strap", "butler")
+PAGES = ("quests", "food", "water", "supplements", "weight", "pressure", "strap", "illness", "butler")
 
 MAX_OWN = 40
 OWN_AMOUNTS = ("energy_kcal", "protein_g", "sodium_mg")

@@ -239,6 +239,7 @@ def today_screen(stat: Callable, food: Callable, now: datetime) -> dict:
         rhr=lambda: reading(stat, METRICS["rhr"], today),
         sleep=lambda: slept(stat, today),
         battery=lambda: battery(stat, today),
+        signs=lambda: stat("GET", "/health-baseline-deviation", {}, None),
         food=lambda: food_day(food, today),
         average=lambda: food_average(food, today),
         target=lambda: targets(stat, food, today),

@@ -45,7 +45,7 @@ STEPS = ("about", "diet", "pages", "watch", "keys", "server")
 NAMES = {"about": "About you", "diet": "What you eat", "pages": "Pages in the app", "watch": "Your watch", "wearables": "Other watches and rings", "keys": "Connections",
          "server": "This server", "alerts": "Alerts", "devices": "Signed-in devices", "data": "Your data", "delete": "Delete everything"}
 PAGES = {"quests": "Castle and quests", "food": "Food", "water": "Water", "supplements": "Supplements", "weight": "Weight goal",
-         "pressure": "Blood pressure", "strap": "Chest strap", "butler": "Notes to Claude"}
+         "pressure": "Blood pressure", "strap": "Chest strap", "illness": "Signs of illness", "butler": "Notes to Claude"}
 LEVELS = (("off", "Off"), ("prefer", "Prefer not"), ("strict", "Strict"))
 MOST, FIELDS = 20_000, 60
 MOST_FILE = 2 * 2**30
