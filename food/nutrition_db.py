@@ -23,6 +23,8 @@ from typing import Any, Iterable, Optional
 import nutrition_records as records
 
 _SCHEMA_LOCK = threading.Lock()
+# The same between programs, such as loading a backup while the first request comes in.
+ONE_AT_A_TIME = "SELECT pg_advisory_xact_lock(7214033)"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS foods (
@@ -379,6 +381,7 @@ class PostgresStore:
             with _SCHEMA_LOCK:
                 if not self._schema_ready:
                     with conn.cursor() as cur:
+                        cur.execute(ONE_AT_A_TIME)
                         cur.execute(SCHEMA)
                     conn.commit()
                     self._schema_ready = True

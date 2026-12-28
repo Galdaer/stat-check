@@ -180,9 +180,10 @@ def check(file: Any) -> dict:
 
 
 def _empty(conn: Any) -> None:
-    from nutrition_db import SCHEMA
+    from nutrition_db import ONE_AT_A_TIME, SCHEMA
     from psycopg import sql
 
+    conn.execute(ONE_AT_A_TIME)
     conn.execute(SCHEMA)
     for name, tags in _tables(conn):
         if tags is not None:

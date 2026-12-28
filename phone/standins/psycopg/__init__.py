@@ -105,6 +105,7 @@ class Cursor:
         except sqlite3.OperationalError as e: raise (OperationalError if "lock" in str(e) else Error)(f"{e} in: {sql[:300]}") from None
         self.rowcount = self.cur.rowcount; return r
     def execute(self, sql: str, params: Any = None) -> "Cursor":
+        if "pg_advisory_xact_lock" in sql: return self  # one program on a phone
         if "CREATE SEQUENCE" in sql: self.conn.make(sql); return self
         for name in re.findall(r"nextval\('(\w+)'\)", sql): sql = sql.replace(f"nextval('{name}')", str(self.conn.next(name)), 1)
         if re.match(r"\s*INSERT INTO book \(kind, data\)", sql): sql = sql.replace("(kind, data) VALUES (", f"(id, kind, data) VALUES ({self.conn.next('book_seq')}, ", 1)

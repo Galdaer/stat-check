@@ -56,6 +56,34 @@ def env(tmp_path, monkeypatch):
         conn.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
 
 
+def test_the_tables_can_be_made_by_several_at_once(env):
+    """A first request can come in while a backup is loaded."""
+    import threading
+    from nutrition_db import ONE_AT_A_TIME, SCHEMA
+
+    where, gate, wrong = {**env, "POSTGRES_DATABASE": DB + "_new"}, threading.Barrier(4), []
+    with backup._connect(env) as conn:
+        conn.autocommit = True
+        conn.execute(f"DROP DATABASE IF EXISTS {DB}_new WITH (FORCE)")
+        conn.execute(f"CREATE DATABASE {DB}_new")
+
+    def make():
+        try:
+            with backup._connect(where) as conn:
+                gate.wait(30)
+                conn.execute(ONE_AT_A_TIME)
+                conn.execute(SCHEMA)
+        except Exception as e:  # noqa: BLE001
+            wrong.append(e)
+    threads = [threading.Thread(target=make) for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    with backup._connect(env) as conn:
+        conn.autocommit = True
+        conn.execute(f"DROP DATABASE {DB}_new WITH (FORCE)")
+    assert wrong == []
+
+
 def everything(env):
     with backup._connect(env) as conn:
         out = {n: conn.execute(f'SELECT * FROM "{n}" ORDER BY 1').fetchall() for n, _ in backup._tables(conn)}
