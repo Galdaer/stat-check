@@ -164,7 +164,7 @@ def build(tz_name, seed=7):
         if days_ago == 1:  # every 5 seconds: up to 171 at the end, then two minutes standing still
             for s in range(0, 1800, 5):
                 hr = 110 + 61 * min(1.0, s / 1680) if s <= 1680 else 171 - 31 * min(1.0, (s - 1680) / 70)
-                lines.append(line("ActivityGPS", {"HeartRate": int(hr)}, ran + timedelta(seconds=s), [("ActivityID", str(9000 + days_ago))]))
+                lines.append(line("ActivityGPS", {"HeartRate": float(round(hr))}, ran + timedelta(seconds=s), [("ActivityID", str(9000 + days_ago))]))
 
         if day.day == 1 or days_ago == DAYS:
             utc_midnight = datetime.combine(day, datetime.min.time(), timezone.utc)

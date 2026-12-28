@@ -43,7 +43,7 @@ def demo_points(now):
     demo = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(demo)
     device = {"Device": "demo-watch"}
-    demo.line = lambda measurement, fields, when: (measurement, device, fields, int(when.timestamp()))
+    demo.line = lambda measurement, fields, when, tags=(): (measurement, {**device, **dict(tags)}, fields, int(when.timestamp()))
     demo.journal_line = lambda behavior, category, status, value, day: (
         "LifestyleJournal", {**device, "behavior": behavior, "category": category},
         {"status": status, "value": float(value)},
