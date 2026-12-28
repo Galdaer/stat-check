@@ -3,7 +3,7 @@
 # Nothing to fill in. See "Start here" in the README.
 #
 # This file is all you need: it downloads the published version. To stay on one,
-# put a line like STAT_CHECK_VERSION=0.11.0 in a file named .env beside it.
+# put a line like STAT_CHECK_VERSION=0.12.0 in a file named .env beside it.
 # To build from source instead, add -f install/build.yml. See CONTRIBUTING.md.
 #
 # Already running garmin-grafana? Use docker-compose.yml in the folder above
