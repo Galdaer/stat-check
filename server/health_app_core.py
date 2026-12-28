@@ -377,7 +377,7 @@ def one_food(food: Callable, food_id: int) -> dict:
 
 def recipe_url(tandoor: str, key: str) -> Optional[str]:
     """The recipe's own page. Keys of recipes that are in Tandoor are "recipe:t<id>"."""
-    m = re.fullmatch(r"recipe:t(\d+)", key)
+    m = re.fullmatch(r"recipe:t(\d{1,9})", key)  # the built-in recipes have ten digits, and no page there
     return f"{tandoor.rstrip('/')}/recipe/{m[1]}" if m and tandoor.startswith("https://") else None
 
 

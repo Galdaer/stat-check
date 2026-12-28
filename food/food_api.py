@@ -47,6 +47,7 @@ from nutrition_oidc import build_auth, is_oauth_path
 from nutrition_retention import RETENTION_URL
 from nutrition_service import LOCAL_TZ, NutritionService
 from recipe_book import Book, BookError
+from tandoor_copy import using_own
 from tandoor_client import Client as TandoorClient
 from tandoor_client import TandoorError
 from said import Wrong, words
@@ -133,7 +134,7 @@ class LiveKroger:
 def _tandoor_now() -> Any:
     """Tandoor once it's connected, and the built-in recipe book until then."""
     token = _keys.get("tandoor")["token"]
-    return TandoorClient(token) if token else Book(_store)
+    return TandoorClient(token) if token and not using_own(_store) else Book(_store)
 
 
 def _try_claude(fields: dict[str, str]) -> None:

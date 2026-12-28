@@ -19,6 +19,7 @@ access to Docker, unlike a separate repair tool.
     python main.py check                   is every part answering? (Docker's health check)
     python main.py keys                    what the other containers need, before they start
     python main.py load-foods <zip files>  USDA's generic foods
+    python main.py tandoor copy            leaving Tandoor: see tandoor_copy.py
     python main.py reset-password          a new password for the built-in login
 """
 
@@ -239,6 +240,10 @@ def main(argv: list[str]) -> int:
         if demo_on():
             parts = [p for p in parts if p.name != "garmin"]
         return 0 if all(answers(p.port, 4) for p in parts) else 1
+    if argv[0] == "tandoor":
+        import tandoor_copy
+
+        return tandoor_copy.command(argv[1:])
     if argv[0] == "load-foods" and len(argv) > 1:
         import nutrition_fdc_import
 

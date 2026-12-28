@@ -12,8 +12,19 @@ nothing connected.
 
 Without Tandoor, it keeps its own recipes, meal plan and pantry. Recipes can be
 added by hand or from a web page that lists its recipe for search engines, as
-most recipe sites do, then changed or deleted, all from a phone app. Connect Tandoor and it is used instead; the two are kept
-apart, and nothing is copied between them yet.
+most recipe sites do, then changed or deleted, all from a phone app. Connect Tandoor and it
+is used instead.
+
+### Leaving Tandoor
+
+```bash
+docker compose exec stat-check python main.py tandoor copy
+```
+
+copies its recipes, pictures, meal plan and pantry here, then compares the two. It only reads from Tandoor, and nothing uses the copy
+yet. Run it as often as you like. `tandoor switch` in place of `tandoor copy` does the same, and if nothing differs, uses the copy from
+then on. Restart Stat Check after it. `tandoor back` returns to Tandoor as you left it, without what you changed here since. Recipe
+comments, ratings, unit conversions, store aisles and Tandoor's own shopping list aren't copied.
 
 ## Try it
 

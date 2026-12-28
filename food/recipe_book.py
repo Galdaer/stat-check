@@ -25,6 +25,8 @@ MEALS = [{"id": i, "name": n, "order": i, "time": t} for i, (n, t) in enumerate(
     (("Breakfast", "08:00:00"), ("Lunch", "12:00:00"), ("Snack", "15:00:00"), ("Dinner", "18:00:00")), 1)]
 PLACES = [{"id": i, "name": n, "is_freezer": n == "Freezer"} for i, n in enumerate(("Fridge", "Freezer", "Pantry"), 1)]
 PICTURE_SIDE = 1600
+MEAL_TIMES = "meal_times"  # the setting that replaces MEALS, for someone who came from Tandoor
+FAVORITES = "favorite"
 
 
 class BookError(TandoorError):
@@ -84,8 +86,11 @@ class Book:
     def _get_recipe(self, params: dict, row_id: Optional[int] = None) -> Any:
         if row_id is not None:
             return self._row("recipe", row_id)
+        rows = self.store.book_rows("recipe")
+        if params.get("books"):
+            rows = [r for r in rows if r.get(FAVORITES)]
         words = str(params.get("query") or "").strip().casefold()
-        return sorted((r for r in self.store.book_rows("recipe") if words in r["name"].casefold()),
+        return sorted((r for r in rows if words in r["name"].casefold()),
                       key=lambda r: r["name"].casefold())
 
     def _post_recipe(self, body: dict) -> dict:
@@ -150,7 +155,7 @@ class Book:
         return [{"name": n} for n in sorted(names)]
 
     def _get_recipe_book(self, _params: dict) -> list[dict]:
-        return []
+        return [{"id": 1, "name": "Favorites"}] if any(r.get(FAVORITES) for r in self.store.book_rows("recipe")) else []
 
     def _get_property_type(self, _params: dict) -> list[dict]:
         return self.store.book_rows("property-type")
@@ -159,11 +164,14 @@ class Book:
         return self.store.book_add("property-type", body)
 
     # the meal plan --------------------------------------------------------
-    def _get_meal_type(self, _params: dict) -> list[dict]:
-        return MEALS
+    def meal_types(self) -> list[dict]:
+        return self.store.food_settings().get(MEAL_TIMES) or MEALS
 
-    def _meal(self, row: dict, recipes: dict[int, str]) -> dict:
-        return {**row, "meal_type": next(m for m in MEALS if m["id"] == row["meal_type"]),
+    def _get_meal_type(self, _params: dict) -> list[dict]:
+        return self.meal_types()
+
+    def _meal(self, row: dict, recipes: dict[int, str], types: Optional[list[dict]] = None) -> dict:
+        return {**row, "meal_type": next(m for m in types or self.meal_types() if m["id"] == row["meal_type"]),
                 "recipe": {"id": row["recipe"], "name": recipes[row["recipe"]]} if row.get("recipe") in recipes else None}
 
     def _names(self) -> dict[int, str]:
@@ -173,7 +181,8 @@ class Book:
         if row_id is not None:
             return self._meal(self._row("meal", row_id), self._names())
         start, end, names = params.get("from_date") or "", params.get("to_date") or "9999", self._names()
-        return [self._meal(m, names) for m in self.store.book_rows("meal")
+        types = self.meal_types()
+        return [self._meal(m, names, types) for m in self.store.book_rows("meal")
                 if m["from_date"][:10] <= end and (m.get("to_date") or m["from_date"])[:10] >= start]
 
     def _post_meal_plan(self, body: dict) -> dict:
