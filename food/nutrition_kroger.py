@@ -188,6 +188,17 @@ TO_OZ = {"oz": 1.0, "lb": 16.0, "g": 1 / 28.3495, "kg": 35.274}
 TO_FL_OZ = {"fl oz": 1.0, "ml": 1 / 29.5735, "l": 33.814, "gal": 128.0, "qt": 32.0, "pt": 16.0}
 
 
+def full_name(product: dict) -> str:
+    """With its brand, which Kroger often leaves out: "Thai Kitchen Red Curry Paste"."""
+    said = lambda s: " ".join(re.sub(r"[™®]", "", s or "").split())  # noqa: E731
+    name, brand = said(product.get("description")), said(product.get("brand"))
+    letters = lambda s: re.sub(r"[\W_]", "", s.casefold())  # noqa: E731
+    # Loose produce has a made-up one, "Fresh Citrus".
+    if not brand or brand.casefold().startswith("fresh") or letters(brand) in letters(name):
+        return name
+    return f"{brand} {name}"
+
+
 def searched(name: str) -> str:
     return " ".join(re.findall(r"[\w%-]+", name)[:8])
 
@@ -218,7 +229,7 @@ def for_the_list(product: dict) -> Optional[dict]:
     if not each:
         return None
     size = item.get("size") or ""
-    out = {"upc": product["productId"], "name": re.sub(r"\s*[™®]", "", product.get("description") or "").strip(),
+    out = {"upc": product["productId"], "name": full_name(product),
            "size": size, "price": each, "regular": regular or each, "by_weight": False,
            "about_lb": None, "cost": each, "unit_price": None, "spot": spot(product)}
     if (item.get("soldBy") or "").upper() == "WEIGHT":
@@ -268,6 +279,8 @@ UNSURE = "Kroger didn't answer in time, so these may be in your cart already. Lo
 class Kroger:
     def image(self, upc: str) -> Optional[tuple[bytes, str]]:
         url = next((o["image"] for o in self._kept or [] if o["upc"] == upc), None)
+        if not url and re.fullmatch(r"\d{13}", upc):  # where picture() finds them all
+            url = f"https://www.kroger.com/product/images/medium/front/{upc}"
         if not url:
             return None
         try:
@@ -344,6 +357,30 @@ class Kroger:
             log.warning("Kroger's prices not read: %s", type(e).__name__)
             raise NotReady("Kroger didn't answer. Try again in a minute.") from None
         return [p for p in (for_the_list(f) for f in found) if p]
+
+    def found(self, wanted: Mapping[str, Optional[str]]) -> dict[str, list[dict]]:
+        """{name: products as Kroger sends them}. wanted gives a product to
+        include by its number, sold or not. One that couldn't be asked about is left out."""
+        try:
+            head = self._signed_in()
+        except (requests.RequestException, KeyError, ValueError) as e:
+            log.warning("Kroger's products not read: %s", type(e).__name__)
+            raise NotReady("Kroger didn't answer. Try again in a minute.") from None
+
+        def one(name: str) -> tuple[str, Optional[list[dict]]]:
+            term, upc = searched(name), wanted[name]
+            try:
+                got = self._products(head, term, 20) if len(term) > 2 else []
+                if upc and all(p["productId"] != upc for p in got):
+                    r = requests.get(BASE + "/products", headers=head, timeout=15,
+                                     params={"filter.productId": upc, "filter.locationId": self.location})
+                    got += (r.json().get("data") or []) if r.status_code == 200 else []
+                return name, got
+            except (requests.RequestException, ValueError):
+                return name, None
+
+        with ThreadPoolExecutor(6) as pool:
+            return {n: got for n, got in pool.map(one, wanted) if got is not None}
 
     def spots(self, names: Collection[str]) -> dict[str, Optional[dict]]:
         """Where things like these are, from the closest few products for each. None when Kroger doesn't say.

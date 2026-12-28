@@ -272,6 +272,14 @@ class WorkoutsResponse(BaseModel):
 # A chest strap reading has to be recorded as an activity, but it isn't a workout. Garmin files
 # it under "other", with the name of the app or profile that recorded it, such as "R-R" or "HRV".
 READING = re.compile(r"\b(?:r-?r|hrv|heart rate variability)\b", re.I)
+
+
+def _named(name: str) -> re.Pattern:
+    """Their own name for it, wherever it stands in "Lakeside R-R", and with or without the dash."""
+    parts = re.findall(r"[^\W_]+", name)
+    return re.compile(r"(?<![^\W_])" + r"[\W_]*".join(map(re.escape, parts)) + r"(?![^\W_])", re.I) if parts else re.compile(r"(?!)")
+
+
 # Where workouts are: garmin-grafana's table, and the one for other devices.
 WORKOUTS = {
     "ActivitySummary": ("activityType", "elapsedDuration"),
@@ -280,7 +288,11 @@ WORKOUTS = {
 
 
 @app.get("/health-workouts", response_model=WorkoutsResponse)
-def get_health_workouts(days: int = Query(30, gt=0, le=365, description="How many days back to list")):
+def get_health_workouts(days: int = Query(30, gt=0, le=365, description="How many days back to list"),
+    strap_name: Optional[str] = Query(None, max_length=60, description=(
+        "Leave out activities with this in their name, because they're chest strap readings. "
+        "Empty leaves none out. Not given: R-R or HRV, for activities filed under other.")),
+):
     """Recorded workouts, newest first: what kind, how long, distance and heart
     rate. Chest strap R-R readings are left out. Calories are the device's own estimate. Across 60 studies those
     differed in accuracy by activity (O'Driscoll et al. 2020, British Journal
@@ -290,9 +302,10 @@ def get_health_workouts(days: int = Query(30, gt=0, le=365, description="How man
     for table, (kind, seconds) in WORKOUTS.items():
         rows = {r["time_ns"]: {"kind": r[kind]} for r in db.select_rows(table, [kind], since=timedelta(days=days))
                 if r[kind] and r[kind] != "No Activity"}  # garmin-grafana marks each end with one
-        if table == "ActivitySummary" and any(r["kind"] == "other" for r in rows.values()):
+        reading = READING if strap_name is None else _named(strap_name)
+        if table == "ActivitySummary" and any(strap_name or r["kind"] == "other" for r in rows.values()):
             for r in db.select_rows(table, ["activityName"], since=timedelta(days=days)):
-                if rows.get(r["time_ns"], {}).get("kind") == "other" and READING.search(r["activityName"] or ""):
+                if r["time_ns"] in rows and (strap_name or rows[r["time_ns"]]["kind"] == "other") and reading.search(r["activityName"] or ""):
                     del rows[r["time_ns"]]
         # One by one: on PostgreSQL, naming a column that doesn't exist yet empties the whole answer.
         for name, column in (("seconds", seconds), ("distance_m", "distance"), ("calories", "calories"),

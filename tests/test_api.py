@@ -458,7 +458,12 @@ def test_workouts_from_either_table(monkeypatch):
               "Workouts": {later: {"kind": "yoga", "seconds": 3600.0, "distance": 0.0}}}
     monkeypatch.setattr(api.db, "select_rows", lambda table, columns, **k: [
         {"time_ns": t * 10**9, **{c: row.get(c) for c in columns}} for t, row in stored[table].items()])
-    got = api.get_health_workouts(days=30).workouts
+    got = api.get_health_workouts(days=30, strap_name=None).workouts
+    for name, kinds in {"r r": ["yoga", "other", "running"], "Matey": ["yoga", "other", "running"], "": ["yoga", "other", "other", "running"],
+                        "mate": ["yoga", "other", "other", "running"], "--": ["yoga", "other", "other", "running"]}.items():
+        assert [w.kind for w in api.get_health_workouts(days=30, strap_name=name).workouts] == kinds, name
+    stored["ActivitySummary"][noon]["activityName"] = "Springfield Heart check"
+    assert [w.kind for w in api.get_health_workouts(days=30, strap_name="heart check").workouts] == ["yoga", "other", "other"], "whatever kind it was filed as"
     assert [(w.kind, w.seconds, w.distance_m, w.average_hr) for w in got] == [("yoga", 3600.0, None, None), ("other", 900.0, None, None), ("running", 1800.0, 5000.0, 150.0)]
 
 

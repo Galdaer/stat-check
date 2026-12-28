@@ -32,7 +32,7 @@ import nutrition_logos as logos
 import nutrition_quests as questing
 import nutrition_supplements as pills
 from nutrition_barcode import look_up
-from nutrition_diet import RULES, ask_label
+from nutrition_diet import RULES, ask_label, at
 from nutrition_diet import recipe as diet_check
 import recipe_page
 from recipe_book import FIRST_ID
@@ -68,6 +68,7 @@ from nutrition_ideas import FOOD_IDS, IDEAS
 from nutrition_places import PLACES
 import nutrition_charts as charts
 import nutrition_match as matching
+import nutrition_pick as picking
 import nutrition_planner as planner
 from nutrition_reserve import holds
 from nutrition_suggest import CONDIMENT, SNACKS, _label, build, labels, never_match, on_hand, same_food
@@ -98,6 +99,7 @@ LABEL_KEYS = {"energy_kcal", "fat_g", "sat_fat_g", "sodium_mg", "carbs_g", "fibe
               "protein_g"}
 READINGS_S = 30  # one page asks for the scale and the watch several times; a new weigh-in should show at once
 TANDOOR_CACHE_S = 600  # reading every recipe takes a request each
+BOUGHT_DAYS = 120
 SPOT_DAYS, SPOTS_AT_ONCE = 30, 60  # how long an aisle is believed, and how many are asked about in one go
 PLAN_EATEN_DAYS = 60  # what was eaten from the plan is remembered for this long
 PICTURES_S = 14  # to find a page's pictures, well within the time an app waits
@@ -403,14 +405,17 @@ class NutritionService:
             raise Wrong(f"{recipe['name']} has its nutrients already")
         return recipe
 
+    def _matching(self) -> matching.Matcher:
+        if self._matcher is None:
+            self._matcher = matching.Matcher(self.store.generic_foods(("SR Legacy", "Foundation")))
+        return self._matcher
+
     def match_recipe(self, tandoor_id: int) -> dict:
         """A best guess for every ingredient, to confirm. Saves nothing."""
         recipe = self._to_match(tandoor_id)
-        if self._matcher is None:
-            self._matcher = matching.Matcher(self.store.generic_foods(("SR Legacy", "Foundation")))
         texts = [matching.written(i) for i in recipe["ingredients"] if "header" not in i and (i.get("food") or "").strip()]
         return {"tandoor_id": int(tandoor_id), "name": recipe["name"], "servings": recipe.get("servings"),
-                "lines": matching.match(texts, self._matcher, matching.learn(self.store.recipe_lines()), self.store.get_foods)}
+                "lines": matching.match(texts, self._matching(), matching.learn(self.store.recipe_lines()), self.store.get_foods)}
 
     def match_grams(self, text: str, food_id: int) -> dict:
         """What a line weighs as another food."""
@@ -1767,7 +1772,7 @@ class NutritionService:
         never = never_match(his["never_eat"])
         rows, known, kroger = self.store.shopping(), self._spots(), bool(self.kroger and self.kroger.ready)
         items = [{**home.show_item(r, never, his["diet"]), "spot": self._spot(r, known) if kroger else None} for r in rows]
-        priced = [i["product"]["cost"] for i in items if not i["got"] and i["product"] and i["product"].get("cost")]
+        priced = [i["product"]["cost"] * (i["product"].get("packages") or 1) for i in items if not i["got"] and i["product"] and i["product"].get("cost")]
         return {"items": items, "label": ask_label(his["diet"]), "total": round(sum(priced), 2) if priced else None, "priced": len(priced),
                 "to_buy": sum(not i["got"] for i in items), "prices": kroger, "aisles": kroger,
                 "unplaced": sum(i["spot"] is None and not i["got"] and r["key"] not in known for i, r in zip(items, rows)) if kroger else 0,
@@ -1806,7 +1811,7 @@ class NutritionService:
         before = self.store.last_product(key)
         new = self.store.add_shopping(key, name, amount, meals)
         if new is not None and before:
-            self.store.change_shopping(new, product={**{k: v for k, v in before.items() if k != "carted"}, "again": True})
+            self.store.change_shopping(new, product={**{k: v for k, v in before.items() if k not in ("carted", "packages")}, "again": True})
         return new
 
     def add_shopping(self, items: list[dict]) -> dict:
@@ -1914,7 +1919,7 @@ class NutritionService:
     def change_shopping(self, item_id: int, got: Optional[bool] = None, removed: bool = False,
                         product: Optional[dict] = None) -> dict:
         if product and self.kroger:
-            product = {**product, "store": self.kroger.store}
+            product = {**product, "store": self.kroger.store, "ok_for": at(self.food_settings()["diet"], "strict")}
         if not self.store.change_shopping(int(item_id), got, removed, product):
             raise Missing("That isn't on the list any more.")
         return self.shopping()
@@ -1943,6 +1948,40 @@ class NutritionService:
                 for row, n in going:
                     self.store.change_shopping(int(row["id"]), product={**row["product"], "carted": n})
         return {**self.shopping(), "added": [row["name"] for row, _ in going]}
+
+    def pick_products(self) -> dict:
+        """What to buy for each line that isn't in the cart, worked out by
+        nutrition_pick. Saves nothing. A remembered product is looked up
+        again, for today's price and whether it still fits."""
+        if not self.kroger or not self.kroger.ready:
+            raise NotReady("Kroger isn't connected.")
+        his = self.food_settings()
+        rows = [r for r in self.store.shopping() if r["got_at"] is None and not (r.get("product") or {}).get("carted")
+                and not ((r.get("product") or {}).get("upc") and not r["product"].get("again"))][:SPOTS_AT_ONCE]
+        names = {r["key"]: home.less_salt(r["name"]) if his["low_sodium"] else r["name"] for r in rows}
+        found = self.kroger.found({names[r["key"]]: (r.get("product") or {}).get("upc") for r in rows}) if rows else {}
+        never, bought, learned = never_match(his["never_eat"]), self.store.times_bought(BOUGHT_DAYS), matching.learn(self.store.recipe_lines())
+
+        def weigh(text: str) -> Optional[float]:
+            got = matching.match([text], self._matching(), learned, self.store.get_foods)[0]
+            return got["grams"] if got["food_id"] else None
+        out = []
+        for r in rows:
+            line = {"name": names[r["key"]], "amount": r["amount"] or "", "usual": (r.get("product") or {}).get("upc"),
+                    "ok_for": (r.get("product") or {}).get("ok_for"), "bought": bought.get(r["key"], 0)}
+            got = picking.choose(line, found[line["name"]], his["diet"], never, weigh, his) if line["name"] in found else \
+                {"status": "none", "product": None, "packages": 1, "why": [], "check": ["Kroger didn't answer for this one."], "number": None, "others": []}
+            out.append({"id": r["id"], "name": r["name"], "amount": line["amount"], "meals": r["meals"] or "", **got})
+        return {"picks": out, "label": ask_label(his["diet"]),
+                "total": round(sum(p["product"]["cost"] * p["packages"] for p in out if p["status"] == "picked"), 2)}
+
+    def keep_picks(self, items: list[dict]) -> dict:
+        open_now = {int(r["id"]) for r in self.store.shopping() if r["got_at"] is None and not (r.get("product") or {}).get("carted")}
+        if not {int(i["id"]) for i in items} <= open_now:
+            raise Wrong("Your list has changed. Check it and try again.")
+        for i in items:
+            self.change_shopping(int(i["id"]), product=i["product"])
+        return self.shopping()
 
     def clear_shopping(self) -> dict:
         """Take what's ticked off the list."""

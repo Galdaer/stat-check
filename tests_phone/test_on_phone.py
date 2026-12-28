@@ -159,3 +159,12 @@ print(json.dumps({'sent': send(b'real')['body'], 'shown': on_phone.photo(f'recip
                   'still': ask('GET', f'recipe/{n}')['body']['photo'] == f'recipe:t{n}', 'off': ask('PUT', f'recipe/{n}/picture', {})['body'],
                   'none': ask('GET', f'recipe/{n}')['body']['photo'], 'no page': ask('GET', f'recipe/{n}/pictures')['status']}))""")
     assert got == {"sent": {"picture": True}, "shown": "small real", "wrong": 400, "still": True, "off": {"picture": False}, "none": None, "no page": 404}
+
+
+def test_a_blood_pressure_reading_is_kept(tmp_path):
+    got = inside(tmp_path, """
+from datetime import datetime, timezone
+at = datetime.now(timezone.utc).isoformat()
+sent = ask('POST', 'readings', {'posture': 'sitting', 'systolic': 118, 'diastolic': 76, 'pulse': 61, 'timestamp': at})
+print(json.dumps({'sent': sent['status'], 'log': ask('GET', 'log')['body']}))""")
+    assert got["sent"] == 200 and got["log"]["readings"][0]["systolic"] == 118

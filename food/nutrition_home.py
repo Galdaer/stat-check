@@ -39,11 +39,13 @@ OWN_AMOUNTS = ("energy_kcal", "protein_g", "sodium_mg")
 
 NUMBERS = {  # key: (lowest, highest)
     "water_goal_ml": (500, 8000), "birth_year": (1900, 2100), "height_in": (48, 90), "resting_kcal": (800, 4000), "gain_kcal": (0, 1500),
-    "protein_low_g": (20, 400), "protein_high_g": (20, 400)}
+    "protein_low_g": (20, 400), "protein_high_g": (20, 400),
+    # When a bigger package is worth it: at least this much cheaper for the same amount, and at most this many dollars more.
+    "bulk_percent": (5, 90), "bulk_extra": (0, 100)}
 DEFAULTS: dict[str, Any] = {"water_goal_ml": None, "sex": None, "status": None, "birth_year": None, "height_in": None,
                             "resting_kcal": None, "gain_kcal": None,
                             "protein_low_g": None, "protein_high_g": None, "never_eat": [], "traces_ok": False,
-                            "supplements_daily": False, "quest_announce": False, "low_sodium": False, "dog_name": None, "units": "us", "pages_off": [], "pinned_nutrients": [], "weight_note": True,
+                            "supplements_daily": False, "quest_announce": False, "low_sodium": False, "strap_name": None, "bulk_percent": 20, "bulk_extra": 5, "store_brand": False, "dog_name": None, "units": "us", "pages_off": [], "pinned_nutrients": [], "weight_note": True,
                             "places_off": [], "own_places": [],
                             # nutrition_db writes this at the first start: off for a new
                             # install, both strict for one from before the setting. So a
@@ -101,8 +103,10 @@ def set_settings(store: Any, given: dict) -> dict:
             clean[key] = value
         elif key == "supplements_daily":
             clean[key] = value  # the service checks it and keeps the day it was turned on
-        elif key in ("traces_ok", "quest_announce", "low_sodium", "weight_note"):
+        elif key in ("traces_ok", "quest_announce", "low_sodium", "weight_note", "store_brand"):
             clean[key] = bool(value)
+        elif key == "strap_name":  # "" hides nothing; null goes by the usual names
+            clean[key] = " ".join(str(value).split())[:60]
         elif key == "dog_name":
             clean[key] = " ".join(str(value).split())[:24] or None
         else:

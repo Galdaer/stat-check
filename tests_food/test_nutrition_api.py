@@ -749,6 +749,13 @@ class MemoryStore:
     def last_product(self, key):
         return next((r["product"] for r in reversed(self.shop.values()) if r["key"] == key and r["product"]), None)
 
+    def times_bought(self, days):
+        out = {}
+        for r in self.shop.values() if isinstance(self.shop, dict) else self.shop:
+            if r["got_at"] is not None:
+                out[r["key"]] = out.get(r["key"], 0) + 1
+        return out
+
     def recently_off_shopping(self, days):
         return {r["key"] for r in self.shop.values() if r["got_at"] or r["removed_at"]}
 

@@ -890,6 +890,20 @@ def find_aisles() -> dict:
     return dated(change(food, "POST", "/api/shopping/aisles", None, None))
 
 
+@app.post("/api/shopping/pick")
+def pick_products() -> dict:
+    return change(food, "POST", "/api/shopping/pick", None, None)
+
+
+class PicksIn(BaseModel):
+    items: list[dict] = Field(min_length=1, max_length=100)  # checked by the food service
+
+
+@app.post("/api/shopping/picked")
+def keep_picks(body: PicksIn) -> dict:
+    return dated(change(food, "POST", "/api/shopping/picked", None, body.model_dump()))
+
+
 @app.post("/api/shopping/clear")
 def clear_shopping() -> dict:
     return dated(change(food, "POST", "/api/shopping/clear", None, None))

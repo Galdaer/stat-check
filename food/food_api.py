@@ -134,6 +134,10 @@ class LiveKroger:
         k = self._now()
         return k.spots(names) if k else {}
 
+    def found(self, wanted: Mapping[str, Optional[str]]) -> dict[str, list[dict]]:
+        k = self._now()
+        return k.found(wanted) if k else {}
+
     def prices(self, term: str) -> list[dict]:
         k = self._now()
         return k.prices(term) if k else []
@@ -781,8 +785,12 @@ class SettingsIn(BaseModel):
     supplements_daily: Optional[bool] = None
     medicines_daily: Optional[bool] = None
     low_sodium: Optional[bool] = None
+    bulk_percent: Optional[float] = None
+    bulk_extra: Optional[float] = None
+    store_brand: Optional[bool] = None
     quest_announce: Optional[bool] = None
     dog_name: Optional[str] = Field(None, max_length=60)
+    strap_name: Optional[str] = Field(None, max_length=60)  # chest strap readings aren't workouts
     units: Optional[Literal["us", "metric"]] = None
     pages_off: Optional[list[str]] = Field(None, max_length=20)
     pinned_nutrients: Optional[list[str]] = Field(None, max_length=60)
@@ -921,6 +929,28 @@ class ProductIn(BaseModel):
     cost: Optional[float] = Field(None, gt=0, lt=10000)
     unit_price: Optional[str] = Field(None, max_length=60)
     spot: Optional[SpotIn] = None
+    packages: Optional[int] = Field(None, ge=1, le=20)
+
+
+@app.post("/api/shopping/pick")
+def pick_products() -> dict:
+    """A Kroger product and a number of packages for each line with none yet. Saves nothing."""
+    return run(get_service().pick_products)
+
+
+class PickedIn(BaseModel):
+    id: int
+    product: ProductIn
+
+
+class PicksIn(BaseModel):
+    items: list[PickedIn] = Field(min_length=1, max_length=100)
+
+
+@app.post("/api/shopping/picked")
+def keep_picks(body: PicksIn) -> dict:
+    """Puts the ones they agreed to on their lines. The cart is a step of its own."""
+    return run(get_service().keep_picks, [i.model_dump(exclude_none=True) for i in body.items])
 
 
 class ShopChangeIn(BaseModel):

@@ -498,6 +498,21 @@ class TestPrices:
         got = kroger.for_the_list(self._product(soldBy="UNIT", size=size, price={"regular": 5, "promo": 4}))
         assert (got["price"], got["regular"], got["unit_price"]) == (4, 5, say)
 
+    @pytest.mark.parametrize("brand,name,want", [("Thai Kitchen", "Red Curry Paste", "Thai Kitchen Red Curry Paste"), ("Reese®", "Prepared Horseradish", "Reese Prepared Horseradish"),
+                                                 ("Bob's Red Mill", "Bob’s Red Mill® Chia Seeds", "Bob’s Red Mill Chia Seeds"), ("Fresh Citrus", "Limes", "Limes"), (None, "Cilantro", "Cilantro")])
+    def test_the_brand_is_said_once(self, brand, name, want):
+        assert kroger.full_name({"brand": brand, "description": name}) == want
+
+    def test_a_picture_only_comes_from_kroger(self, monkeypatch):
+        asked = []
+
+        class Got:
+            status_code, content, headers = 200, b"jpg", {"Content-Type": "image/jpeg"}
+        monkeypatch.setattr(kroger.requests, "get", lambda url, **k: asked.append(url) or Got)
+        shop = kroger.Kroger("id", "secret", "00000001", "America/Chicago")
+        assert shop.image("0001111014130") == (b"jpg", "image/jpeg") and shop.image("../x") is None and shop.image("12") is None
+        assert asked == ["https://www.kroger.com/product/images/medium/front/0001111014130"]
+
     def test_no_price_is_not_shown(self):
         assert kroger.for_the_list(self._product(soldBy="UNIT", size="1 ct")) is None
 

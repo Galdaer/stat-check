@@ -926,6 +926,11 @@ class PostgresStore:
         row = self._one("SELECT product FROM shopping_list WHERE key = %s AND product IS NOT NULL ORDER BY id DESC LIMIT 1", (key,))
         return row["product"] if row else None
 
+    def times_bought(self, days: int) -> dict[str, int]:
+        """How often each thing was ticked off the list."""
+        return {r["key"]: int(r["n"]) for r in self._all(
+            "SELECT key, count(*) AS n FROM shopping_list WHERE got_at > now() - make_interval(days => %s) GROUP BY key", (days,))}
+
     def recently_off_shopping(self, days: int) -> set[str]:
         return {r["key"] for r in self._all(
             """SELECT DISTINCT key FROM shopping_list

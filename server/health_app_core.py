@@ -573,7 +573,9 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
 
     return {"today": today, "loaded_at": now.isoformat(), **together(
         rhr=lambda: nightly("rhr"), hrv=lambda: nightly("hrv"), mornings=mornings, pressure=pressure, scale=scale,
-        workouts=lambda: stat("GET", "/health-workouts", {"days": 30}, None)["workouts"])}
+        workouts=lambda: stat("GET", "/health-workouts", {
+            "days": 30, "strap_name": block(lambda: food("GET", "/api/settings", None, None)).get("strap_name")}, None)["workouts"])}
+
 
 def records_screen(stat: Callable, food: Callable, now: datetime) -> dict:
     """What they keep by hand, with a sensor's glucose and the night's skin

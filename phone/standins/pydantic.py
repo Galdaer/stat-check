@@ -110,7 +110,8 @@ class BaseModel:
     def _fields(cls):
         if "_hints" not in cls.__dict__: cls._hints = {k: v for k, v in typing.get_type_hints(cls, include_extras=True).items() if not k.startswith(("_", "model_"))}
         return cls._hints
-    def model_dump(self, exclude_unset=False, exclude_none=False, **_): return _dump(self, exclude_unset, exclude_none)
+    def model_dump(self, exclude_unset=False, exclude_none=False, mode="python", **_):
+        out = _dump(self, exclude_unset, exclude_none); return plain(out) if mode == "json" else out
 def _dump(v, unset, none):
     if isinstance(v, BaseModel): return {k: _dump(v.__dict__[k], unset, none) for k in v._fields() if not (unset and k not in v.model_fields_set) and not (none and v.__dict__[k] is None)}
     if isinstance(v, dict): return {k: _dump(x, unset, none) for k, x in v.items() if not (none and x is None)}
