@@ -778,6 +778,15 @@ class TestSavedKeys:
             keys.save("stat", {"token": "x"})
 
 
+@pytest.mark.parametrize("food,straight", [("broccoli florets", True), ("Frozen Peas and Carrots", True), ("sweet potato fries", True), ("mixed berries", True), ("vegetable scraps for stock", True),
+                                           ("brussels sprouts", True), ("strawberries", True), ("salmon filets", False), ("Chicken Thigh", False), ("broccoli cheddar soup", False), ("corn dogs", False),
+                                           ("pumpkin bread", False), ("green chile chicken", False), ("stock", False), ("mystery", False)])
+def test_vegetables_go_in_frozen(food, straight):
+    pantry = [{"entry_id": 1, "food": food, "amount": 1, "location": "Freezer"}]
+    got = home.thaw([{"date": "2026-12-23", "meal": "Dinner", "name": "Dish", "tandoor_id": 9}], {9: [{"food": food}]}, pantry, TODAY, set())
+    assert home.cooks_from_frozen(food) is straight and bool(got) is not straight
+
+
 def test_thaw_leaves_out_what_is_already_in_the_fridge():
     pantry = [{"entry_id": 1, "food": "cod", "amount": 1, "location": "Freezer"},
               {"entry_id": 2, "food": "cod", "amount": 1, "location": "Fridge"},

@@ -107,6 +107,18 @@ class TestLogAgain:
         top = got["foods"][0]
         assert (top["count"], top["item"]["food_id"], top["item"]["grams"]) == (3, 1001, 80)
 
+    def test_drinks_have_a_list_of_their_own(self, svc):  # noqa: F811
+        _chicken(svc, 100, DAY)
+        assert svc.recent()["drinks"] == []
+        svc.log_intake(DAY, "drink", food_id=1002, grams=240)
+        assert [d["item"]["food_id"] for d in svc.recent()["drinks"]] == [1002]
+
+    @pytest.mark.parametrize("name,drink", [("Oat milk", True), ("Kroger Oatmilk, unsweetened", False), ("Beverages, coffee, brewed", True), ("Tea, black, brewed", True), ("Alcoholic beverage, wine", True),
+                                            ("Orange juice (fresh)", True), ("Milk chocolate", False), ("Coffee cake", False), ("Water chestnuts", False), ("Fish, salmon", False), ("Milk, whole", True)])
+    def test_a_drink_by_its_name(self, name, drink):
+        from nutrition_log import is_drink
+        assert is_drink(name) is drink
+
     def test_a_finished_batch_is_not_offered(self, svc):  # noqa: F811
         batch = base.TestServiceFlow()._butter_chicken(svc)["batch_id"]
         svc.log_intake(DAY, "dinner", batch_id=batch, portions=2)

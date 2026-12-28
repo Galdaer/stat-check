@@ -366,13 +366,29 @@ def with_swaps(needs: list[dict], saved: list[str], diet: Mapping[str, str]) -> 
     return out
 
 
+# Vegetables and fruit are cooked, or blended, straight from the freezer. Every word has to be one of
+# these, so "broccoli soup" and anything unfamiliar are still thawed.
+_FROM_FROZEN = frozenset("""asparagus bean berry blackberry blueberry broccoli broccolini brussels sprout butternut squash cabbage carrot
+    cauliflower celery cherry chickpea chard collard corn cranberry edamame eggplant green greens kale leek lentil mango mushroom okra onion
+    pea peach pepper pineapple potato pumpkin raspberry shallot spinach strawberry turnip vegetable veggie zucchini fry tot""".split())
+_HOW_CUT = frozenset("""a and baby bag bell blend chopped cob cubed cut cuts dark diced extra fine floret for frozen garden kernel kroger leaf
+    medley mix mixed of organic petite piece plain purple red riced scrap sliced small snap snow spear steam steamable stir stock sugar sweet
+    the triple washed white whole wild yellow lima""".split())
+
+
+def cooks_from_frozen(food: str) -> bool:
+    words = [w[:-3] + "y" if w.endswith("ies") else w[:-2] if w.endswith("oes") else w[:-1] if w.endswith("s") and w not in _FROM_FROZEN else w
+             for w in re.findall(r"[a-z]+", food.casefold())]
+    return any(w in _FROM_FROZEN for w in words) and all(w in _FROM_FROZEN or w in _HOW_CUT for w in words)
+
+
 def thaw(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict], today: date,
          cooked: set[int], done: Optional[dict[str, str]] = None) -> list[dict]:
     """What to move from the freezer to the fridge for the next meals. A dish
     that's cooked already needs no raw ingredients thawed. done: by entry, the
     date of the last meal they said it's taken care of for."""
     out: dict[int, dict] = {}
-    frozen = [p for p in pantry if "freezer" in p["location"].casefold() and p["amount"] > 0]
+    frozen = [p for p in pantry if "freezer" in p["location"].casefold() and p["amount"] > 0 and not cooks_from_frozen(p["food"])]
     for m in meals:
         days = (date.fromisoformat(m["date"]) - today).days
         if not 0 <= days <= THAW_DAYS or m.get("eaten"):

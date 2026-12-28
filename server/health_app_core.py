@@ -387,7 +387,7 @@ def plain_serving(portion: dict) -> dict:
 def recent_foods(food: Callable, now: datetime) -> dict:
     """What can be logged again in a tap."""
     got = food("GET", "/api/recent", None, None)
-    for x in got["foods"]:
+    for x in [*got["foods"], *got.get("drinks", [])]:
         if x["item"].get("serving"):
             x["item"]["serving"] = plain_serving(x["item"]["serving"])
     return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), **got}
