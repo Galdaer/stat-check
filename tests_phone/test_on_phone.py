@@ -145,3 +145,17 @@ for n in range(40):
     [t.start() for t in all_]; [t.join() for t in all_]
 print(len(wrong), set(wrong))""", str(Path(__file__).resolve().parents[1]), str(tmp_path)], capture_output=True, text=True, timeout=120)
     assert out.stdout.startswith("0 "), out.stdout + out.stderr[-1500:]
+
+
+def test_the_phone_makes_the_pictures_small(tmp_path):
+    got = inside(tmp_path, """
+import base64
+class Phone:
+    def jpeg(self, data, longest, least): return b'small real' if b'real' in data else None
+on_phone._pictures(Phone())
+n = ask('POST', 'recipe', {'name': 'Rice', 'servings': 2, 'ingredients': '1 cup rice', 'steps': 'Cook it.'})['body']['id']
+send = lambda b: ask('PUT', f'recipe/{n}/picture', {'photo': base64.b64encode(b * 40).decode()})
+print(json.dumps({'sent': send(b'real')['body'], 'shown': on_phone.photo(f'recipe:t{n}').decode(), 'wrong': send(b'text')['status'],
+                  'still': ask('GET', f'recipe/{n}')['body']['photo'] == f'recipe:t{n}', 'off': ask('PUT', f'recipe/{n}/picture', {})['body'],
+                  'none': ask('GET', f'recipe/{n}')['body']['photo'], 'no page': ask('GET', f'recipe/{n}/pictures')['status']}))""")
+    assert got == {"sent": {"picture": True}, "shown": "small real", "wrong": 400, "still": True, "off": {"picture": False}, "none": None, "no page": 404}

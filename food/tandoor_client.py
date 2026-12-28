@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from recipe_page import distinct
 from tandoor_steps import spread
 from said import Said, Wrong
 
@@ -231,6 +232,8 @@ def import_url(client, url):
         out["unplaced"] = unplaced
     if image_url:
         out["image"] = set_image(client, created["id"], image_url)
+    if more := distinct([u for u in found.get("images") or [] if isinstance(u, str)]):
+        out["pictures"] = len(more)
     return out
 
 
@@ -255,6 +258,13 @@ def upload_picture(client, recipe_id, jpeg):
     new = client.request("GET", f"recipe/{recipe_id}/").get("image")
     if not new or new == old:
         raise TandoorError("Tandoor didn't keep the picture; check the recipe there")
+
+
+def remove_picture(client, recipe_id):
+    """Tandoor takes a recipe's picture off when it's sent none. The field is only there to make it a form."""
+    client.request("PUT", f"recipe/{recipe_id}/image/", files={"none": (None, "1")})
+    if client.request("GET", f"recipe/{recipe_id}/").get("image"):
+        raise TandoorError("Tandoor kept the picture; check the recipe there")
 
 
 def _ingredient(item, order):

@@ -400,6 +400,23 @@ def change_recipe(tandoor_id: int, body: RecipeChangeIn) -> dict:
     return run(lambda: get_service().change_recipe(tandoor_id, sent.pop("seen"), sent.pop("steps", []), **sent))
 
 
+class PictureIn(BaseModel):
+    """A picture's address, or a photo in base64. With neither, the recipe has none."""
+    model_config = ConfigDict(extra="forbid")
+    url: Optional[str] = Field(None, min_length=8, max_length=4096, pattern=r"^https?://\S+$")
+    photo: Optional[str] = Field(None, min_length=100, max_length=14_000_000)
+
+
+@app.get("/api/recipe-page/{tandoor_id}/pictures")
+def recipe_pictures(tandoor_id: int) -> dict:
+    return run(get_service().recipe_pictures, tandoor_id)
+
+
+@app.put("/api/recipe-page/{tandoor_id}/picture")
+def set_recipe_picture(tandoor_id: int, body: PictureIn) -> dict:
+    return run(get_service().set_recipe_picture, tandoor_id, body.url, body.photo)
+
+
 @app.delete("/api/recipe-page/{tandoor_id}")
 def delete_recipe(tandoor_id: int) -> dict:
     return run(get_service().delete_recipe, tandoor_id)

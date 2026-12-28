@@ -1,6 +1,6 @@
 """Stat Check inside a phone app, with no server. See docs/ON_A_PHONE.md.
 
-    start(folder, timezone, foods)   once, before anything else
+    start(folder, timezone, foods, shrink)   once, before anything else
     ask(verb, path, body)            what the app server would have answered
     photo(key)                       a picture's bytes, or None
     save(to)                         everything, as one zip file (phone_backup.py)
@@ -30,6 +30,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 log = logging.getLogger("stat-check")
 WENT_WRONG = "Something went wrong in the app."
 WAITING = "restore.zip"
+PICTURE_SIDE = 1200  # pixels: plenty for a phone, and Android only backs up 25 MB of an app
 _app: Any = None
 _food: Any = None
 _starting = threading.Lock()
@@ -160,7 +161,21 @@ def _inside(name: str, app: Any, wins: Any, app_wins: Any, upstream: type[Except
     return call
 
 
-def start(folder: str, timezone: str, foods: str = "") -> int:
+def _pictures(shrink: Any) -> None:
+    """Python's picture library isn't in the app. The phone has its own: shrink.jpeg(bytes, longest side,
+    least side) gives a JPEG, or nothing for what isn't a picture or is smaller than that."""
+    import tandoor_picture
+    from said import Wrong
+
+    def as_jpeg(data: bytes, longest: int, least: int = 0) -> bytes:
+        got = bytes(shrink.jpeg(data, min(longest, PICTURE_SIDE), least) or b"")
+        if not got:
+            raise Wrong("That isn't a picture this phone can read")
+        return got
+    tandoor_picture.as_jpeg = as_jpeg
+
+
+def start(folder: str, timezone: str, foods: str = "", shrink: Any = None) -> int:
     """Ready to answer once this returns. The first time, it also loads the foods."""
     global _app, _food
     with _starting:
@@ -179,6 +194,8 @@ def start(folder: str, timezone: str, foods: str = "") -> int:
 
         import app_api
 
+        if shrink is not None:
+            _pictures(shrink)
         for name in ("", "nutrition-api"):  # a phone's log can be read by others, so only what went wrong
             logging.getLogger(name).setLevel(logging.WARNING)
 

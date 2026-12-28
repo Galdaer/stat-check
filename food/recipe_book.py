@@ -123,6 +123,11 @@ class Book:
 
     def _set_image(self, row_id: int, files: Any) -> dict:
         recipe = self._row("recipe", row_id)
+        old = re.match(r"/book/(\d+)-", recipe.get("image") or "")
+        if "image" not in files and "image_url" not in files:  # none, as Tandoor takes it
+            if old:
+                self.store.book_drop("picture", int(old[1]))
+            return self.store.book_put("recipe", row_id, {**recipe, "image": None})
         try:
             data = files["image"][1] if "image" in files else pictures.fetch(files["image_url"][1])
             jpeg = pictures.as_jpeg(data, PICTURE_SIDE)
@@ -131,7 +136,6 @@ class Book:
         except ValueError as e:
             raise BookError(words(e)) from None
         row = {"jpeg": base64.b64encode(jpeg).decode()}
-        old = re.match(r"/book/(\d+)-", recipe.get("image") or "")
         kept = self.store.book_put("picture", int(old[1]), row) if old else self.store.book_add("picture", row)
         # The mark changes with the picture, so a saved copy of the old one isn't shown.
         address = f"/book/{kept['id']}-{hashlib.md5(jpeg, usedforsecurity=False).hexdigest()[:10]}.jpg"
@@ -143,12 +147,13 @@ class Book:
         if have:
             return {"duplicates": [{"id": have["id"], "name": have["name"]}], "recipe": {}}
         try:
-            found = recipe_page.read(pictures.fetch(url, page=True).decode("utf-8", "replace"), url)
+            page = pictures.fetch(url, page=True).decode("utf-8", "replace")
+            found = recipe_page.read(page, url)
         except ValueError as e:
             raise BookError(words(e), 422) from None
         if found is None:
             raise BookError("That page doesn't list its recipe in a way this can read. Add the recipe by hand instead", 422)
-        return {"recipe": found, "images": []}
+        return {"recipe": found, "images": recipe_page.pictures(page, url)}
 
     def _get_unit(self, _params: dict) -> list[dict]:
         names = {i["unit"]["name"] for r in self.store.book_rows("recipe") for s in r["steps"] for i in s["ingredients"] if i.get("unit")}

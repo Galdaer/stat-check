@@ -15,6 +15,7 @@ import ipaddress
 import socket
 import ssl
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Optional
 from urllib.parse import quote, urljoin, urlsplit
 from said import Wrong
@@ -23,6 +24,9 @@ PORTS = (80, 443)
 MAX_BYTES = 15_000_000
 MAX_PIXELS = 60_000_000  # a 60-megapixel photo; more is refused before decoding
 MAX_REDIRECTS = 4
+CHOICE_SIDE, SMALLEST = 480, 300  # pixels: shown to pick from, and the least a recipe's picture should have
+MOST_ASKED, MOST_SHOWN = 20, 12
+EMPTY = 1500  # bytes: a blank strip, once it's a small JPEG
 CONNECT_S, TOTAL_S = 10, 30
 USER_AGENT = "nutrition-api/1.0 (self-hosted recipe box)"
 
@@ -46,12 +50,12 @@ class _Connection(http.client.HTTPConnection):
     """Connects to an address that was already checked, and for https still
     checks the certificate against the host's name."""
 
-    def __init__(self, host: str, port: int, address: str, tls: Optional[ssl.SSLContext]):
-        super().__init__(host, port, timeout=CONNECT_S)
+    def __init__(self, host: str, port: int, address: str, tls: Optional[ssl.SSLContext], wait: float = CONNECT_S):
+        super().__init__(host, port, timeout=wait)
         self.address, self.tls = address, tls
 
     def connect(self) -> None:
-        self.sock = socket.create_connection((self.address, self.port), CONNECT_S)
+        self.sock = socket.create_connection((self.address, self.port), self.timeout)
         if self.tls:
             self.sock = self.tls.wrap_socket(self.sock, server_hostname=self.host)
 
@@ -77,7 +81,8 @@ def _one(url: str, until: float, page: bool = False) -> tuple[Optional[str], byt
         raise Wrong(f"The {what}'s address uses an unusual port")
     target = quote(parts.path or "/", safe="/%:=&~+!$,;'@()*") + (
         "?" + quote(parts.query, safe="/%:=&?~+!$,;'@()*[]") if parts.query else "")
-    conn = _Connection(host, port, public_address(host), _tls() if parts.scheme == "https" else None)
+    left = max(1.0, min(CONNECT_S, until - time.monotonic()))
+    conn = _Connection(host, port, public_address(host), _tls() if parts.scheme == "https" else None, left)
     try:
         conn.request("GET", target, headers={
             "Host": host if port in (80, 443) else f"{host}:{port}", "User-Agent": USER_AGENT,
@@ -107,10 +112,10 @@ def _one(url: str, until: float, page: bool = False) -> tuple[Optional[str], byt
         conn.close()
 
 
-def fetch(url: str, page: bool = False) -> bytes:
+def fetch(url: str, page: bool = False, until: Optional[float] = None) -> bytes:
     """The bytes at a public web address: a picture, or with page a web page.
-    ValueError says why not."""
-    url, until = (url or "").strip(), time.monotonic() + TOTAL_S
+    ValueError says why not. until is when to give up, on time.monotonic()'s clock."""
+    url, until = (url or "").strip(), until or time.monotonic() + TOTAL_S
     for _ in range(MAX_REDIRECTS + 1):
         on, body = _one(url, until, page)
         if on is None:
@@ -119,15 +124,37 @@ def fetch(url: str, page: bool = False) -> bytes:
     raise Wrong("That address has too many redirects")
 
 
-def as_jpeg(data: bytes, longest: int) -> bytes:
+def choices(urls: list[str], until: float) -> list[dict]:
+    """The pictures at these addresses that are large enough for a recipe, as {url, jpeg} to pick from."""
+    def one(url: str) -> Optional[dict]:
+        try:
+            return {"url": url, "jpeg": as_jpeg(fetch(url, until=until), CHOICE_SIDE, SMALLEST)}
+        except ValueError:
+            return None
+
+    pool = ThreadPoolExecutor(4)
+    try:
+        asked = [pool.submit(one, u) for u in urls[:MOST_ASKED]]
+        wait(asked, timeout=max(0.0, until - time.monotonic()))
+        got = [a.result() for a in asked if a.done()]
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    seen: set[bytes] = set()
+    return [g for g in got if g and len(g["jpeg"]) > EMPTY and not (g["jpeg"] in seen or seen.add(g["jpeg"]))][:MOST_SHOWN]
+
+
+def as_jpeg(data: bytes, longest: int, least: int = 0) -> bytes:
     """A photo as an upright JPEG with no side over `longest`, and without its
-    hidden data (where it was taken). Tandoor and the chat both take that."""
+    hidden data (where it was taken). Tandoor and the chat both take that.
+    One with a side under `least` is refused. Inside a phone app, the phone does this (phone/on_phone.py)."""
     from PIL import Image, ImageOps
 
     try:
         with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF")) as img:
             if img.width * img.height > MAX_PIXELS:
                 raise Wrong("The picture is too large")
+            if min(img.width, img.height) < least:
+                raise Wrong("The picture is too small")
             img.draft("RGB", (longest, longest))
             shown = ImageOps.exif_transpose(img).convert("RGBA")
     except Image.DecompressionBombError:

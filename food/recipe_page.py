@@ -8,6 +8,7 @@ import html
 import json
 import re
 from typing import Any, Iterator, Optional
+from urllib.parse import urljoin, urlsplit
 
 from nutrition_match import VOLUME, WEIGHT
 
@@ -59,6 +60,76 @@ def _picture(x: Any) -> Optional[str]:
     if isinstance(x, dict):
         x = x.get("url") or x.get("contentUrl")
     return x if isinstance(x, str) and x.startswith(("http://", "https://")) else None
+
+
+def _pictures_in(x: Any) -> Iterator[str]:
+    if isinstance(x, list):
+        for i in x:
+            yield from _pictures_in(i)
+    elif found := (x if isinstance(x, str) else _picture(x)):
+        yield found
+
+
+TAG = re.compile(r"<(meta|img|source)\b((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
+ATTRIBUTE = re.compile(r"""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")
+PLAIN_KIND = re.compile(r"\.(?:jpe?g|png|webp)$", re.I)
+SIZED = re.compile(r"-(\d{2,4})x(\d{2,4})(?=\.\w+$)")
+# What a page draws around its recipe.
+AROUND = re.compile(r"(?<![a-z])(?:logo|icon|avatar|gravatar|sprite|badge|emoji|placeholder|spinner|loader|pixel|author|profile|button)s?(?![a-z])|(?<![a-z0-9])ads?(?![a-z0-9])|(?-i:[a-z]Logo)", re.I)
+SMALLEST = 200  # pixels, when the page says how large it shows it
+
+
+def _widest(srcset: str) -> Optional[str]:
+    """The largest picture in "a.jpg 300w, b.jpg 900w"."""
+    found = re.findall(r"(\S+)\s+(\d+(?:\.\d+)?)[wx]\s*(?:,|$)", srcset)  # some leave out the space after the comma
+    return max(found, key=lambda f: float(f[1]))[0] if found else next(iter(srcset.split()), "").rstrip(",") or None
+
+
+def distinct(urls: list[str]) -> list[str]:
+    """Each picture once, as the largest copy that's listed, without logos and other people's faces."""
+    best: dict[str, tuple[float, str]] = {}
+    for url in urls:
+        try:
+            at = urlsplit(url)
+        except ValueError:
+            continue
+        if at.scheme not in ("http", "https") or at.path.lower().endswith((".svg", ".gif", ".ico")) or AROUND.search(at.path) or "gravatar" in at.netloc:
+            continue
+        plain = bool(PLAIN_KIND.search(at.path))
+        size = SIZED.search(at.path)
+        key = at.netloc + SIZED.sub("", at.path) + ("" if plain else "?" + at.query)
+        room = float(size[1]) * float(size[2]) if size else float("inf")
+        if key not in best or room > best[key][0]:
+            best[key] = (room, url)  # its place in the list stays
+    return [url for _, url in best.values()]
+
+
+def pictures(page: str, url: str) -> list[str]:
+    """The pictures on a recipe's page, the recipe's own first."""
+    page, found = page[:5_000_000], []
+    for block in SCRIPT.findall(page):
+        try:
+            data = json.loads(block.strip(), strict=False)
+        except ValueError:
+            continue
+        found += [p for r in _things(data) if _is(r, "Recipe") for p in _pictures_in(r.get("image"))]
+    shared, shown = [], []
+    for kind, inside in TAG.findall(page):
+        a = {m[0].lower(): html.unescape(m[1] or m[2] or m[3]).strip() for m in ATTRIBUTE.findall(inside)}
+        if kind.lower() == "meta":
+            if (a.get("property") or a.get("name")) in ("og:image", "og:image:secure_url", "twitter:image") and a.get("content"):
+                shared.append(a["content"])
+        elif not any(re.fullmatch(r"\d+", a.get(k, "")) and int(a[k]) < SMALLEST for k in ("width", "height")):
+            sets = [_widest(a[k]) for k in ("srcset", "data-srcset", "data-lazy-srcset") if a.get(k) and not a[k].startswith("data:")]
+            one = [a[k] for k in ("data-src", "data-lazy-src", "data-original", "src") if a.get(k)]
+            shown += [next((u for u in (*sets, *one) if u and not u.startswith("data:")), "")]
+    whole = []
+    for u in filter(None, (*found, *shared, *shown)):
+        try:
+            whole.append(urljoin(url, u))
+        except ValueError:
+            continue
+    return distinct(whole)
 
 
 def _number(text: str) -> float:

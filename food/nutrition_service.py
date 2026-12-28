@@ -11,6 +11,8 @@ pantry); Garmin/FitDays data is never written here.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 import os
 import re
@@ -96,6 +98,7 @@ LABEL_KEYS = {"energy_kcal", "fat_g", "sat_fat_g", "sodium_mg", "carbs_g", "fibe
               "protein_g"}
 READINGS_S = 30  # one page asks for the scale and the watch several times; a new weigh-in should show at once
 TANDOOR_CACHE_S = 600  # reading every recipe takes a request each
+PICTURES_S = 14  # to find a page's pictures, well within the time an app waits
 PICTURE_SIDE, CHAT_PICTURE_SIDE = 1200, 800  # pixels: saved in Tandoor, shown in chat
 NUTRIENTS_NEXT = ("This recipe has no USDA nutrients yet: match its ingredients to USDA "
                   "foods in grams and save them with add_recipe and this tandoor_id.")
@@ -457,7 +460,7 @@ class NutritionService:
         recipe = self.store.get_recipe(max(ids)) if ids else None
         # recipe_id is what a cooking of it is recorded under, None until its nutrients are worked out.
         return {**out, "nutrition": self._recipe_nutrition(recipe, out.pop("properties")), "recipe_id": recipe["id"] if recipe else None,
-                "nutrients_old": int(tandoor_id) in self.store.outdated_recipes(), "can_delete": int(tandoor_id) >= FIRST_ID}
+                "nutrients_old": int(tandoor_id) in self.store.outdated_recipes(), "can_delete": int(tandoor_id) >= FIRST_ID, "can_picture": True}
 
     def _recipe_nutrition(self, recipe: Optional[dict], written: list[dict]) -> list[dict]:
         """One serving, beside their own daily targets. Without a recipe worked
@@ -495,7 +498,41 @@ class NutritionService:
 
     def recipe_from_link(self, url: str) -> dict:
         got = self.tandoor_import_url(url)
-        return {"id": got["id"], "name": got["name"], "created": got["created"], "picture": bool(got.get("image"))}
+        return {"id": got["id"], "name": got["name"], "created": got["created"], "picture": bool(got.get("image")),
+                "pictures": int(got.get("pictures") or 0)}
+
+    def recipe_pictures(self, tandoor_id: int) -> dict:
+        """The pictures on the web page a recipe came from, small, to pick one from."""
+        import recipe_page
+        import tandoor_picture as pictures
+
+        source = self._tandoor().request("GET", f"recipe/{tandoor_id}/").get("source_url")
+        if not source:
+            raise Missing("This recipe has no web page to look for pictures on")
+        until = time.monotonic() + PICTURES_S
+        page = pictures.fetch(source, page=True, until=until).decode("utf-8", "replace")
+        found = pictures.choices(recipe_page.pictures(page, source), until)
+        return {"pictures": [{"url": f["url"], "jpeg": base64.b64encode(f["jpeg"]).decode()} for f in found]}
+
+    def set_recipe_picture(self, tandoor_id: int, url: Optional[str] = None, photo: Optional[str] = None) -> dict:
+        """One from the web, one sent along in base64, or with neither, no picture."""
+        import tandoor_picture as pictures
+        from tandoor_client import remove_picture, upload_picture
+
+        if url and photo:
+            raise Wrong("Send an address or a photo, not both")
+        client = self._tandoor()
+        if not (url or photo):
+            remove_picture(client, tandoor_id)
+        else:
+            try:
+                data = pictures.fetch(url) if url else base64.b64decode(photo or "", validate=True)
+            except binascii.Error:
+                raise Wrong("That isn't a picture I can read (JPEG, PNG, WebP or GIF)") from None
+            upload_picture(client, tandoor_id, pictures.as_jpeg(data, PICTURE_SIDE))
+        self._photos.pop(f"recipe:t{tandoor_id}", None)
+        self.forget_tandoor()
+        return {"picture": bool(url or photo)}
 
     def change_recipe(self, tandoor_id: int, seen: list[int], steps: list[dict], tags: Optional[list[str]] = None, **details: Any) -> dict:
         """Its name, servings, times, tags and steps as one save. seen is every step the page showed; see change_ingredients.
@@ -889,7 +926,7 @@ class NutritionService:
         if key in self._photos:
             return self._photos[key]
         kind, _, ref = key.partition(":")
-        if kind == "recipe" and re.fullmatch(r"t\d{1,9}", ref):
+        if kind == "recipe" and re.fullmatch(r"t\d{1,10}", ref):
             image = self._tandoor().request("GET", f"recipe/{ref[1:]}/").get("image")
             got = self._tandoor().image(image) if image else None
         elif kind == "kroger" and self.kroger:

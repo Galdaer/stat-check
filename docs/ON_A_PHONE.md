@@ -5,7 +5,8 @@ repo.
 
 [`phone/on_phone.py`](../phone/on_phone.py) has these functions:
 
-- `start(folder, timezone, foods)` once, before anything else
+- `start(folder, timezone, foods, shrink)` once, before anything else. `shrink` is the
+  app's own object for making pictures small; without it, recipes have no pictures
 - `ask(verb, path, body)` gives what the [app server](APP_SERVER.md) would have answered, as `{status, body, won}`
 - `photo(key)` gives a picture's bytes, or nothing
 - `save(to)`, `look(file)`, `bring_back(file)` and `said()` are for [backups](#backups)
@@ -48,7 +49,7 @@ The zip isn't locked. Before it leaves the phone, lock it with a password the wa
 
 ## What doesn't work there yet
 
-- Reading a restaurant's chart, and pictures and logos
+- Reading a restaurant's chart, and logos
 - Saving keys, so no Kroger, Tandoor or USDA search
 - AI apps, which need a server to connect to
 

@@ -12,7 +12,8 @@ nothing connected.
 
 Without Tandoor, it keeps its own recipes, meal plan and pantry. Recipes can be
 added by hand or from a web page that lists its recipe for search engines, as
-most recipe sites do, then changed or deleted, all from a phone app. Connect Tandoor and it
+most recipe sites do, then changed or deleted, all from a phone app. Its picture
+can be any on that page, or a photo. Connect Tandoor and it
 is used instead.
 
 ### Leaving Tandoor

@@ -640,6 +640,23 @@ def change_recipe(body: RecipeChangeIn, tandoor_id: int = Path(ge=1, le=9_999_99
     return change(food, "PUT", f"/api/recipe-page/{tandoor_id}", None, body.model_dump(exclude_unset=True))
 
 
+class PictureIn(BaseModel):
+    """A picture's address, or a photo in base64. With neither, the recipe has none."""
+    model_config = ConfigDict(extra="forbid")
+    url: Optional[str] = Field(None, min_length=8, max_length=4096, pattern=r"^https?://\S+$")
+    photo: Optional[str] = Field(None, min_length=100, max_length=14_000_000)
+
+
+@app.get("/api/recipe/{tandoor_id}/pictures")
+def recipe_pictures(tandoor_id: int = Path(ge=1, le=9_999_999_999)) -> dict:
+    return change(food, "GET", f"/api/recipe-page/{tandoor_id}/pictures", None, None)
+
+
+@app.put("/api/recipe/{tandoor_id}/picture")
+def set_recipe_picture(body: PictureIn, tandoor_id: int = Path(ge=1, le=9_999_999_999)) -> dict:
+    return change(food, "PUT", f"/api/recipe-page/{tandoor_id}/picture", None, body.model_dump())
+
+
 @app.delete("/api/recipe/{tandoor_id}")
 def delete_recipe(tandoor_id: int = Path(ge=1, le=9_999_999_999)) -> dict:
     return change(food, "DELETE", f"/api/recipe-page/{tandoor_id}", None, None)

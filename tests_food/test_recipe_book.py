@@ -1,4 +1,5 @@
 """Recipes, the meal plan and the pantry without Tandoor."""
+import base64
 import io
 import json
 
@@ -111,7 +112,7 @@ def test_a_web_page_is_read():
 
 
 def test_adding_from_an_address(home, monkeypatch):
-    def fetch(url, page=False):
+    def fetch(url, page=False, until=None):
         if not page:
             raise ValueError("no picture")
         return PAGE.encode()
@@ -216,3 +217,63 @@ def test_tags_are_set_on_one_recipe_and_changed_on_all(home):
     assert home.change_recipe(a, seen, [], tags=[])["tags"] == []
     with pytest.raises(LookupError, match="No recipe has that tag"):
         home.change_tag("soups")
+
+
+GALLERY = """<meta property="og:image" content="/up/bars.jpg"><meta name="twitter:image" content="https://example.com/up/bars-1200x800.jpg">
+<script type="application/ld+json">{"@type":"Recipe","image":["https://example.com/up/bars-225x225.jpg","https://example.com/up/bars-1200x800.jpg"]}</script>
+<img src="/theme/logo.png"><img src="data:image/gif;base64,xx" data-src='/up/mixing.jpg?w=300' width="600"><img src="/up/tiny.jpg" width=80>
+<img alt="a > b" srcset="/up/tray-300x200.jpg 300w, /up/tray-900x600.jpg 900w" src="/up/tray-300x200.jpg"><img src="/cdn?id=7"><img src="/cdn?id=8"><img src="/x.svg">
+<noscript><img src="/up/mixing.jpg"></noscript><img src="https://secure.gravatar.com/a.jpg"><img src="//img.example.net/pan.webp"><img>"""
+
+
+def test_the_pictures_on_a_page_are_found_once_each():
+    assert recipe_page.pictures(GALLERY, "https://example.com/bars/") == [
+        "https://example.com/up/bars.jpg", "https://example.com/up/mixing.jpg?w=300", "https://example.com/up/tray-900x600.jpg",
+        "https://example.com/cdn?id=7", "https://example.com/cdn?id=8", "https://img.example.net/pan.webp"]
+    legacy = "https://example.com/legacy-id-12_8-ad36e3b.jpg"
+    assert recipe_page.pictures(f'<img src="{legacy}?resize=440,400"><img srcset="/a.jpg?r=9,8 279w,https://example.com/b.jpg?r=1,2 600w"><img src="/BigLogoWhite.png"><img src="/x/ad-1.jpg">'
+                                '<img srcset="/c.jpg">', "https://example.com/r/") == [
+        legacy + "?resize=440,400", "https://example.com/b.jpg?r=1,2", "https://example.com/c.jpg"]
+    assert recipe_page.pictures("<img src='http://[bad'><p>", "https://example.com/") == []
+
+
+def test_a_picture_is_picked_from_the_page_sent_or_taken_off(home, monkeypatch):
+    from PIL import Image
+
+    def png(color, side=600):
+        out = io.BytesIO()
+        img = Image.new("RGB", (side, side), color)
+        img.paste(Image.effect_noise((side // 2, side // 2), 60), (side // 2, side // 2))  # a plain one is taken for a blank
+        img.save(out, "PNG")
+        return out.getvalue()
+    red = png("red")
+    there = {"https://example.com/up/bars.jpg": red, "https://example.com/up/mixing.jpg?w=300": red,
+             "https://example.com/up/tray-900x600.jpg": png("blue"), "https://example.com/cdn?id=7": png("green", 100)}
+
+    def fetch(url, page=False, until=None):
+        if page:
+            return (PAGE + GALLERY).encode()
+        if url not in there:
+            raise ValueError("gone")
+        return there[url]
+    monkeypatch.setattr(pictures, "fetch", fetch)
+    got = home.recipe_from_link("https://example.com/bars")
+    assert got["created"] and got["pictures"] == 7  # with the one its recipe data names
+    n = got["id"]
+    offered = home.recipe_pictures(n)["pictures"]
+    assert [p["url"] for p in offered] == ["https://example.com/up/bars.jpg", "https://example.com/up/tray-900x600.jpg"], "no copies, tiny ones or missing ones"
+    assert home.set_recipe_picture(n, url=offered[1]["url"]) == {"picture": True}
+    blue = home.photo(f"recipe:t{n}")
+    assert Image.open(io.BytesIO(blue[0])).getpixel((5, 5))[2] > 200
+    home.set_recipe_picture(n, photo=base64.b64encode(there["https://example.com/up/bars.jpg"]).decode())
+    assert Image.open(io.BytesIO(home.photo(f"recipe:t{n}")[0])).getpixel((5, 5))[0] > 200
+    for wrong in ({"photo": "not base64!"}, {"photo": base64.b64encode(b"text").decode()}, {"url": "https://example.com/gone.jpg"}, {"url": "https://a.test/b", "photo": "x"}):
+        with pytest.raises(ValueError):
+            home.set_recipe_picture(n, **wrong)
+    assert home.recipe_page(n)["has_picture"], "a wrong one leaves the old one"
+    assert home.set_recipe_picture(n) == {"picture": False} and not home.recipe_page(n)["has_picture"]
+    assert home.set_recipe_picture(n) == {"picture": False} and not home.store.book_rows("picture")
+    with pytest.raises(LookupError):
+        home.photo(f"recipe:t{n}")
+    with pytest.raises(LookupError, match="no web page"):
+        home.recipe_pictures(home.write_recipe(**TYPED)["id"])
