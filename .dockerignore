@@ -1,6 +1,7 @@
 *
 !main.py
 !kept.py
+!locked.py
 !alerts.py
 !wearables.py
 !garmin_key.py
