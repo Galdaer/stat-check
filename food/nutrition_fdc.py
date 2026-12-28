@@ -80,8 +80,10 @@ class FdcClient:
     def by_barcode(self, code: str) -> Optional[dict]:
         """The newest branded food with this barcode, or None."""
         bare = code.lstrip("0")
+        # It is matched as a word, exactly as the brand sent it in, which may be with zeros in front.
+        forms = " ".join(dict.fromkeys([*(bare.zfill(n) for n in (14, 13, 12, 8)), bare]))
         data = self._request("POST", "/foods/search",
-                             json={"query": bare, "dataType": ["Branded"], "pageSize": 25})
+                             json={"query": forms, "dataType": ["Branded"], "pageSize": 25})
         hits = [f for f in (data.get("foods", []) if isinstance(data, dict) else [])
                 if str(f.get("gtinUpc") or "").lstrip("0") == bare]
         return self.get_food(max(int(f["fdcId"]) for f in hits)) if hits else None
