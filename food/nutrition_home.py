@@ -240,11 +240,17 @@ def at_room_temp(batch: dict) -> float:
     return min(float(batch.get("room_temp") or 0), left - in_freezer(batch))
 
 
-def take_logged(logged: list[dict], meal: str, names: list[str], loose: bool = False) -> Optional[dict]:
+def take_logged(logged: list[dict], meal: str, names: list[str], loose: bool = False, here: bool = False) -> Optional[dict]:
     """This planned meal's entry in today's log, taken out of `logged`, or None. Each log entry answers for one
     meal, so leftovers planned for lunch and dinner are two meals. loose: a
     meal without a recipe is also found by its words, in the same meal, so
-    "3 boiled eggs" is "Egg, whole, cooked, hard-boiled"."""
+    "3 boiled eggs" is "Egg, whole, cooked, hard-boiled". here: only in the same meal, for a plain food:
+    a banana at breakfast isn't the one planned as a snack."""
+    if here:
+        found = take_logged([e for e in logged if (e.get("meal") or meal).casefold() == meal.casefold()], meal, names, loose)
+        if found:
+            logged.remove(found)
+        return found
     hits = [e for e in logged if any(n in e["what"] for n in names)]
     if not hits and loose:
         wanted = [set(words(n)) for n in names if words(n)]
@@ -272,7 +278,7 @@ def eaten_as(meals: list[dict], logged: list[dict], marks: dict, names: Callable
         plan = str(m["plan_id"])
         if plan in mine or (plan in tied and not tied[plan]["entries"]):
             out.append(mine.get(plan, []))
-        elif entry := take_logged(logged, m["meal"], names(m), not m["tandoor_id"]):
+        elif entry := take_logged(logged, m["meal"], names(m), not m["tandoor_id"], bool(m.get("food_id"))):
             out.append([entry])
         else:
             out.append([] if (m.get("note") or "").casefold().startswith("eaten") else None)
@@ -427,6 +433,11 @@ def recipe_needs(needs: list[dict], times: float, pantry: list[dict], listed: se
     return [{"key": r["key"], "name": r["name"], "amount": " + ".join(r["amounts"])[:200], "pantry": r["pantry"], "listed": r["listed"]} for r in out.values()]
 
 
+def grams_said(meal: dict) -> str:
+    """What a planned plain food takes: "135 g"."""
+    return f"{round(meal['grams'] * float(meal.get('servings') or 1), 1):g} g"
+
+
 def needed(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict],
            cooked: set[int]) -> tuple[list[dict], list[str]]:
     """(what to buy, what the pantry seems to cover). A dish planned twice is
@@ -438,10 +449,14 @@ def needed(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict],
     seen: set[int] = set()
     for m in meals:
         rid = m.get("tandoor_id")
-        if not rid or rid in seen or rid in cooked:
+        if m.get("food_id"):  # a plain food is its own only ingredient, each time it's planned
+            takes = [{"food": m["name"], "amount": grams_said(m)}]
+        elif not rid or rid in seen or rid in cooked:
             continue
-        seen.add(rid)
-        for n in needs.get(rid, []):
+        else:
+            seen.add(rid)
+            takes = needs.get(rid, [])
+        for n in takes:
             key = food_key(n["food"])
             if key in ALWAYS_THERE:
                 continue

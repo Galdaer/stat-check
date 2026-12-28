@@ -16,6 +16,10 @@ most recipe sites do, then changed or deleted, all from a phone app. Its picture
 can be any on that page, or a photo. Connect Tandoor and it
 is used instead.
 
+A planned meal is made of parts with the same date and meal: recipes, plain foods with their grams, or only a title. Plain foods count
+toward the plan's nutrients as logging them would, and go on the shopping list when the pantry doesn't have them. The whole meal can
+be logged at once.
+
 ### Leaving Tandoor
 
 ```bash

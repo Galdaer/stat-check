@@ -159,7 +159,8 @@ class Move:
         told = self.copy()
         if wrong := self.compare():
             raise Wrong("Nothing was switched, because the copy isn't the same yet: " + "; ".join(wrong[:10]))
-        self._repoint({theirs: r["id"] for theirs, r in self._copied("recipe").items()})
+        self._repoint({theirs: r["id"] for theirs, r in self._copied("recipe").items()},
+                      {theirs: r["id"] for theirs, r in self._copied("meal").items()})
         self.store.set_food_setting(SOURCE, "own")
         return told
 
@@ -167,11 +168,16 @@ class Move:
         """Tandoor again, as it was left. What was changed here since stays here."""
         if not using_own(self.store):
             raise Wrong("Tandoor is being used already")
-        self._repoint({r["id"]: theirs for theirs, r in self._copied("recipe").items()})
+        self._repoint({r["id"]: theirs for theirs, r in self._copied("recipe").items()},
+                      {r["id"]: theirs for theirs, r in self._copied("meal").items()})
         self.store.set_food_setting(SOURCE, None)
 
-    def _repoint(self, ids: dict[int, int]) -> None:
-        """Their worked-out nutrients and their choices follow each recipe to its new number. Doing it twice is harmless."""
+    def _repoint(self, ids: dict[int, int], meals: dict[int, int]) -> None:
+        """Their worked-out nutrients and their choices follow each recipe to its new number, and what's known about
+        a planned meal (eaten, or which plain food it is) follows that meal."""
+        for name in ("plan_eaten", "plan_foods"):
+            if kept := self.store.food_settings().get(name):
+                self.store.set_food_setting(name, {str(meals.get(int(k), k)): v for k, v in kept.items()})
         for old, linked in self.store.recipes_for_tandoor(list(ids)).items():
             for recipe_id in linked:
                 self.store.set_recipe_tandoor(recipe_id, ids[old])

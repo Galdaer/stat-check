@@ -737,6 +737,9 @@ class PlanIn(BaseModel):
     title: str = Field("", max_length=64)
     servings: float = Field(1, gt=0, le=50)
     note: Optional[str] = Field(None, max_length=1000)
+    food_id: Optional[int] = None
+    grams: Optional[float] = Field(None, gt=0, le=5000)
+    retention_code: Optional[str] = Field(None, max_length=20)
 
 
 @app.post("/api/plan")
@@ -750,6 +753,9 @@ class PlanChangeIn(BaseModel):
     tandoor_id: Optional[int] = None
     title: Optional[str] = Field(None, max_length=64)
     servings: Optional[float] = Field(None, gt=0, le=50)
+    food_id: Optional[int] = None
+    grams: Optional[float] = Field(None, gt=0, le=5000)
+    retention_code: Optional[str] = Field(None, max_length=20)
 
 
 class PlansIn(BaseModel):
@@ -780,6 +786,16 @@ def plan_eaten(plan_id: int, body: PlanEatenIn) -> dict:
 class EatPlannedIn(BaseModel):
     key: str = Field(min_length=8, max_length=50)
     day: Optional[Day] = None
+
+
+class EatMealIn(EatPlannedIn):
+    meal: str = Field(min_length=1, max_length=64)
+
+
+@app.post("/api/plan/eaten")
+def eat_meal(body: EatMealIn) -> dict:
+    """Logs every part of a planned meal. Parts only the person can put into words are in not_logged."""
+    return change(food, "POST", "/api/meal-plan/eaten", None, body.model_dump())
 
 
 @app.post("/api/plan/{plan_id}/eaten")

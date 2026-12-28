@@ -298,6 +298,91 @@ class TestWeek:
         full.not_eaten_planned(plan)
         assert [b["batch_id"] if "batch_id" in b else b["id"] for b in full.list_batches()] == [1], "they cooked that themselves"
 
+    def plain(self, full, meal, food_id, grams, **more):
+        return full.plan_meals([{"date": "2026-12-22", "meal": meal, "food_id": food_id, "grams": grams, **more}])[0]
+
+    def test_a_plain_food_counts_as_logging_it_would(self, full):
+        got = self.plain(full, "lunch", 1002, 135, title="Lentils")
+        assert (got["name"], got["food_id"], got["grams"], got["tandoor_id"], got["result"]) == ("Lentils", 1002, 135, None, "added")
+        row = next(m for m in full.week()["meals"] if m["plan_id"] == got["plan_id"])
+        assert row["meal_kcal"] > 0 and row["recipe_id"] is None and row["missing"] == ["Lentils"]
+        coming = full.get_day("2026-12-22")
+        assert full._planned_today([])["meals"][0]["kcal"] == row["meal_kcal"] and coming["entries"] == []
+        ate = full.eat_planned("ate-000001", got["plan_id"])
+        assert ate["logged"] and ate["left"] is None and self.slots(full) == [("lunch", row["meal_kcal"])]
+        full.not_eaten_planned(got["plan_id"])
+        assert self.slots(full) == []
+
+    def test_planning_the_same_food_again_only_changes_its_grams(self, full):
+        one = self.plain(full, "lunch", 1002, 135)
+        assert self.plain(full, "lunch", 1002, 135)["result"] == "unchanged"
+        two = self.plain(full, "lunch", 1002, 200)
+        assert (two["plan_id"], two["result"], two["grams"]) == (one["plan_id"], "updated", 200)
+        assert one["name"] == full.store.get_foods([1002])[1002]["description"][:64]
+
+    def test_a_part_can_be_changed_moved_and_swapped(self, full):
+        plan = self.plain(full, "lunch", 1002, 135, title="Lentils")["plan_id"]
+        assert full.change_planned_meal(plan, grams=90)["grams"] == 90
+        moved = full.change_planned_meal(plan, day="2026-12-23", meal="dinner")
+        assert (moved["date"], moved["meal"], moved["grams"]) == ("2026-12-23", "Dinner", 90)
+        other = full.change_planned_meal(plan, food_id=1001, grams=50, title="Something else")
+        assert (other["name"], other["food_id"], other["grams"]) == ("Something else", 1001, 50)
+        assert "food_id" not in full.change_planned_meal(plan, title="Dinner out") and full._plan_foods() == {}
+        with pytest.raises(ValueError, match="only a plain food has grams"):
+            full.change_planned_meal(plan, grams=10)
+        assert full.change_planned_meal(plan, food_id=1002, grams=20)["food_id"] == 1002
+        assert "food_id" not in full.change_planned_meal(plan, tandoor_id=14) and full._plan_foods() == {}
+
+    def test_a_removed_food_is_forgotten_but_can_be_put_back(self, full):
+        plan = self.plain(full, "lunch", 1002, 135, title="Lentils")["plan_id"]
+        gone = full.remove_planned_meal(plan)
+        assert (gone["food_id"], gone["grams"]) == (1002, 135) and full._plan_foods() == {}
+
+    @pytest.mark.parametrize("bad", [{"grams": None}, {"grams": 0}, {"grams": 6000}, {"grams": 10, "tandoor_id": 14},
+                                     {"grams": 10, "retention_code": "9999"}])
+    def test_a_plain_food_is_checked_before_anything_is_planned(self, full, bad):
+        before = len(full.meal_plan()["meals"])
+        with pytest.raises(ValueError):
+            full.plan_meals([{"date": "2026-12-22", "meal": "lunch", "title": "Toast"}, {"date": "2026-12-22", "meal": "lunch", "food_id": 1002, **bad}])
+        with pytest.raises(ValueError):
+            full.plan_meals([{"date": "2026-12-22", "meal": "lunch", "title": "Toast", "grams": 5}])
+        assert len(full.meal_plan()["meals"]) == before
+
+    def test_the_whole_meal_is_logged_with_one_tap(self, full):
+        _, (dish, out, other), row = self.planned(full, {"meal": "lunch", "tandoor_id": 14}, {"meal": "lunch", "title": "Dinner out"},
+                                                  {"meal": "dinner", "tandoor_id": 14})
+        food = self.plain(full, "lunch", 1002, 135, title="Lentils")["plan_id"]
+        got = full.eat_meal("ate-000001", "Lunch")
+        assert [x["plan_id"] for x in got["logged"]] == [dish, food] and [x["plan_id"] for x in got["not_logged"]] == [out]
+        rows = row()
+        assert rows[dish]["eaten"] and rows[food]["eaten"] and not rows[out]["eaten"] and not rows[other]["eaten"]
+        assert sum(k for _, k in self.slots(full)) == pytest.approx(rows[dish]["meal_kcal"] + rows[food]["meal_kcal"], abs=2)
+        again = full.eat_meal("ate-000001", "lunch")
+        assert [x["plan_id"] for x in again["logged"]] == [dish, food] and len(self.slots(full)) == 2, "a retry"
+        assert full.eat_meal("ate-000002", "lunch")["logged"] == [] and len(self.slots(full)) == 2, "eaten already"
+        full.not_eaten_planned(food)
+        assert [x["plan_id"] for x in full.eat_meal("ate-000003", "lunch")["logged"]] == [food]
+        with pytest.raises(LookupError, match="isn't on the plan"):
+            full.eat_meal("ate-000004", "Breakfast")
+        with pytest.raises(ValueError, match="hasn't happened"):
+            full.eat_meal("ate-000004", "lunch", "2026-12-23")
+
+    def test_the_same_food_at_another_meal_is_not_the_planned_one(self, full):
+        plan = self.plain(full, "dinner", 1002, 135, title="Lentils")["plan_id"]
+        eaten = lambda: next(m for m in full.week()["meals"] if m["plan_id"] == plan)["eaten"]  # noqa: E731
+        full.log_intake("2026-12-22", "lunch", food_id=1002, grams=100)
+        assert not eaten()
+        full.log_intake("2026-12-22", "dinner", food_id=1002, grams=100)
+        assert eaten()
+
+    def test_missing_plain_foods_go_on_the_shopping_list(self, full):
+        for meal in ("lunch", "dinner"):
+            self.plain(full, meal, 1002, 135, title="Lentils")
+        self.plain(full, "lunch", 1001, 80, title="Carrots")
+        got = full.shop_for_plan(1)
+        assert got["added"] == ["Lentils"] and [(i["name"], i["amount"]) for i in got["items"]] == [("Lentils", "135 g + 135 g")]
+        assert next(m for m in full.week()["meals"] if m["name"] == "Lentils")["listed"] == 1
+
     def test_what_only_the_person_can_say_is_asked(self, full):
         _, (out,), row = self.planned(full, {"meal": "dinner", "title": "Dinner out"})
         assert full.eat_planned("ate-000001", out) == {"logged": False} and self.slots(full) == []

@@ -113,6 +113,19 @@ def test_switching_takes_their_nutrients_and_choices_along_and_back(home):
     assert store.recipes_for_tandoor([ours, 14]) == {14: [rid]} and "recipe:t14" in {p["key"] for p in store.suggestion_prefs()} and home.recipe_page(14)["recipe_id"] == rid
 
 
+def test_what_is_known_about_a_planned_meal_follows_it(home):
+    plan = next(m["plan_id"] for m in home.meal_plan(None, 7)["meals"] if m["name"] == "Toast")
+    food = {"food_id": 1002, "grams": 40.0, "name": "Toast", "day": "2026-12-22"}
+    home.store.set_food_setting("plan_foods", {str(plan): food})
+    home.mark_planned(plan)
+    move = _move(home)
+    move.switch()
+    toast = next(m for m in home.meal_plan(None, 7)["meals"] if m["name"] == "Toast")
+    assert toast["grams"] == 40 and list(home._plan_eaten()) == [str(toast["plan_id"])]
+    move.back()
+    assert list(home._plan_foods()) == [str(plan)] == list(home._plan_eaten())
+
+
 def test_it_does_not_switch_to_a_copy_that_is_not_the_same(home, monkeypatch):
     move = _move(home)
     monkeypatch.setattr(move, "compare", lambda: ["the plan: Toast isn't the same"])

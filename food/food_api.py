@@ -525,6 +525,9 @@ class PlanIn(BaseModel):
     title: str = Field("", max_length=64)
     servings: float = Field(1, gt=0, le=50)
     note: Optional[str] = Field(None, max_length=1000)
+    food_id: Optional[int] = None  # a plain food, with its grams
+    grams: Optional[float] = Field(None, gt=0, le=5000)
+    retention_code: Optional[str] = Field(None, max_length=20)
 
 
 @app.post("/api/meal-plan")
@@ -591,12 +594,16 @@ class PlanChangeIn(BaseModel):
     tandoor_id: Optional[int] = None
     title: Optional[str] = Field(None, max_length=64)
     servings: Optional[float] = Field(None, gt=0, le=50)
+    food_id: Optional[int] = None
+    grams: Optional[float] = Field(None, gt=0, le=5000)
+    retention_code: Optional[str] = Field(None, max_length=20)
 
 
 @app.patch("/api/meal-plan/{plan_id}")
 def change_plan(plan_id: int, body: PlanChangeIn) -> dict:
     return run(get_service().change_planned_meal, plan_id, day=body.date, meal=body.meal,
-               tandoor_id=body.tandoor_id, title=body.title, servings=body.servings)
+               tandoor_id=body.tandoor_id, title=body.title, servings=body.servings,
+               food_id=body.food_id, grams=body.grams, retention_code=body.retention_code)
 
 
 class PlanEatenIn(BaseModel):
@@ -612,6 +619,16 @@ def plan_eaten(plan_id: int, body: PlanEatenIn) -> dict:
 class EatPlannedIn(BaseModel):
     key: str = Field(min_length=8, max_length=50)
     day: Optional[str] = None
+
+
+class EatMealIn(EatPlannedIn):
+    meal: str = Field(min_length=1, max_length=64)
+
+
+@app.post("/api/meal-plan/eaten")
+def eat_meal(body: EatMealIn) -> dict:
+    """Every part of one planned meal at once."""
+    return run(get_service().eat_meal, body.key, body.meal, body.day)
 
 
 @app.post("/api/meal-plan/{plan_id}/eaten")

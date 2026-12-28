@@ -265,14 +265,25 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
     @mcp.tool(annotations={**READ, "openWorldHint": True})
     def list_meal_plan(start: Optional[str] = None, days: int = 7) -> dict:
         """The meals planned in Tandoor for `days` days from start (YYYY-MM-DD,
-        default today), with each meal's plan_id."""
+        default today), with each one's plan_id. Entries with the same date and
+        meal are the parts of one meal: the app shows them under one heading
+        with a combined total. A part is a recipe (tandoor_id), a plain food
+        (food_id and grams) or only a title, which counts no nutrients."""
         return call(service().meal_plan, start, days)
 
     @mcp.tool(annotations={**WRITE, "idempotentHint": True, "openWorldHint": True})
     def plan_meals(meals: list[dict]) -> list[dict]:
         """Put meals on their Tandoor plan, e.g. a whole week in one call.
         meals: [{"date": "YYYY-MM-DD", "meal": "Dinner", "tandoor_id": 14,
-        "servings": 1, "note": "..."}]. meal is one of Tandoor's meal names
+        "servings": 1, "note": "..."}, {"date": "YYYY-MM-DD", "meal": "Dinner",
+        "food_id": 169963, "grams": 135, "title": "Green beans"}]. Each part of
+        a meal is its own entry with the same date and meal. Plan a side, a
+        fruit or a drink as a plain food, never as a recipe made for it:
+        food_id from search_foods, grams as eaten (the total, so leave servings
+        out), and a short title that names the food as their pantry does,
+        without the amount. Its nutrients count, and it goes on the shopping
+        list when it's missing. retention_code works as in log_intake: only for
+        a raw food they cook, with the raw weight. meal is one of Tandoor's meal names
         (an unknown one lists them). Give tandoor_id when Tandoor has the
         recipe, else a "title" (64 characters at most); both means the
         recipe under that title, e.g. "Butter chicken (leftovers)". Safe to
@@ -284,12 +295,17 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
     @mcp.tool(annotations={**WRITE, "idempotentHint": True, "openWorldHint": True})
     def change_planned_meal(plan_id: int, date: Optional[str] = None, meal: Optional[str] = None,
                             tandoor_id: Optional[int] = None, title: Optional[str] = None,
-                            servings: Optional[float] = None, note: Optional[str] = None) -> dict:
-        """Move a planned meal (date, meal), swap its dish (tandoor_id, or a
-        title alone for a meal without a recipe), or change its servings or
-        note. Only what you give changes."""
+                            servings: Optional[float] = None, note: Optional[str] = None,
+                            food_id: Optional[int] = None, grams: Optional[float] = None,
+                            retention_code: Optional[str] = None) -> dict:
+        """Change one part of a planned meal: move it (date, meal), swap it
+        (tandoor_id, or food_id with grams for a plain food, or a title alone
+        for something without either), or change its servings or note. For a
+        plain food, grams alone changes how much. Only what you give changes,
+        and the meal's other parts stay as they are."""
         return call(service().change_planned_meal, plan_id, day=date, meal=meal,
-                    tandoor_id=tandoor_id, title=title, servings=servings, note=note)
+                    tandoor_id=tandoor_id, title=title, servings=servings, note=note,
+                    food_id=food_id, grams=grams, retention_code=retention_code)
 
     @mcp.tool(annotations={**WRITE, "idempotentHint": True})
     def mark_planned_meal_eaten(plan_id: int, eaten: bool = True, date: Optional[str] = None) -> dict:

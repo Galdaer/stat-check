@@ -72,6 +72,11 @@ def coming(meals: list[dict], needs: dict[int, list[dict]], cooked: set[int]) ->
     out: list[dict] = []
     seen: set[int] = set()
     for m in meals:
+        if m.get("food_id"):  # a plain food takes itself, and its name isn't a list of sides
+            if not m.get("eaten"):
+                out.append({"meal": m["meal"], "name": m["name"], "date": m["date"], "tandoor_id": None, "food": m["name"],
+                            "amount": f"{m['grams'] * float(m.get('servings') or 1):g} g"})
+            continue
         tid = m.get("tandoor_id")
         done = tid in cooked or tid in seen or bool(LEFTOVERS.search(f"{m['name']} {m.get('note') or ''}"))
         if tid:

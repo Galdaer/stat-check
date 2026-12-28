@@ -102,6 +102,8 @@ TANDOOR_CACHE_S = 600  # reading every recipe takes a request each
 BOUGHT_DAYS = 120
 SPOT_DAYS, SPOTS_AT_ONCE = 30, 60  # how long an aisle is believed, and how many are asked about in one go
 PLAN_EATEN_DAYS = 60  # what was eaten from the plan is remembered for this long
+PLAN_FOODS_DAYS = 120  # how long a past plan keeps what its plain foods were
+MAX_PLAN_GRAMS = 5000
 PICTURES_S = 14  # to find a page's pictures, well within the time an app waits
 PICTURE_SIDE, CHAT_PICTURE_SIDE = 1200, 800  # pixels: saved in Tandoor, shown in chat
 NUTRIENTS_NEXT = ("This recipe has no USDA nutrients yet: match its ingredients to USDA "
@@ -748,23 +750,123 @@ class NutritionService:
             raise Wrong(f"days must be 1 to {MAX_PERIOD_DAYS}")
         first = parse_day(start)
         last = first + timedelta(days=int(days) - 1)
+        foods = self._plan_foods()
         return {"start": first.isoformat(), "end": last.isoformat(),
-                "meals": list_meals(self._tandoor(), first, last)}
+                "meals": [self._with_food(m, foods) for m in list_meals(self._tandoor(), first, last)]}
+
+    # A planned meal can be a plain food: its food and grams are kept here by plan id, and the plan itself has its name.
+    def _plan_foods(self) -> dict[str, dict]:
+        return self.store.food_settings().get("plan_foods") or {}
+
+    @staticmethod
+    def _with_food(meal: dict, foods: dict[str, dict]) -> dict:
+        """The planned meal with its food, unless it was made into something else in Tandoor since."""
+        f = foods.get(str(meal["plan_id"]))
+        if not f or meal["tandoor_id"] or meal["name"] != f["name"]:
+            return meal
+        return {**meal, **{k: f[k] for k in ("food_id", "grams", "retention_code") if f.get(k) is not None}}
+
+    def _keep_plan_foods(self, changed: dict[int, Optional[dict]]) -> None:
+        with self._marking:
+            oldest = (today() - timedelta(days=PLAN_FOODS_DAYS)).isoformat()
+            foods = {k: f for k, f in self._plan_foods().items() if f["day"] >= oldest}
+            for plan_id, food in changed.items():
+                foods.pop(str(plan_id), None)
+                if food:
+                    foods[str(plan_id)] = food
+            self.store.set_food_setting("plan_foods", foods or None)
+
+    def _plan_food(self, food_id: Any, grams: Any, retention_code: Optional[str] = None) -> tuple[dict, str]:
+        """(what to keep about a planned plain food, what it's called), checked."""
+        try:
+            grams = round(float(grams), 1)
+        except (TypeError, ValueError):
+            raise Wrong("a plain food needs its grams") from None
+        if not 0 < grams <= MAX_PLAN_GRAMS:
+            raise Wrong(f"grams must be more than 0 and at most {MAX_PLAN_GRAMS}")
+        food = self.ensure_foods([int(food_id)])[int(food_id)]
+        self._retention_table([retention_code])
+        return ({"food_id": int(food_id), "grams": grams, **({"retention_code": str(retention_code)} if retention_code else {})},
+                food["description"][:64].strip())
+
+    def _plan_food_amounts(self, meals: list[dict]) -> dict[int, tuple[dict[str, float], str]]:
+        """{plan id: (nutrients in its grams, the food's own name)}, counted as logging it would."""
+        planned = [m for m in meals if m.get("food_id")]
+        foods = self._foods(sorted({int(m["food_id"]) for m in planned})) if planned else {}
+        table = self._retention_table([m.get("retention_code") for m in planned])
+        out = {}
+        for m in planned:
+            if food := foods.get(int(m["food_id"])):
+                code = m.get("retention_code")
+                cooked = cooked_foods({1: food["nutrients"]}, {1: code} if code else {}, table)[1]
+                out[m["plan_id"]] = food_totals(cooked, m["grams"]).amounts, food["description"]
+        return out
 
     def plan_meals(self, meals: list[dict]) -> list[dict]:
         from tandoor_plan import plan_meals
 
-        return plan_meals(self._tandoor(), meals)
+        wanted, foods = [], []
+        for m in meals:
+            food = None
+            if m.get("food_id") is not None:
+                if m.get("tandoor_id"):
+                    raise Wrong("give tandoor_id or food_id, not both; plan them as two parts of the meal")
+                food, name = self._plan_food(m["food_id"], m.get("grams"), m.get("retention_code"))
+                m = {**m, "title": m.get("title") or name}
+            elif m.get("grams") is not None or m.get("retention_code"):
+                raise Wrong("grams and retention_code go with a food_id")
+            wanted.append(m)
+            foods.append(food)
+        had, out = self._plan_foods(), plan_meals(self._tandoor(), wanted)
+        keep: dict[int, Optional[dict]] = {}
+        for i, (got, food) in enumerate(zip(out, foods)):
+            if food:
+                new = {**food, "name": got["name"], "day": got["date"]}
+                if got["result"] == "unchanged" and had.get(str(got["plan_id"])) != new:
+                    got = {**got, "result": "updated"}
+                keep[got["plan_id"]] = new
+                out[i] = {**got, **food}
+            else:
+                out[i] = self._with_food(got, had)
+        if keep:
+            self._keep_plan_foods(keep)
+        return out
 
-    def change_planned_meal(self, plan_id: int, **changes: Any) -> dict:
-        from tandoor_plan import change_meal
+    def change_planned_meal(self, plan_id: int, food_id: Optional[int] = None, grams: Optional[float] = None,
+                            retention_code: Optional[str] = None, **changes: Any) -> dict:
+        from tandoor_plan import change_meal, one_meal
 
-        return change_meal(self._tandoor(), plan_id, **changes)
+        changes = {k: v for k, v in changes.items() if v is not None}
+        food = None
+        if food_id is not None:
+            if changes.get("tandoor_id"):
+                raise Wrong("give tandoor_id or food_id, not both")
+            food, name = self._plan_food(food_id, grams, retention_code)
+            changes["title"] = changes.get("title") or name
+        elif grams is not None or retention_code:
+            now = self._with_food(one_meal(self._tandoor(), plan_id), self._plan_foods())
+            if not now.get("food_id") or changes.get("tandoor_id"):
+                raise Wrong("only a plain food has grams; change servings, or give a food_id with the grams")
+            food, _ = self._plan_food(now["food_id"], now["grams"] if grams is None else grams, retention_code or now.get("retention_code"))
+        got = change_meal(self._tandoor(), plan_id, **changes) if changes or not food else one_meal(self._tandoor(), plan_id)
+        had = self._plan_foods().get(str(int(plan_id)))
+        if food:
+            self._keep_plan_foods({int(plan_id): {**food, "name": got["name"], "day": got["date"]}})
+        elif had and (changes.get("tandoor_id") or changes.get("title")):
+            self._keep_plan_foods({int(plan_id): None})  # it's another dish now
+        elif had and had["day"] != got["date"]:
+            self._keep_plan_foods({int(plan_id): {**had, "day": got["date"]}})
+        return self._with_food(got, self._plan_foods())
 
     def remove_planned_meal(self, plan_id: int) -> dict:
         from tandoor_plan import remove_meal
 
-        return remove_meal(self._tandoor(), plan_id)
+        got = remove_meal(self._tandoor(), plan_id)
+        if str(int(plan_id)) in (foods := self._plan_foods()):
+            if got["removed"]:
+                got = self._with_food(got, foods)
+            self._keep_plan_foods({int(plan_id): None})
+        return got
 
     def pantry(self, query: str = "", location: str = "", use_by_days: Optional[int] = None,
                include_used_up: bool = False) -> dict:
@@ -885,14 +987,17 @@ class NutritionService:
         for m, _ in now:
             mine = self.store.recipes_for_tandoor([m["tandoor_id"]]) if m["tandoor_id"] else {}
             own_of[m["plan_id"]] = self._own_recipe(max(mine[m["tandoor_id"]])) if mine else None
+        plain = self._plan_food_amounts([m for m, _ in now])
         done = home.eaten_as([m for m, _ in now], logged, self._plan_eaten(),
-                             lambda m: [n for n in (m["name"], (own_of[m["plan_id"]] or {}).get("name")) if n])
+                             lambda m: [n for n in (m["name"], (own_of[m["plan_id"]] or {}).get("name"), plain.get(m["plan_id"], ({}, ""))[1]) if n])
         for (m, share), had in zip(now, done):
             if had is not None:
                 continue
             own = own_of[m["plan_id"]]
             amounts = share.get("amounts") or ({k: v * share["eat"] for k, v in own["amounts"].items()} if own else None)
-            if own is None and not m["tandoor_id"] and (eggs := EGGS.fullmatch(m["name"].strip())):
+            if m["plan_id"] in plain:
+                amounts = {k: v * share["eat"] for k, v in plain[m["plan_id"]][0].items()}
+            elif own is None and not m["tandoor_id"] and (eggs := EGGS.fullmatch(m["name"].strip())):
                 food = self._foods([BOILED_EGG]).get(BOILED_EGG)
                 amounts = food_totals(food["nutrients"], int(eggs[1]) * EGG_G).amounts if food else None
             out.append({"meal": m["meal"], "name": m["name"], "key": own and own["key"], "amounts": amounts})
@@ -927,6 +1032,36 @@ class NutritionService:
         m = next((m for m in self.week(on.isoformat())["meals"] if m["plan_id"] == int(plan_id) and m["date"] == on.isoformat()), None)
         if m is None:
             raise Missing("That meal isn't on the plan for that day anymore")
+        return self._eat(key, m, on)
+
+    def eat_meal(self, key: str, meal: str, day: Optional[str] = None) -> dict:
+        """Log every part of a planned meal that isn't eaten yet. A part that can't be logged as it was planned is
+        named in not_logged, and doesn't stop the others. key works as in log_items."""
+        on = parse_day(day)
+        if on > today():
+            raise Wrong("that day hasn't happened yet")
+        parts = [m for m in self.week(on.isoformat())["meals"]
+                 if m["date"] == on.isoformat() and m["meal"].casefold() == meal.strip().casefold()]
+        if not parts:
+            raise Missing("That meal isn't on the plan for that day anymore")
+        out: dict[str, Any] = {"meal": parts[0]["meal"], "eaten_on": on.isoformat(), "logged": [], "not_logged": []}
+        for m in parts:
+            its = f"{key}:{m['plan_id']}"
+            if m["eaten"] and self.store.intake_by_key(f"{its}:0") is None:
+                continue
+            try:
+                got = self._eat(its, m, on)
+            except (Wrong, Missing) as e:
+                log.warning("a planned part wasn't logged: %s", type(e).__name__)
+                got = {"logged": False}
+            if got["logged"]:
+                out["logged"].append({"plan_id": m["plan_id"], "name": m["name"], "left": got["left"]})
+            else:
+                out["not_logged"].append({"plan_id": m["plan_id"], "name": m["name"]})
+        return out
+
+    def _eat(self, key: str, m: dict, on: date) -> dict:
+        plan_id = m["plan_id"]
         if self.store.intake_by_key(f"{key}:0") is None and m["eaten"] and m["logged_kcal"] is not None:
             raise Wrong("It's in your log already")
         meal, made = m["meal"].strip().casefold(), None
@@ -941,6 +1076,8 @@ class NutritionService:
             portions = float(m["cooks"] or m["eat"])
             made = self.record_batch(m["recipe_id"], portions, on.isoformat(), portions / float(m["makes"]), client_key=f"{key}:cooked")["batch_id"]
             item = {"batch_id": made, "portions": float(m["eat"])}
+        elif m.get("food_id"):
+            item = {"food_id": m["food_id"], "grams": round(m["grams"] * float(m["eat"]), 1), "retention_code": m.get("retention_code")}
         elif eggs := EGGS.fullmatch(m["name"].strip()):
             item = {"food_id": BOILED_EGG, "grams": int(eggs[1]) * EGG_G * float(m["servings"] or 1)}
         else:
@@ -1654,15 +1791,19 @@ class NutritionService:
         totals, entries = self._day_totals(d, d)
         logged, meals, seen = list(entries.get(d, [])), [], set()
         marks, called = self._plan_eaten(), {}
+        plain = self._plan_food_amounts(plan["meals"])
         for m, share in zip(plan["meals"], self._portions(plan["meals"])):
             tid = m["tandoor_id"]
             recipe, got, mine = own.get(tid), amounts.get(tid), [int(r) for r in linked.get(tid) or []]
             if tid is None and m["name"].casefold() in named:
                 recipe = self.store.get_recipe(int(named[m["name"].casefold()]["recipe_id"]))
                 got, mine = self._per_serving(recipe).amounts, [int(recipe["id"])]
+            if m.get("food_id"):
+                recipe, got, mine = None, plain.get(m["plan_id"], (None, ""))[0], []
             cooked = sum(left.get(r, 0) for r in mine)
-            names = [n for n in (m["name"], recipe and recipe["name"]) if n]
-            have = on_hand([n["food"] for n in needs[tid]], stock["items"]) if tid in needs else None
+            names = [n for n in (m["name"], recipe and recipe["name"], plain.get(m["plan_id"], ({}, ""))[1]) if n]
+            takes = [m["name"]] if m.get("food_id") else [n["food"] for n in needs[tid]] if tid in needs else None
+            have = None if takes is None else on_hand(takes, stock["items"])
             short = [] if cooked or tid in seen or not have else have["missing"]
             listed = [n for n in short if home.on_the_list(n, buying)]
             b = oldest.get(next((r for r in mine if r in batch), 0))

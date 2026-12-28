@@ -225,6 +225,10 @@ def change_meal(client, plan_id: int, day: Optional[str] = None, meal: Optional[
     return _show_meal(_save_meal(client, entry, changes))
 
 
+def one_meal(client, plan_id: int) -> dict:
+    return _show_meal(_get(client, f"meal-plan/{int(plan_id)}/", f"planned meal with id {plan_id}"))
+
+
 def remove_meal(client, plan_id: int) -> dict:
     path = f"meal-plan/{int(plan_id)}/"
     try:
