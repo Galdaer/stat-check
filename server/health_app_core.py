@@ -251,7 +251,8 @@ def readiness_screen(stat: Callable, now: datetime) -> dict:
     """This morning's score, what it's made of, and every morning's score lately."""
     return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), **together(
         readiness=lambda: stat("GET", "/health-readiness", {}, None),
-        history=lambda: stat("GET", "/health-readiness-history", {"days": 90}, None))}
+        history=lambda: stat("GET", "/health-readiness-history", {"days": 90}, None),
+        signs=lambda: stat("GET", "/health-baseline-deviation", {}, None))}
 
 
 def battery_screen(stat: Callable, now: datetime) -> dict:
@@ -561,6 +562,21 @@ def log_screen(stat: Callable, food: Callable, now: datetime) -> dict:
 HEART_DAYS = 90
 
 
+def _nights(stat: Callable, name: str, today: str) -> dict:
+    points = points_of(stat, name, HEART_DAYS)
+    latest = points[-1] if points else None
+    return {"points": points, "latest": latest, "is_today": latest is not None and latest["date"] == today,
+            "range": normal_range(points, latest["date"] if latest else today)}
+
+
+def breathing_screen(stat: Callable, now: datetime) -> dict:
+    """Breathing rate and blood oxygen, each averaged over the night, and VO2 max from a watch that estimates it."""
+    today = now.date().isoformat()
+    return {"today": today, "loaded_at": now.isoformat(), **together(
+        breaths=lambda: _nights(stat, "averageRespirationValue", today), oxygen=lambda: _nights(stat, "averageSpO2Value", today),
+        vo2=lambda: {"points": points_of(stat, "VO2_max_value", 365)})}
+
+
 def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
     """Everything about the heart in one place: the watch's nights, the chest
     strap's mornings, blood pressure and what the scale said."""
@@ -568,11 +584,11 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
 
     def nightly(metric: str) -> dict:
         name = name_of(stat, metric)
-        points = points_of(stat, name, HEART_DAYS)
-        latest = points[-1] if points else None
-        return {"points": points, "latest": latest, "is_today": latest is not None and latest["date"] == today,
-                "range": normal_range(points, latest["date"] if latest else today),
+        return {**_nights(stat, name, today),
                 "trend": block(lambda: stat("GET", "/health-trend", {"metric": name, "period_days": 28}, None))}
+
+    def last_night(name: str) -> dict:
+        return {k: v for k, v in _nights(stat, name, today).items() if k != "points"}
 
     def mornings() -> dict:
         got = stat("GET", "/health-morning-hrv", {"days": HEART_DAYS}, None)
@@ -601,6 +617,7 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
 
     return {"today": today, "loaded_at": now.isoformat(), **together(
         stress=lambda: stat("GET", "/health-stress", {"days": 1}, None)["now"],
+        breaths=lambda: last_night("averageRespirationValue"), oxygen=lambda: last_night("averageSpO2Value"),
         rhr=lambda: nightly("rhr"), hrv=lambda: nightly("hrv"), mornings=mornings, pressure=pressure, scale=scale,
         workouts=lambda: stat("GET", "/health-workouts", {
             "days": 30, "strap_name": block(lambda: food("GET", "/api/settings", None, None)).get("strap_name")}, None)["workouts"])}

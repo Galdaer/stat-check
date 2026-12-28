@@ -112,6 +112,10 @@ RHR_DEVIATION_BASELINE_GAP_DAYS = 14
 RHR_DEVIATION_PERSISTENCE_DAYS = 2
 RHR_DEVIATION_RHR_Z_THRESHOLD = 1.5
 RHR_DEVIATION_CORROBORATING_Z = 1.0
+# Breathing 3 or more a minute above the usual, on at least one night: 36% of people with COVID-19 symptoms
+# had that in the week around their start (Natarajan et al. 2021, npj Digital Medicine, 10.1038/s41746-021-00493-6).
+# So most illness is missed, and it's reported beside `flagged`, never as part of it.
+RESPIRATION_RISE = 3.0
 
 
 def _gapped_baseline(points: list[DailyPoint], first_recent_date: str) -> list[float]:
@@ -121,6 +125,14 @@ def _gapped_baseline(points: list[DailyPoint], first_recent_date: str) -> list[f
     end = first - timedelta(days=RHR_DEVIATION_BASELINE_GAP_DAYS)  # exclusive
     start = end - timedelta(days=RHR_DEVIATION_BASELINE_DAYS)
     return [p.value for p in points if start <= datetime.strptime(p.date, "%Y-%m-%d").date() < end]
+
+
+def _respiration_rise(recent_dates: list[str], days: int) -> Optional[float]:
+    """The most a recent night's breathing rate was above its own gapped baseline, in breaths a minute."""
+    points = data.query_daily("averageRespirationValue", MEASUREMENT_BY_METRIC["averageRespirationValue"], days)
+    baseline = _gapped_baseline(points, recent_dates[0])
+    recent = [p.value for p in points if p.date in set(recent_dates)]
+    return round(max(recent) - sum(baseline) / len(baseline), 1) if len(baseline) >= 7 and recent else None
 
 
 def _corroborating(metric: str, recent_dates: list[str], days: int, direction: int) -> Optional[bool]:
@@ -154,6 +166,8 @@ class BaselineDeviationResponse(BaseModel):
     steps_drop_corroborating: Optional[bool] = None
     sleep_score_drop_corroborating: Optional[bool] = None
     skin_temperature_corroborating: Optional[bool] = None
+    respiration_rise: Optional[float] = None  # breaths a minute above baseline, on the highest recent night
+    respiration_flagged: bool = False
     baseline_start: Optional[str] = None
     baseline_end: Optional[str] = None
     note: str
@@ -170,7 +184,9 @@ def get_health_baseline_deviation():
     When flagged, respiration (up), skin temperature (up), steps (down) and sleep score (down) are
     each reported as corroborating if any recent day is >= 1 SD from its own
     gapped baseline in that direction - context only, they don't change
-    `flagged`. Detailed rationale: consecutive days - see the module comment above for why persistence
+    `flagged`. respiration_flagged says breathing was 3 or more a minute
+    above its own baseline on a recent night, whatever the heart rate did.
+    Detailed rationale: consecutive days - see the module comment above for why persistence
     (not a single elevated day) is the key signal, per the cited DETECT
     study methodology. Only the ELEVATED direction is checked. Descriptive
     only: a deviation from your own baseline, not a diagnosis. 404s if there isn't enough data to
@@ -233,6 +249,7 @@ def get_health_baseline_deviation():
         steps_drop_corroborating = _corroborating("totalSteps", recent_dates, total_days_needed, -1)
         sleep_score_drop_corroborating = _corroborating("sleepScore", recent_dates, total_days_needed, -1)
 
+    rise = _respiration_rise(recent_dates, total_days_needed)
     if flagged:
         note = (
             f"Resting heart rate has been elevated ({RHR_DEVIATION_RHR_Z_THRESHOLD}+ SD above "
@@ -252,6 +269,8 @@ def get_health_baseline_deviation():
             note += " Over the same days " + ", ".join(also) + ", which corroborates the signal."
     else:
         note = "No sustained resting heart rate elevation detected."
+    if rise is not None and rise >= RESPIRATION_RISE:
+        note += f" Breathing overnight was up to {rise} a minute above its own baseline."
 
     return BaselineDeviationResponse(
         flagged=flagged,
@@ -266,6 +285,8 @@ def get_health_baseline_deviation():
         steps_drop_corroborating=steps_drop_corroborating,
         sleep_score_drop_corroborating=sleep_score_drop_corroborating,
         skin_temperature_corroborating=skin_temperature_corroborating,
+        respiration_rise=rise,
+        respiration_flagged=rise is not None and rise >= RESPIRATION_RISE,
         baseline_start=str(baseline_start_date),
         baseline_end=str(baseline_end_date),
         note=note,

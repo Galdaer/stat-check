@@ -127,6 +127,11 @@ def stress() -> dict:
     return core.stress_screen(stat, now())
 
 
+@app.get("/api/breathing")
+def breathing() -> dict:
+    return core.breathing_screen(stat, now())
+
+
 @app.get("/api/trends")
 def trends(metric: Literal["hrv", "rhr", "sleep", "steps"] = "hrv", period: int = 28) -> dict:
     if period not in core.PERIODS:

@@ -430,6 +430,27 @@ class TestBaselineDeviationGappedBaseline:
         assert r.baseline_days == 28
 
 
+class TestFasterBreathing:
+    @pytest.mark.parametrize("night,rise,flagged", [(16.0, 3.0, True), (15.8, 2.8, False), (12.0, -1.0, False)])
+    def test_counts_by_itself(self, monkeypatch, night, rise, flagged):
+        dates = _recent_dates(44)
+        by = {"restingHeartRate": [50.0 + (i % 3) for i in range(44)], "averageRespirationValue": [13.0] * 43 + [night]}
+        by["averageRespirationValue"][42] = min(night, 13.0)
+        monkeypatch.setattr(api.data, "query_daily", lambda m, meas, days, offset_days=0: _points(list(zip(dates, by[m]))) if m in by else [])
+        r = api.get_health_baseline_deviation()
+        assert r.flagged is False and r.respiration_flagged is flagged
+        assert r.respiration_rise == (rise if rise > 0 else 0.0 if min(night, 13.0) == 13.0 else -1.0)
+        assert ("Breathing overnight" in r.note) is flagged
+
+    def test_needs_a_week_to_compare_with(self, monkeypatch):
+        dates = _recent_dates(44)
+        rhr = _points([(d, 50.0 + (i % 3)) for i, d in enumerate(dates)])
+        few = _points([(d, 13.0) for d in dates[20:26]] + [(d, 18.0) for d in dates[-2:]])
+        monkeypatch.setattr(api.data, "query_daily", lambda m, meas, days, offset_days=0: rhr if m == "restingHeartRate" else few)
+        r = api.get_health_baseline_deviation()
+        assert r.respiration_rise is None and r.respiration_flagged is False
+
+
 class TestSkinTemperature:
     def _with(self, monkeypatch, rhr_end, skin_end):
         dates = _recent_dates(44)

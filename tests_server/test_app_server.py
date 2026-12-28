@@ -498,6 +498,20 @@ class TestHeart:
         assert got["pressure"]["latest"] is None and got["mornings"]["week_ms"] is None and got["scale"]["parts"] == []
 
 
+def test_the_breathing_page():
+    asked = {}
+
+    def stat(method, path, params, body):
+        asked[params["metric"]] = params["days"]
+        if params["metric"] == "VO2_max_value":
+            raise core.Upstream(404, "none")
+        return {"points": _points([12, 13, 12, 13, 12, 13, 12, 16])}
+    got = core.breathing_screen(stat, NOW)
+    assert got["breaths"]["latest"]["value"] == 16 and got["breaths"]["range"]["n"] == 7 and got["breaths"]["range"]["high"] < 14
+    assert got["oxygen"]["points"] and "error" in got["vo2"]
+    assert asked == {"averageRespirationValue": 90, "averageSpO2Value": 90, "VO2_max_value": 365}
+
+
 def test_the_sleep_page_says_how_long_he_sleeps(monkeypatch):
     nights = [{"date": "2026-12-20", "deep": 3600, "rem": 3600, "light": 18000}, {"date": "2026-12-21", "deep": 3600, "rem": 3600, "light": 14400}]
     monkeypatch.setattr(core, "sleep_stages", lambda stat, days, start: nights)
