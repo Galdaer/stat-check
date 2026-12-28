@@ -587,6 +587,16 @@ def change_plan(plan_id: int, body: PlanChangeIn) -> dict:
                tandoor_id=body.tandoor_id, title=body.title, servings=body.servings)
 
 
+class PlanEatenIn(BaseModel):
+    eaten: bool = True
+    day: Optional[str] = None
+
+
+@app.put("/api/meal-plan/{plan_id}/eaten")
+def plan_eaten(plan_id: int, body: PlanEatenIn) -> dict:
+    return run(get_service().mark_planned, plan_id, body.eaten, body.day)
+
+
 @app.delete("/api/meal-plan/{plan_id}")
 def remove_plan(plan_id: int) -> dict:
     return run(get_service().remove_planned_meal, plan_id)
@@ -1193,6 +1203,7 @@ class ItemsIn(BaseModel):
     eaten_on: Optional[str] = None
     meal: Optional[Literal["breakfast", "lunch", "dinner", "snack", "drink"]] = None
     confirmed: bool = False
+    plan_id: Optional[int] = None  # the planned meal that this is
 
 
 @app.post("/api/intake/items")
@@ -1200,7 +1211,7 @@ def log_items(body: ItemsIn) -> dict:
     """Log foods from the app. {"logged": false, "question"} means an amount
     looks wrong and nothing was saved; send it again with confirmed=true."""
     return run(get_service().log_items, body.key, [i.model_dump() for i in body.items],
-               body.eaten_on, body.meal, body.confirmed)
+               body.eaten_on, body.meal, body.confirmed, body.plan_id)
 
 
 @app.get("/api/recent")

@@ -321,6 +321,7 @@ class EatenIn(BaseModel):
     eaten_on: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     meal: Optional[Literal["breakfast", "lunch", "dinner", "snack", "drink"]] = None
     confirmed: bool = False
+    plan_id: Optional[int] = Field(None, ge=1)  # the planned meal that this is
 
 
 @app.post("/api/eaten")
@@ -758,6 +759,17 @@ def plan_many(body: PlansIn) -> dict:
 @app.patch("/api/plan/{plan_id}")
 def change_plan(plan_id: int, body: PlanChangeIn) -> dict:
     return change(food, "PATCH", f"/api/meal-plan/{plan_id}", None, body.model_dump(exclude_none=True))
+
+
+class PlanEatenIn(BaseModel):
+    """That a planned meal was eaten, when what it was is in the log already."""
+    eaten: bool = True
+    day: Optional[Day] = None
+
+
+@app.put("/api/plan/{plan_id}/eaten")
+def plan_eaten(plan_id: int, body: PlanEatenIn) -> dict:
+    return change(food, "PUT", f"/api/meal-plan/{plan_id}/eaten", None, body.model_dump())
 
 
 @app.delete("/api/plan/{plan_id}")

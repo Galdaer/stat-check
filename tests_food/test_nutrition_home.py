@@ -299,12 +299,12 @@ class TestWeek:
         lunch, stew = [m for m in week["meals"] if m["date"] == "2026-12-22"]
         assert lunch["meal_kcal"] == lunch["logged_kcal"] == sum(e["kcal"] for e in day["entries"] if e["meal"] == "lunch")
         assert week["eaten_kcal"] == pytest.approx(sum(e["kcal"] for e in day["entries"]), abs=2)
-        assert stew["eaten"] and stew["logged_kcal"] is None and "entry" not in lunch  # only the note says so
+        assert stew["eaten"] and stew["logged_kcal"] is None and "entries" not in lunch  # only the note says so
 
     def test_two_dishes_at_one_meal_are_not_counted_twice(self):
         entry = lambda kcal: {"meal": "dinner", "kcal": kcal, "amounts": {"protein_g": 1}}  # noqa: E731
-        meals = [{"meal": "Dinner", "eaten": True, "entry": entry(300), "kcal": 9}, {"meal": "Dinner", "eaten": True, "entry": entry(200), "kcal": None},
-                 {"meal": "Lunch", "eaten": False, "entry": None, "kcal": 7}]
+        meals = [{"meal": "Dinner", "eaten": True, "entries": [entry(300)], "kcal": 9}, {"meal": "Dinner", "eaten": True, "entries": [entry(200)], "kcal": None},
+                 {"meal": "Lunch", "eaten": False, "entries": None, "kcal": 7}]
         home.count_what_was_eaten(meals, [entry(50)])
         assert [m.get("logged_kcal") for m in meals] == [350, 200, None] and meals[1]["kcal"] == 200
 

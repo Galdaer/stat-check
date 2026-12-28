@@ -253,20 +253,41 @@ def take_logged(logged: list[dict], meal: str, names: list[str], loose: bool = F
     return hits[0]
 
 
+def eaten_as(meals: list[dict], logged: list[dict], marks: dict, names: Callable[[dict], list[str]]) -> list[Optional[list[dict]]]:
+    """For each planned meal: the log entries that are it, taken out of `logged`, or None when it's still to come.
+    An empty list is a meal said to be eaten that nothing in the log was tied to. What was logged for a meal
+    (`marks`) goes to that meal first, however it's called; the rest is found by name."""
+    tied = {str(m["plan_id"]): mark for m in meals if (mark := marks.get(str(m["plan_id"]))) and mark["day"] == m["date"]}
+    ids = {i: plan for plan, mark in tied.items() for i in mark["entries"]}
+    mine: dict[str, list[dict]] = {}
+    for e in [e for e in logged if e.get("entry_id") in ids]:
+        logged.remove(e)
+        mine.setdefault(ids[e["entry_id"]], []).append(e)
+    out: list[Optional[list[dict]]] = []
+    for m in meals:
+        plan = str(m["plan_id"])
+        if plan in mine or (plan in tied and not tied[plan]["entries"]):
+            out.append(mine.get(plan, []))
+        elif entry := take_logged(logged, m["meal"], names(m), not m["tandoor_id"]):
+            out.append([entry])
+        else:
+            out.append([] if (m.get("note") or "").casefold().startswith("eaten") else None)
+    return out
+
+
 def count_what_was_eaten(meals: list[dict], logged: list[dict]) -> None:
     """Give each eaten meal the numbers that were logged for it, in place of
     the plan's, so every screen adds up to the same day. Each meal has its own
-    entry; whatever else was logged at that meal (`logged`: a banana, the rice)
+    entries; whatever else was logged at that meal (`logged`: a banana, the rice)
     goes to the first one. logged_kcal is None when a note says it was eaten
     but the log has nothing."""
     rest = list(logged)
     for m in meals:
-        entry = m.pop("entry", None)
+        own = m.pop("entries", None) or []
         if not m["eaten"]:
             continue
         slot = m["meal"].casefold()
-        mine = [entry] if entry else []
-        mine += [e for e in rest if (e.get("meal") or "").casefold() == slot]
+        mine = own + [e for e in rest if (e.get("meal") or "").casefold() == slot]
         rest = [e for e in rest if (e.get("meal") or "").casefold() != slot]
         m["logged_kcal"] = sum(e["kcal"] for e in mine) if mine else None
         if mine:

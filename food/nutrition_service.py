@@ -20,7 +20,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 from zoneinfo import ZoneInfo
 
 import nutrition_butler as butler
@@ -98,6 +98,7 @@ LABEL_KEYS = {"energy_kcal", "fat_g", "sat_fat_g", "sodium_mg", "carbs_g", "fibe
               "protein_g"}
 READINGS_S = 30  # one page asks for the scale and the watch several times; a new weigh-in should show at once
 TANDOOR_CACHE_S = 600  # reading every recipe takes a request each
+PLAN_EATEN_DAYS = 60  # what was eaten from the plan is remembered for this long
 PICTURES_S = 14  # to find a page's pictures, well within the time an app waits
 PICTURE_SIDE, CHAT_PICTURE_SIDE = 1200, 800  # pixels: saved in Tandoor, shown in chat
 NUTRIENTS_NEXT = ("This recipe has no USDA nutrients yet: match its ingredients to USDA "
@@ -178,6 +179,7 @@ class NutritionService:
         self._tandoor_lock = threading.Lock()  # one reading of the recipes at a time
         self._tandoor_edits = 0  # so a reading begun before a change isn't kept
         self._photos: dict[str, tuple[bytes, str]] = {}
+        self._marking = threading.Lock()
 
     # cooking losses -------------------------------------------------------
     def load_retention(self, force: bool = False) -> dict:
@@ -872,20 +874,40 @@ class NutritionService:
         would add. amounts is None when that isn't known. Needs Tandoor."""
         logged, out = list(eaten), []
         week = self.meal_plan(d.isoformat(), home.PLAN_DAYS)["meals"]
-        for m, share in zip(week, self._portions(week)):
-            if m["date"] != d.isoformat():
-                continue
+        now = [(m, share) for m, share in zip(week, self._portions(week)) if m["date"] == d.isoformat()]
+        own_of = {}
+        for m, _ in now:
             mine = self.store.recipes_for_tandoor([m["tandoor_id"]]) if m["tandoor_id"] else {}
-            own = self._own_recipe(max(mine[m["tandoor_id"]])) if mine else None
-            if home.take_logged(logged, m["meal"], [n for n in (m["name"], own and own["name"]) if n],
-                                not m["tandoor_id"]):
+            own_of[m["plan_id"]] = self._own_recipe(max(mine[m["tandoor_id"]])) if mine else None
+        done = home.eaten_as([m for m, _ in now], logged, self._plan_eaten(),
+                             lambda m: [n for n in (m["name"], (own_of[m["plan_id"]] or {}).get("name")) if n])
+        for (m, share), had in zip(now, done):
+            if had is not None:
                 continue
+            own = own_of[m["plan_id"]]
             amounts = share.get("amounts") or ({k: v * share["eat"] for k, v in own["amounts"].items()} if own else None)
             if own is None and not m["tandoor_id"] and (eggs := EGGS.fullmatch(m["name"].strip())):
                 food = self._foods([BOILED_EGG]).get(BOILED_EGG)
                 amounts = food_totals(food["nutrients"], int(eggs[1]) * EGG_G).amounts if food else None
             out.append({"meal": m["meal"], "name": m["name"], "key": own and own["key"], "amounts": amounts})
         return out
+
+    def _plan_eaten(self) -> dict[str, dict]:
+        """{plan id: {"day", "entries"}} for planned meals that were said to be eaten, with what was logged for them."""
+        return self.store.food_settings().get("plan_eaten") or {}
+
+    def mark_planned(self, plan_id: int, eaten: bool = True, day: Optional[str] = None, entries: Iterable[int] = ()) -> dict:
+        """Say that a planned meal was eaten, with any log entries that are it, or that it wasn't after all.
+        More entries for the same meal are added to it. Nothing is logged by this."""
+        on, new = parse_day(day).isoformat(), {int(e) for e in entries}
+        with self._marking:
+            oldest = (today() - timedelta(days=PLAN_EATEN_DAYS)).isoformat()
+            marks = {k: m for k, m in self._plan_eaten().items() if m["day"] >= oldest}
+            old = marks.pop(str(int(plan_id)), None)
+            if eaten:
+                marks[str(int(plan_id))] = {"day": on, "entries": sorted(new | set(old["entries"] if old and old["day"] == on else ()))}
+            self.store.set_food_setting("plan_eaten", marks or None)
+        return {"plan_id": int(plan_id), "eaten": eaten}
 
     def _planned_today(self, eaten: list[dict]) -> Optional[dict]:
         """What today's meals still to come should add, for the apps' bars.
@@ -1578,6 +1600,7 @@ class NutritionService:
             named[b["recipe_name"].casefold()] = b
         totals, entries = self._day_totals(d, d)
         logged, meals, seen = list(entries.get(d, [])), [], set()
+        marks, called = self._plan_eaten(), {}
         for m, share in zip(plan["meals"], self._portions(plan["meals"])):
             tid = m["tandoor_id"]
             recipe, got, mine = own.get(tid), amounts.get(tid), [int(r) for r in linked.get(tid) or []]
@@ -1590,9 +1613,9 @@ class NutritionService:
             b = oldest.get(next((r for r in mine if r in batch), 0))
             # Servings in one portion of what's in the fridge: 12 muffins stored as 6 pairs are 2.
             size = float(b["scale"]) * float(recipe["servings"]) / float(b["portions"]) if b and recipe else 1.0
-            entry = home.take_logged(logged, m["meal"], names, not tid) if m["date"] == d.isoformat() else None
+            called[m["plan_id"]] = names
             adds = share.get("amounts") or (got and {k: v * share["eat"] for k, v in got.items()})
-            meals.append({**m, "entry": entry, "eat": share["eat"], "cooks": share["cooks"],
+            meals.append({**m, "eat": share["eat"], "cooks": share["cooks"],
                           "meal_kcal": adds and round(adds.get("energy_kcal", 0)),
                           "meal_protein_g": adds and round(adds.get("protein_g", 0)),
                           "log_portions": round(share.get("log", share["eat"] / size), 2),
@@ -1605,12 +1628,14 @@ class NutritionService:
                           "batch_id": next((batch[r] for r in mine if r in batch), None),
                           "again": tid in seen and not cooked,
                           "missing": None if cooked or tid in seen or not have else labels(have["missing"]),
-                          "eaten": bool(entry) or (m["date"] == d.isoformat()
-                                                   and (m.get("note") or "").casefold().startswith("eaten"))})
+                          "eaten": False, "marked": (marks.get(str(m["plan_id"])) or {}).get("day") == m["date"]})
             if amounts_too:
                 meals[-1]["amounts"] = adds or {}
             seen.add(tid)
             seen.discard(None)
+        now = [m for m in meals if m["date"] == d.isoformat()]
+        for m, had in zip(now, home.eaten_as(now, logged, marks, lambda m: called[m["plan_id"]])):
+            m.update(eaten=had is not None, entries=had)
         home.count_what_was_eaten(meals, logged)
         return {"start": plan["start"], "end": plan["end"], "today": d.isoformat(), "meals": meals,
                 "eaten_kcal": round(totals.get(d, Totals()).amounts.get("energy_kcal", 0)),
@@ -1979,7 +2004,7 @@ class NutritionService:
                    food_id: Optional[int] = None, grams: Optional[float] = None,
                    servings: Optional[float] = None, note: Optional[str] = None,
                    retention_code: Optional[str] = None, confirmed: bool = False,
-                   client_key: Optional[str] = None) -> dict:
+                   client_key: Optional[str] = None, plan_id: Optional[int] = None) -> dict:
         """An amount that looks wrong isn't saved: the answer is then
         {"logged": False, "question"}, and confirmed=True saves it as it is."""
         day = parse_day(eaten_on)
@@ -2027,6 +2052,8 @@ class NutritionService:
             if code:
                 what["cooking"] = table[code]["description"]
         influx = self.sync_days([day])
+        if plan_id is not None:
+            self.mark_planned(plan_id, day=day.isoformat(), entries=[entry_id])
         return {"logged": True, "entry_id": entry_id, "eaten_on": day.isoformat(), "meal": meal, **what,
                 "this_entry": self._summary(totals), "influx_written": influx}
 
@@ -2079,9 +2106,10 @@ class NutritionService:
         return recent(self._helpings())
 
     def log_items(self, key: str, items: list[dict], eaten_on: Optional[str] = None,
-                  meal: Optional[str] = None, confirmed: bool = False) -> dict:
+                  meal: Optional[str] = None, confirmed: bool = False, plan_id: Optional[int] = None) -> dict:
         """Log one or more foods as the phone sends them. key is the phone's
-        own id for this tap: the same key again changes nothing."""
+        own id for this tap: the same key again changes nothing. plan_id is
+        the planned meal that this is."""
         day = parse_day(eaten_on)
         if day > today():
             raise Wrong("that day hasn't happened yet")
@@ -2097,6 +2125,8 @@ class NutritionService:
         ids = [had if had is not None else
                self.log_intake(day.isoformat(), meal, confirmed=True, client_key=f"{key}:{n}", **w)["entry_id"]
                for n, (had, w) in enumerate(zip(done, want))]
+        if plan_id is not None:
+            self.mark_planned(plan_id, day=day.isoformat(), entries=ids)
         return {"logged": True, "entry_ids": ids, "eaten_on": day.isoformat(), "meal": meal}
 
     def _question(self, batch_id: Optional[int] = None, portions: Optional[float] = None,

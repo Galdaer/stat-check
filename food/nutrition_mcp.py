@@ -291,6 +291,13 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
         return call(service().change_planned_meal, plan_id, day=date, meal=meal,
                     tandoor_id=tandoor_id, title=title, servings=servings, note=note)
 
+    @mcp.tool(annotations={**WRITE, "idempotentHint": True})
+    def mark_planned_meal_eaten(plan_id: int, eaten: bool = True, date: Optional[str] = None) -> dict:
+        """Mark a planned meal as eaten when its food is in the log already,
+        or eaten=false to take that back. date is the day it's planned for,
+        default today. It logs no food."""
+        return call(service().mark_planned, plan_id, eaten, date)
+
     @mcp.tool(annotations={**WRITE, "destructiveHint": True, "idempotentHint": True,
                            "openWorldHint": True})
     def remove_planned_meal(plan_id: int) -> dict:
@@ -394,18 +401,21 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
                    batch_id: Optional[int] = None, portions: Optional[float] = None,
                    food_id: Optional[int] = None, grams: Optional[float] = None,
                    servings: Optional[float] = None, note: Optional[str] = None,
-                   retention_code: Optional[str] = None, confirmed: bool = False) -> dict:
+                   retention_code: Optional[str] = None, confirmed: bool = False,
+                   plan_id: Optional[int] = None) -> dict:
         """Log what they ate. Either batch_id + portions (from a recorded
         batch), or food_id + grams, or food_id + servings (uses the food's
         first portion size; right for custom supplements). For a raw food they
         cooked themselves, retention_code applies cooking losses (grams are the
         raw weight). eaten_on is YYYY-MM-DD, default today; meal is free text.
+        For a meal on their plan, give its plan_id from list_meal_plan with
+        every food in it. Otherwise their app may show it as still to come.
         Returns entry_id (for undo), this entry's nutrients and portions left.
         If "logged" is false, the amount looks wrong and nothing was saved:
         ask them the question, and only if they say it's right call again with
         confirmed=true."""
         return call(service().log_intake, eaten_on, meal, batch_id, portions, food_id, grams,
-                    servings, note, retention_code, confirmed)
+                    servings, note, retention_code, confirmed, None, plan_id)
 
     @mcp.tool(annotations={**WRITE, "idempotentHint": True})
     def finish_day(date: str, finished: bool = True) -> dict:

@@ -296,9 +296,11 @@ class TestPlanned:
 
     def plan(self, svc, monkeypatch, *meals):  # noqa: F811
         monkeypatch.setattr(service_module, "today", lambda: TUE)
-        monkeypatch.setattr(svc, "meal_plan", lambda *a: {"meals": [
-            {"date": TUE.isoformat(), "meal": m, "name": name, "tandoor_id": None, "servings": 1, "note": ""} for m, name in meals]})
+        monkeypatch.setattr(svc, "meal_plan", lambda *a: {"start": TUE.isoformat(), "end": TUE.isoformat(), "meals": [
+            {"plan_id": n, "date": TUE.isoformat(), "meal": m, "name": name, "tandoor_id": None, "servings": 1, "note": note}
+            for n, (m, name, note) in enumerate(((*m, "")[:3] for m in meals), 1)]})
         monkeypatch.setattr(svc, "_originals", lambda: [])
+        monkeypatch.setattr(svc, "pantry", lambda *a: {"items": []})
         svc.store.foods[service_module.BOILED_EGG] = {
             "id": service_module.BOILED_EGG, "description": "Egg, whole, cooked, hard-boiled", "data_type": "SR Legacy",
             "nutrients": {"energy_kcal": 155, "protein_g": 12.6}, "portions": []}
@@ -312,6 +314,45 @@ class TestPlanned:
         svc.log_intake(TUE.isoformat(), "lunch", food_id=service_module.BOILED_EGG, grams=150)
         got = svc.get_day(TUE.isoformat(), by_food=True)["planned"]
         assert [m["name"] for m in got["meals"]] == ["Pizza night"] and got["amounts"] == {}
+
+    def coming(self, svc):  # noqa: F811
+        """Still to come on the Nutrition page, and not eaten on the Plan page. They have to agree."""
+        from test_nutrition_home import Tandoor
+        svc.tandoor = Tandoor
+        left = [m["name"] for m in svc.get_day(TUE.isoformat(), by_food=True)["planned"]["meals"]]
+        week = {m["name"]: m for m in svc.week(TUE.isoformat(), 1)["meals"]}
+        assert left == [n for n, m in week.items() if not m["eaten"]]
+        return left, week
+
+    def test_a_dinner_logged_as_its_parts_is_eaten(self, svc, monkeypatch):  # noqa: F811
+        self.plan(svc, monkeypatch, ("Dinner", "Honey garlic salmon"), ("Dinner", "Brownie"))
+        egg = service_module.BOILED_EGG
+        svc.log_items("tap-00001", [{"food_id": egg, "grams": 100}, {"food_id": egg, "grams": 50}], TUE.isoformat(), "dinner", plan_id=1)
+        left, week = self.coming(svc)
+        assert left == ["Brownie"] and week["Honey garlic salmon"]["logged_kcal"] == 233
+        last = svc.log_intake(TUE.isoformat(), "dinner", food_id=egg, grams=100, plan_id=1)["entry_id"]
+        assert self.coming(svc)[1]["Honey garlic salmon"]["logged_kcal"] == 388
+        for e in (last, *(e["entry_id"] for e in svc.get_day(TUE.isoformat())["entries"] if e["entry_id"] != last)):
+            svc.undo_intake(e)
+        assert self.coming(svc)[0] == ["Honey garlic salmon", "Brownie"], "nothing logged for it is left"
+
+    def test_one_logged_before_can_be_marked(self, svc, monkeypatch):  # noqa: F811
+        self.plan(svc, monkeypatch, ("Dinner", "Honey garlic salmon"), ("Lunch", "3 boiled eggs", "Eaten Tuesday."))
+        assert self.coming(svc)[0] == ["Honey garlic salmon"], "a note that says it was eaten counts on both pages"
+        svc.log_intake(TUE.isoformat(), "dinner", food_id=service_module.BOILED_EGG, grams=100)
+        assert self.coming(svc)[0] == ["Honey garlic salmon"]
+        svc.mark_planned(1, day=TUE.isoformat())
+        left, week = self.coming(svc)
+        assert left == [] and week["Honey garlic salmon"]["marked"] and week["Honey garlic salmon"]["logged_kcal"] == 155
+        svc.mark_planned(1, eaten=False)
+        assert self.coming(svc)[0] == ["Honey garlic salmon"] and "plan_eaten" not in svc.store.food_settings()
+        svc.mark_planned(1, day=MON.isoformat())
+        assert self.coming(svc)[0] == ["Honey garlic salmon"], "it was moved to another day since"
+
+    def test_what_is_logged_for_one_meal_is_not_taken_by_another(self, svc, monkeypatch):  # noqa: F811
+        self.plan(svc, monkeypatch, ("Lunch", "3 boiled eggs"), ("Dinner", "Egg salad"))
+        svc.log_items("tap-00002", [{"food_id": service_module.BOILED_EGG, "grams": 100}], TUE.isoformat(), "lunch", plan_id=2)
+        assert self.coming(svc)[0] == ["3 boiled eggs"]
 
     def test_nutrients_can_be_pinned(self, svc):  # noqa: F811
         assert svc.food_settings()["pinned_nutrients"] == []
