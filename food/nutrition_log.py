@@ -55,7 +55,7 @@ def odd_amount(name: str, unit: str, amount: float, kcal: float, before: list[fl
 def is_drink(name: str) -> bool:
     """"Oat milk (Kroger)" and "Tea, black, brewed" are. "Milk chocolate" and "Coffee cake" aren't."""
     first = re.sub(r"\(.*?\)", " ", name.casefold()).split(",")[0].strip()
-    return bool(DRINK.search(first)) and not re.match(r"(?:coffee|tea|milk|water|juice) \w", first)
+    return bool(DRINK.search(first)) and not re.match(r"(?:coffee|tea|milk|water|juice) \w|(?:lemon|lime) juice$", first)
 
 
 def recent(entries: list[dict], limit_meals: int = 8, limit_foods: int = 20) -> dict:

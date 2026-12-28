@@ -114,7 +114,7 @@ class TestLogAgain:
         assert [d["item"]["food_id"] for d in svc.recent()["drinks"]] == [1002]
 
     @pytest.mark.parametrize("name,drink", [("Oat milk", True), ("Kroger Oatmilk, unsweetened", False), ("Beverages, coffee, brewed", True), ("Tea, black, brewed", True), ("Alcoholic beverage, wine", True),
-                                            ("Orange juice (fresh)", True), ("Milk chocolate", False), ("Coffee cake", False), ("Water chestnuts", False), ("Fish, salmon", False), ("Milk, whole", True)])
+                                            ("Orange juice (fresh)", True), ("Milk chocolate", False), ("Coffee cake", False), ("Water chestnuts", False), ("Fish, salmon", False), ("Lemon juice, raw", False), ("Milk, whole", True)])
     def test_a_drink_by_its_name(self, name, drink):
         from nutrition_log import is_drink
         assert is_drink(name) is drink
