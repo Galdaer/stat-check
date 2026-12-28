@@ -65,7 +65,7 @@ from nutrition_retention import (
     parse_retention_text,
 )
 from nutrition_ideas import FOOD_IDS, IDEAS
-from nutrition_kroger import searched
+from nutrition_kroger import for_the_list, searched
 from nutrition_places import PLACES
 import nutrition_charts as charts
 import nutrition_match as matching
@@ -2180,8 +2180,19 @@ class NutritionService:
     def shopping_prices(self, q: str) -> dict:
         if not self.kroger or not self.kroger.ready:
             raise NotReady("Kroger isn't connected.")
-        never = never_match(self.food_settings()["never_eat"])
-        return {"q": q, "products": [p for p in self.kroger.prices(q) if not never(p["name"])]}
+        his, out, left = self.food_settings(), [], 0
+        never, found = never_match(his["never_eat"]), self.kroger.found({q: None})
+        if q not in found:
+            raise NotReady("Kroger didn't answer. Try again in a minute.")
+        for p in found[q]:
+            if not (shown := for_the_list(p)):
+                continue
+            ask = None if never(shown["name"]) else picking.check(p, q, his["diet"])
+            if ask is None:
+                left += 1
+            else:
+                out.append({**shown, "check": ask})
+        return {"q": q, "products": out[:12], "left_out": left}
 
     def set_suggestion_pref(self, key: str, name: str, pref: Optional[str]) -> dict:
         """pref: "hidden", "favorite" or None to clear it."""

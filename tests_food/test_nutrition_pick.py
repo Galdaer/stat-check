@@ -192,3 +192,16 @@ def test_their_own_search(svc):  # noqa: F811
     for ask, wrong in (((item["id"], "ab"), ValueError), ((999, "wonton wraps"), LookupError), ((item["id"], "kelp"), RuntimeError)):
         with pytest.raises(wrong):
             svc.search_products(*ask)
+
+
+def test_the_lists_own_search_keeps_to_the_diet_too(svc):  # noqa: F811
+    svc.kroger = Shop({"noodles": [thing(1, "Egg Noodles", "12 oz", 2, "Pasta", "Wheat flour, eggs."), thing(2, "Rice Noodles", "14 oz", 3, "Pasta", "Rice flour, water.", gf=True),
+                                   thing(3, "Mystery Noodles", "8 oz", 1, "Pasta"), thing(4, "Shrimp Noodles", "8 oz", 1, "Pasta", "Rice.", gf=True),
+                                   thing(5, "Noodles", "8 oz", 1, "Pasta", "Rice.", gf=True, allergens=[("Milk", "Contains")])]})
+    svc.set_food_settings({"diet": STRICT, "never_eat": ["shrimp"]})
+    got = svc.shopping_prices("noodles")
+    assert [(p["name"], bool(p["check"])) for p in got["products"]] == [("Rice Noodles", False), ("Mystery Noodles", True)] and got["left_out"] == 3
+    svc.set_food_settings({"diet": {}, "never_eat": []})
+    assert len(svc.shopping_prices("noodles")["products"]) == 5
+    with pytest.raises(RuntimeError):
+        svc.shopping_prices("kelp")

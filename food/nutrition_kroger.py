@@ -346,18 +346,6 @@ class Kroger:
         if not any(for_the_list(p) for p in found):
             raise Wrong("Kroger gave no prices for that store number.")
 
-    def prices(self, term: str) -> list[dict]:
-        """Products for one shopping list line, in Kroger's order."""
-        term = searched(term)
-        if len(term) < 3:
-            return []
-        try:
-            found = self._products(self._signed_in(), term, 12)
-        except (requests.RequestException, KeyError, ValueError) as e:
-            log.warning("Kroger's prices not read: %s", type(e).__name__)
-            raise NotReady("Kroger didn't answer. Try again in a minute.") from None
-        return [p for p in (for_the_list(f) for f in found) if p]
-
     def found(self, wanted: Mapping[str, Optional[str]]) -> dict[str, list[dict]]:
         """{name: products as Kroger sends them}. wanted gives a product to
         include by its number, sold or not. One that couldn't be asked about is left out."""

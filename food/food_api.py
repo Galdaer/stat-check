@@ -138,10 +138,6 @@ class LiveKroger:
         k = self._now()
         return k.found(wanted) if k else {}
 
-    def prices(self, term: str) -> list[dict]:
-        k = self._now()
-        return k.prices(term) if k else []
-
 
 def _tandoor_now() -> Any:
     """Tandoor once it's connected, and the built-in recipe book until then."""
