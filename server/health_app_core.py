@@ -263,6 +263,12 @@ def battery_screen(stat: Callable, now: datetime) -> dict:
         waking=lambda: {"points": points_of(stat, "bodyBatteryAtWakeTime", 90)})}
 
 
+def stress_screen(stat: Callable, now: datetime) -> dict:
+    """The watch's stress score now, through the last week, and as an average for each day."""
+    return {"today": now.date().isoformat(), "loaded_at": now.isoformat(),
+            "stress": block(lambda: stat("GET", "/health-stress", {"days": 90}, None))}
+
+
 def _weight(lb: float, units: str = "us") -> str:
     """Without its sign. Weights come in pounds. Under a kilogram gets a second decimal."""
     v = abs(lb) * (0.45359237 if units == "metric" else 1)
@@ -594,6 +600,7 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
                 "history": {k: v for k, v in body.get("history", {}).items() if k in keys}}
 
     return {"today": today, "loaded_at": now.isoformat(), **together(
+        stress=lambda: stat("GET", "/health-stress", {"days": 1}, None)["now"],
         rhr=lambda: nightly("rhr"), hrv=lambda: nightly("hrv"), mornings=mornings, pressure=pressure, scale=scale,
         workouts=lambda: stat("GET", "/health-workouts", {
             "days": 30, "strap_name": block(lambda: food("GET", "/api/settings", None, None)).get("strap_name")}, None)["workouts"])}

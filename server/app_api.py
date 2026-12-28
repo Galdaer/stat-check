@@ -122,6 +122,11 @@ def battery() -> dict:
     return core.battery_screen(stat, now())
 
 
+@app.get("/api/stress")
+def stress() -> dict:
+    return core.stress_screen(stat, now())
+
+
 @app.get("/api/trends")
 def trends(metric: Literal["hrv", "rhr", "sleep", "steps"] = "hrv", period: int = 28) -> dict:
     if period not in core.PERIODS:

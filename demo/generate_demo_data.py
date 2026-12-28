@@ -18,6 +18,7 @@ Usage (standard library only):
 
 import argparse
 import math
+import os
 import random
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -51,7 +52,9 @@ def build(tz_name, seed=7):
     scale_rng = random.Random(seed + 2000)
     prev_drank = False
     tz = ZoneInfo(tz_name)
-    today = datetime.now(tz).date()
+    # Two copies made for comparing are given the same moment.
+    now = datetime.fromisoformat(at).astimezone(tz) if (at := os.environ.get("DEMO_NOW")) else datetime.now(tz)
+    today = now.date()
     lines = []
     prev_steps = 9000
     for days_ago in range(DAYS, -1, -1):
@@ -85,7 +88,7 @@ def build(tz_name, seed=7):
             "totalSteps": steps,
             "totalDistanceMeters": int(steps * 0.78),
             "activeKilocalories": round(steps * 0.045 + rng.gauss(0, 40), 1),
-            "bmrKilocalories": round(1790.0 * (datetime.now(tz) - midnight).total_seconds() / 86400, 1) if days_ago == 0 else 1790.0,
+            "bmrKilocalories": round(1790.0 * (now - midnight).total_seconds() / 86400, 1) if days_ago == 0 else 1790.0,
             "restStressPercentage": round(max(5.0, stress), 2),
             "bodyBatteryHighestValue": min(100, int(score * 0.9 + rng.gauss(10, 5))),
             "bodyBatteryLowestValue": int(max(5, rng.gauss(22, 7))),
@@ -129,8 +132,17 @@ def build(tz_name, seed=7):
             asleep = t < wake or t >= bedtime + timedelta(days=1)
             level += 0.18 if asleep else -0.09 - steps / 9_000_000 * 3
             level = max(5.0, min(100.0, level))
-            if t <= datetime.now(tz):
+            if t <= now:
                 lines.append(line("BodyBatteryIntraday", {"BodyBatteryLevel": int(level)}, t))
+
+        # Stress every 3 minutes: low in bed, up and down by day, and nothing while moving about.
+        stress_rng = random.Random(f"stress {days_ago}")
+        for m in range(0, 24 * 60, 3):
+            t = midnight + timedelta(minutes=m)
+            asleep = t < wake or t >= bedtime + timedelta(days=1)
+            if t <= now:
+                level = stress_rng.gauss(15, 5) if asleep else 38 + 18 * math.sin(m / 95 + days_ago) + stress_rng.gauss(0, 6)
+                lines.append(line("StressIntraday", {"stressLevel": int(max(1, min(100, level))) if asleep or stress_rng.random() > 0.15 else -2}, t))
 
         if day.day == 1 or days_ago == DAYS:
             utc_midnight = datetime.combine(day, datetime.min.time(), timezone.utc)
@@ -140,7 +152,7 @@ def build(tz_name, seed=7):
         # Garmin Connect's weigh-ins, in grams.
         weighed = scale_rng.random() < 0.7
         grams = round((82 - 2 * progress + scale_rng.gauss(0, 0.4)) * 1000)
-        if weighed and wake + timedelta(minutes=15) <= datetime.now(tz):
+        if weighed and wake + timedelta(minutes=15) <= now:
             lines.append(line("BodyComposition", {"weight": float(grams)}, wake + timedelta(minutes=15)))
 
         # Today's journal (most days logged; unlogged days have no points).

@@ -225,6 +225,26 @@ def test_readiness_history_skips_days_it_cannot_score(monkeypatch):
     assert got[-1] == str(today - timedelta(days=2)) and got[0] == str(today - timedelta(days=17))
 
 
+def test_stress_leaves_out_what_the_watch_could_not_read_and_short_days(monkeypatch):
+    tz = ZoneInfo(api.data.LOCAL_TZ)
+    now = datetime.now(tz)
+    noon = datetime.combine(now.date() - timedelta(days=2), datetime.min.time(), tz)
+    # A full day: a quarter of it in each range. The day after has one hour, too little for an average.
+    raw = [(noon + timedelta(minutes=3 * i), (25.0, 26.0, 75.0, 76.0)[i // 120]) for i in range(480)]
+    raw += [(noon + timedelta(days=1, minutes=3 * i), 40.0) for i in range(20)]
+    asked = []
+    monkeypatch.setattr(api.db, "series", lambda *a, **k: asked.append(k) or raw)
+    got = api.sleep.get_health_stress(days=90)
+    assert asked[0]["min_value"] == 0
+    assert [d.date for d in got.daily] == [noon.date().isoformat()] and got.daily[0].average == 50.5
+    assert got.daily[0].percent == {"rest": 25.0, "low": 25.0, "medium": 25.0, "high": 25.0}
+    assert got.now.value == 40.0 and got.points[0].value == 25.0 and len(got.points) == 96 + 4
+    monkeypatch.setattr(api.db, "series", lambda *a, **k: [])
+    with pytest.raises(Exception) as e:
+        api.sleep.get_health_stress(days=90)
+    assert getattr(e.value, "status_code", None) == 404
+
+
 def test_body_battery_history_keeps_the_last_reading_of_each_quarter_hour(monkeypatch):
     start = datetime(2026, 12, 1, 12, 0, tzinfo=ZoneInfo("UTC"))
     raw = [(start + timedelta(minutes=3 * i), 50.0 + i) for i in range(10)]  # 12:00 to 12:27

@@ -3,6 +3,7 @@ Battery."""
 
 import json
 import statistics
+from collections import defaultdict
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Literal, Optional
 from zoneinfo import ZoneInfo
@@ -497,6 +498,66 @@ def get_health_body_battery_history(hours: int = Query(24, ge=1, le=168, descrip
         raise HTTPException(status_code=404, detail=f"No Body Battery readings in the last {hours} hours.")
     return BodyBatteryHistoryResponse(
         hours=hours, points=[BodyBatteryNowResponse(value=v, at=at.astimezone(tz).isoformat()) for at, v in kept.values()]
+    )
+
+
+# Garmin's stress score, 0 to 100, worked out from heart rate variability. The watch writes a number
+# below zero when it can't tell, such as while they move. The ranges are Garmin's own.
+STRESS_RANGES = (("rest", 25), ("low", 50), ("medium", 75), ("high", 100))
+STRESS_DAY_MIN_QUARTERS = 24  # a day needs readings in this many quarter hours, six hours' worth, for an average
+
+
+class StressPoint(BaseModel):
+    value: float
+    at: str
+
+
+class StressDay(BaseModel):
+    date: str
+    average: float
+    percent: dict[str, float]  # of the day's readings, in each of Garmin's ranges
+
+
+class StressResponse(BaseModel):
+    days: int
+    now: StressPoint
+    points: list[StressPoint]
+    daily: list[StressDay]
+
+
+@app.get("/health-stress", response_model=StressResponse)
+def get_health_stress(days: int = Query(90, ge=1, le=90, description="How many days back, today included")):
+    """Garmin's stress score: the newest reading, the last week as an average for
+    each quarter hour, and each day's average and share of readings in Garmin's
+    ranges. It says how hard the body is working, from heart rate variability.
+    In 781 people it didn't match how stressed most of them felt (Siepe 2025,
+    https://doi.org/10.1037/abn0001013). Moments the watch couldn't read are left out."""
+    tz = ZoneInfo(data.LOCAL_TZ)
+    now = datetime.now(tz)
+    first = now.date() - timedelta(days=days - 1)
+    got = [(at.astimezone(tz), v) for at, v in db.series("StressIntraday", "stressLevel", since=timedelta(days=max(days, 7) + 1), min_value=0)]
+    if not got:
+        raise HTTPException(status_code=404, detail=f"No stress readings in the last {days} days.")
+    quarters: dict[int, list[tuple[datetime, float]]] = defaultdict(list)
+    by_day: dict[date, list[tuple[datetime, float]]] = defaultdict(list)
+    for at, v in got:
+        if at >= now - timedelta(days=7):
+            quarters[int(at.timestamp() // 900)].append((at, v))
+        if at.date() >= first:
+            by_day[at.date()].append((at, v))
+    daily = []
+    for day, readings in sorted(by_day.items()):
+        if len({int(at.timestamp() // 900) for at, _ in readings}) < STRESS_DAY_MIN_QUARTERS:
+            continue
+        levels, low, percent = [v for _, v in readings], -1, {}
+        for name, high in STRESS_RANGES:
+            percent[name] = round(100 * sum(low < v <= high for v in levels) / len(levels), 1)
+            low = high
+        daily.append(StressDay(date=day.isoformat(), average=round(sum(levels) / len(levels), 1), percent=percent))
+    at, value = got[-1]
+    return StressResponse(
+        days=days, now=StressPoint(value=value, at=at.isoformat()), daily=daily,
+        points=[StressPoint(value=round(sum(v for _, v in q) / len(q), 1), at=q[-1][0].isoformat()) for _, q in sorted(quarters.items())],
     )
 
 
