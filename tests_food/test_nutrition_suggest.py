@@ -54,6 +54,19 @@ def test_a_note_can_only_add_doubt():
     assert diet.ingredient("butter", "or use oil to keep it dairy-free", STRICT)["verdict"] == "no"
 
 
+@pytest.mark.parametrize("name", ["dairy-free plant butter", "dairy-free plant butter sticks", "dairy-free cheddar shreds", "dairy-free Greek yogurt",
+                                  "dairy-free cream cheese", "Dairy free feta crumbles", "vegan sour cream", "non-dairy vanilla ice cream", "plant-based butter", "unsweetened oat milk"])
+def test_a_dairy_free_food_needs_its_label_read_not_leaving_out(name):
+    assert diet.ingredient(name, "", STRICT) == {"verdict": "check", "has": {}}
+
+
+@pytest.mark.parametrize("name", ["plant butter", "lactose-free milk", "lactose-free cheddar", "dairy-free lactose-free cheese", "dairy-free cookies and butter",
+                                  "dairy-free cookies with cream", "dairy-free cookies, cheddar", "vegan or regular butter", "dairy-free butter, milk", "butter (dairy-free if needed)",
+                                  "vegan sausage & cheese", "dairy-free cookies / butter", "oat milk and cream"])
+def test_the_claim_covers_nothing_else(name):
+    assert "dairy" in diet.ingredient(name, "", STRICT)["has"]
+
+
 def test_recipe_is_only_as_good_as_its_worst_ingredient():
     assert diet.recipe([("For sauce", ""), ("Eggplant", ""), ("Olive Oil", "")], STRICT)["verdict"] == "ok"
     assert diet.recipe([("eggs", ""), ("tamari", "")], STRICT) == {

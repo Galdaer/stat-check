@@ -27,14 +27,14 @@ def _any(words: str) -> re.Pattern:
 
 
 # Names that hold a forbidden word but are fine. Taken out before looking.
-FINE = _any("coconut milk, almond milk, soy milk, rice milk, cashew milk, dairy free milk, non dairy milk, "
+FINE = _any("coconut milk, almond milk, soy milk, rice milk, cashew milk, oat milk, dairy free milk, non dairy milk, "
             "coconut cream, coconut yogurt, peanut butter, almond butter, cashew butter, sunflower butter, "
             "butter lettuce, butter bean, cream of tartar, baking soda, rice flour, almond flour, coconut flour, "
             "chickpea flour, tapioca flour, potato flour, corn flour, buckwheat, rice noodle, rice paper, "
             "vegan butter, vegan cheese, dairy free cheese, dairy free butter, dairy free yogurt")
 # The fine names that are still a packaged product.
 FINE_PACKAGED = _any("vegan butter, vegan cheese, dairy free cheese, dairy free butter, dairy free yogurt, "
-                     "coconut yogurt, rice noodle, rice milk, buckwheat, chickpea flour, corn flour")
+                     "coconut yogurt, rice noodle, rice milk, oat milk, buckwheat, chickpea flour, corn flour")
 GLUTEN = _any("flour, wheat, bread, breadcrumb, panko, crust, crouton, naan, pita, bagel, biscuit, cracker, "
               "pasta, spaghetti, macaroni, noodle, orzo, ramen, udon, couscous, bulgur, farro, spelt, semolina, "
               "seitan, barley, rye, malt, beer, soy sauce, shoyu, teriyaki, hoisin, oyster sauce, "
@@ -65,6 +65,10 @@ PLAIN = _any("water, salt, pepper, peppercorn, sugar, honey, maple syrup, agave,
              "nutmeg, star anise, allspice, cardamom, herb, spice, red pepper flake, curry leaf")
 MARKED_GF = re.compile(r"\bgf\b|gluten[\s-]*free")
 MARKED_DF = re.compile(r"\bdf\b|(?:dairy|lactose)[\s-]*free|\bvegan\b")
+# "dairy-free plant butter", "vegan cheddar shreds": the claim covers the food it describes,
+# and nothing past a comma, "and", "or" or "with". Lactose-free isn't one: that's still milk.
+SAID_DF = re.compile(r"(?<!not )\b(?:(?:dairy|milk)[\s-]*free|non[\s-]*dairy|vegan|plant[\s-]*based)\b[\s-]+"
+                     r"(?:(?!and\b|or\b|with\b|plus\b|in\b|for\b|lactose\b)[a-z']+[\s-]+){0,3}?" + DAIRY.pattern + r"(?:[\s-]+" + DAIRY.pattern + ")*")
 SWAPPED_OUT = re.compile(r"\b(?:replaces|instead of|in place of|swap(?:ped)? for|for (?=chinese|shaoxing))[^;,)]*")
 
 
@@ -264,7 +268,7 @@ def ingredient(name: str, note: str, rules: Iterable[str]) -> dict:
     for rule in rules:
         r = RULES[rule]
         for t in r.tests:
-            word, marked = t.find(full), bool(t.marked.search(full))
+            word, marked = t.find(SAID_DF.sub(" ", full) if t is _DAIRY else full), bool(t.marked.search(full))
             if word and not marked:
                 has.setdefault(rule, word)
             check = check or marked or bool(t.find(side) and not t.marked.search(side) and not (
@@ -274,7 +278,7 @@ def ingredient(name: str, note: str, rules: Iterable[str]) -> dict:
             check = check or bool(LABEL.search(rest) or MIXED.search(rest) or FINE_PACKAGED.search(full))
     if has:
         return {"verdict": "no", "has": has}
-    if "dairy" in rules and MARKED_DF.search(full):
+    if "dairy" in rules and (MARKED_DF.search(full) or SAID_DF.search(full)):
         check = True
     if check:
         return {"verdict": "check", "has": {}}
