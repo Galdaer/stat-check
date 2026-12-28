@@ -60,6 +60,12 @@ def test_a_dairy_free_food_needs_its_label_read_not_leaving_out(name):
     assert diet.ingredient(name, "", STRICT) == {"verdict": "check", "has": {}}
 
 
+@pytest.mark.parametrize("name", ["Everything But The Bagel seasoning", "everything bagel seasoning", "bagel seasoning"])
+def test_bagel_seasoning_has_no_bagel(name):
+    assert diet.ingredient(name, "", STRICT) == {"verdict": "check", "has": {}}
+    assert diet.ingredient("everything bagel", "", STRICT)["verdict"] == "no"
+
+
 @pytest.mark.parametrize("name", ["plant butter", "lactose-free milk", "lactose-free cheddar", "dairy-free lactose-free cheese", "dairy-free cookies and butter",
                                   "dairy-free cookies with cream", "dairy-free cookies, cheddar", "vegan or regular butter", "dairy-free butter, milk", "butter (dairy-free if needed)",
                                   "vegan sausage & cheese", "dairy-free cookies / butter", "oat milk and cream"])

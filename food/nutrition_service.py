@@ -56,7 +56,7 @@ import nutrition_stimulants as stimulant
 import nutrition_units as units
 from nutrition_fdc import FdcError
 import weight_goal as goals
-from nutrition_log import RECENT_DAYS, day_counts, odd_amount, recent
+from nutrition_log import RECENT_DAYS, day_counts, is_liquid, odd_amount, recent
 from nutrition_sugar import with_added_sugar
 from nutrition_retention import (
     FOOD_GROUPS,
@@ -329,6 +329,7 @@ class NutritionService:
             "description": food["description"],
             "data_type": food["data_type"],
             "portions": food["portions"],
+            "liquid": is_liquid(food["description"], " ".join(p.get("description") or "" for p in food["portions"])),
             "per_100g": {
                 k: {"amount": round(v, 3), "unit": NUTRIENT_UNITS[k]}
                 for k, v in food["nutrients"].items()
@@ -2645,7 +2646,8 @@ class NutritionService:
         food = self._foods([food_id])[food_id]
         serving = food["portions"][0] if food["portions"] else {"description": "100 g", "grams": 100.0}
         per = {k: float(f"{v * serving['grams'] / 100:.4g}") for k, v in food["nutrients"].items()}
-        return {"food_id": food_id, "name": food["description"], "serving": serving, "per_serving": per}
+        return {"food_id": food_id, "name": food["description"], "serving": serving, "per_serving": per,
+                "liquid": is_liquid(food["description"], serving["description"])}
 
     def undo_intake(self, entry_id: int) -> dict:
         row = self.store.delete_intake(int(entry_id))

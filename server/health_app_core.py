@@ -403,7 +403,7 @@ def find_foods(food: Callable, q: str) -> dict:
 def one_food(food: Callable, food_id: int) -> dict:
     got = food("GET", f"/api/foods/{food_id}", None, None)
     kcal = (got["per_100g"].get("energy_kcal") or {}).get("amount")
-    return {"food_id": food_id, "name": got["description"], "kcal_per_100g": kcal,
+    return {"food_id": food_id, "name": got["description"], "kcal_per_100g": kcal, "liquid": got.get("liquid"),
             "servings": [plain_serving(p) for p in got["portions"] if p.get("grams")][:6]}
 
 

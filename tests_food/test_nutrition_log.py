@@ -113,6 +113,12 @@ class TestLogAgain:
         svc.log_intake(DAY, "drink", food_id=1002, grams=240)
         assert [d["item"]["food_id"] for d in svc.recent()["drinks"]] == [1002]
 
+    @pytest.mark.parametrize("name,serving,liquid", [("Made Up Unsweetened Black Tea Bottle, 52 fl oz", "", True), ("Oat milk (label)", "1 cup (240 ml)", True), ("Cola", "", True), ("Chocolate shake", "2 scoops (62 g) powder", False),
+                                                     ("Cocoa, dry powder, unsweetened", "", False), ("Iced tea mix", "", False), ("Beans, black", "1 cup", None)])
+    def test_only_a_drink_is_poured(self, name, serving, liquid):
+        from nutrition_log import is_liquid
+        assert is_liquid(name, serving) is liquid
+
     @pytest.mark.parametrize("name,drink", [("Oat milk", True), ("Kroger Oatmilk, unsweetened", False), ("Beverages, coffee, brewed", True), ("Tea, black, brewed", True), ("Alcoholic beverage, wine", True),
                                             ("Orange juice (fresh)", True), ("Milk chocolate", False), ("Coffee cake", False), ("Water chestnuts", False), ("Fish, salmon", False), ("Lemon juice, raw", False), ("Milk, whole", True)])
     def test_a_drink_by_its_name(self, name, drink):

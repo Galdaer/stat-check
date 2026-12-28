@@ -160,7 +160,7 @@ def extract_portions(food: dict) -> list[dict]:
         )
         portions.append({"description": desc.strip() or "portion", "grams": float(grams)})
     serving = food.get("servingSize")
-    if serving and normalize_unit(food.get("servingSizeUnit")) == "g":
+    if serving and str(food.get("servingSizeUnit")).strip().lower() in ("g", "grm", "ml", "mlt"):  # a drink's mL count as grams
         desc = food.get("householdServingFullText") or "1 serving"
         portions.append({"description": f"{desc} (label serving)", "grams": float(serving)})
     return portions

@@ -31,10 +31,12 @@ FINE = _any("coconut milk, almond milk, soy milk, rice milk, cashew milk, oat mi
             "coconut cream, coconut yogurt, peanut butter, almond butter, cashew butter, sunflower butter, "
             "butter lettuce, butter bean, cream of tartar, baking soda, rice flour, almond flour, coconut flour, "
             "chickpea flour, tapioca flour, potato flour, corn flour, buckwheat, rice noodle, rice paper, "
-            "vegan butter, vegan cheese, dairy free cheese, dairy free butter, dairy free yogurt")
+            "vegan butter, vegan cheese, dairy free cheese, dairy free butter, dairy free yogurt, "
+            "everything but the bagel, everything bagel seasoning, everything bagel spice, bagel seasoning")
 # The fine names that are still a packaged product.
 FINE_PACKAGED = _any("vegan butter, vegan cheese, dairy free cheese, dairy free butter, dairy free yogurt, "
-                     "coconut yogurt, rice noodle, rice milk, oat milk, buckwheat, chickpea flour, corn flour")
+                     "coconut yogurt, rice noodle, rice milk, oat milk, buckwheat, chickpea flour, corn flour, "
+                     "everything but the bagel, everything bagel seasoning, everything bagel spice, bagel seasoning")
 GLUTEN = _any("flour, wheat, bread, breadcrumb, panko, crust, crouton, naan, pita, bagel, biscuit, cracker, "
               "pasta, spaghetti, macaroni, noodle, orzo, ramen, udon, couscous, bulgur, farro, spelt, semolina, "
               "seitan, barley, rye, malt, beer, soy sauce, shoyu, teriyaki, hoisin, oyster sauce, "

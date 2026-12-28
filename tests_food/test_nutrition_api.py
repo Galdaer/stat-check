@@ -65,6 +65,10 @@ class TestFdcParsing:
     def test_foundation_energy_prefers_atwater_specific(self):
         assert core.parse_fdc_food(TOMATO)["nutrients"]["energy_kcal"] == 32
 
+    def test_a_drinks_serving_in_ml_is_kept(self):
+        tea = {"fdcId": 8, "dataType": "Branded", "description": "BLACK TEA", "servingSize": 360, "servingSizeUnit": "MLT", "householdServingFullText": "12 fl oz", "foodNutrients": []}
+        assert core.parse_fdc_food(tea)["portions"] == [{"description": "12 fl oz (label serving)", "grams": 360.0}]
+
     def test_search_hit_shape_and_iu_dropped(self):
         hit = {"fdcId": 7, "dataType": "Branded", "description": "COCONUT MILK",
                "servingSize": 80, "servingSizeUnit": "g", "householdServingFullText": "1/3 cup",

@@ -19,7 +19,7 @@ ODD_TIMES = 2.0  # this many times their own largest helping
 ENOUGH_HELPINGS = 3
 # A drink by its name, logged with a meal or as a drink: "Oat milk", "Beverages, coffee, brewed".
 DRINK = re.compile(r"^(?:alcoholic )?beverages?\b|^(?:coffee|tea|milk|water|juice)\b|"
-                   r"\b(?:milk|juice|coffee|espresso|latte|cappuccino|tea|water|soda|cola|lemonade|smoothie|shake|kombucha|beer|wine|cider|cocoa)$")
+                   r"\b(?:milk|juice|coffee|espresso|latte|cappuccino|tea|water|soda|cola|lemonade|drink|beverage|smoothie|shake|kombucha|beer|wine|cider|cocoa)$")
 
 
 def day_counts(meals: list[Optional[str]], marked: Optional[bool]) -> bool:
@@ -55,7 +55,15 @@ def odd_amount(name: str, unit: str, amount: float, kcal: float, before: list[fl
 def is_drink(name: str) -> bool:
     """"Oat milk (Kroger)" and "Tea, black, brewed" are. "Milk chocolate" and "Coffee cake" aren't."""
     first = re.sub(r"\(.*?\)", " ", name.casefold()).split(",")[0].strip()
+    first = re.sub(r"\s+(?:bottles?|cans?|cartons?|jugs?|packs?)$", "", first)
     return bool(DRINK.search(first)) and not re.match(r"(?:coffee|tea|milk|water|juice) \w|(?:lemon|lime) juice$", first)
+
+
+def is_liquid(name: str, serving: str = "") -> Optional[bool]:
+    """Whether to offer fluid ounces: a mL of a drink is close to a gram. False for a powder, None if it can't be told."""
+    if re.search(r"\b(?:powder(?:ed)?|scoops?|dry|instant|mix|concentrate|leaf|leaves|tea bags?)\b", f"{name} {serving}".casefold()):
+        return False
+    return True if is_drink(name) else None
 
 
 def recent(entries: list[dict], limit_meals: int = 8, limit_foods: int = 20) -> dict:
@@ -85,6 +93,7 @@ def recent(entries: list[dict], limit_meals: int = 8, limit_foods: int = 20) -> 
     for e in entries:
         count = foods.pop(e["ref"])["count"] if e["ref"] in foods else 0
         foods[e["ref"]] = {"name": e["name"], "last": e["day"], "count": count + 1, "item": e["item"],
+                           "liquid": is_liquid(e["name"], ((e["item"] or {}).get("serving") or {}).get("description") or ""),
                            "kcal": round(e["kcal"]), "protein_g": round(e["protein_g"], 1)}
     kept = [f for f in reversed(list(foods.values())) if f["item"] is not None]
     kept.sort(key=lambda f: -f["count"])
