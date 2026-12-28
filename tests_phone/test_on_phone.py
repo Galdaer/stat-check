@@ -80,8 +80,10 @@ def test_only_generic_foods_are_packed():
 def test_a_new_weigh_in_shows_at_once(tmp_path):
     got = inside(tmp_path, """
 import time
-from datetime import date
-today, now = str(date.today()), int(time.time()) - 5
+from datetime import datetime
+from zoneinfo import ZoneInfo
+now = int(time.time()) - 5
+today = str(datetime.fromtimestamp(now, ZoneInfo('America/Chicago')).date())  # the phone's day, not this computer's
 ask('PUT', 'phone-health', {'on': True})
 before = json.dumps(ask('GET', 'goal')['body'])  # and now it's remembered
 sent = ask('POST', 'phone-health', {'first': today, 'last': today, 'weight': [[now, 70.0]]})
