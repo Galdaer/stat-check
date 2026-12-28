@@ -553,7 +553,7 @@ class MemoryStore:
         if b is None:
             return None
         return {**b, "recipe_name": self.recipes[b["recipe_id"]]["name"],
-                "portions_logged": self._logged(bid)}
+                "portions_logged": self._logged(bid) + b.get("gone", 0)}
 
     def list_batches(self, include_finished=False):
         rows = [self.get_batch(b) for b in self.batches]
@@ -593,6 +593,10 @@ class MemoryStore:
 
     def set_batch_places(self, bid, frozen, room_temp):
         self.batches[bid].update(frozen=frozen, room_temp=room_temp)
+
+    def set_batch_left(self, bid, left, frozen, room_temp):
+        b = self.batches[bid]
+        b.update(gone=b["portions"] - left - self._logged(bid), frozen=frozen, room_temp=room_temp, finished=left <= 0)
 
     def set_batch_finished(self, bid, finished):
         self.batches[bid]["finished"] = finished

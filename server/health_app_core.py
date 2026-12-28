@@ -134,6 +134,8 @@ def food_amount(what: str) -> str:
 
 def food_day(food: Callable, day: str) -> dict:
     raw = food("GET", "/api/day", {"date": day, "by_food": "true"}, None)
+    if not raw["entries"]:  # coverage is a share of the food eaten: with none yet, no food is missing its numbers
+        raw["nutrients"] = [{**n, "coverage": 1.0} for n in raw["nutrients"]]
     return {"date": day, "nutrients": raw["nutrients"], "finished": raw.get("finished"), "counts": raw.get("counts", True),
             "supplements": raw.get("supplements", []), "planned": raw.get("planned"),
             "entries": [{"id": e.get("entry_id"), "meal": e.get("meal") or "other", "name": tidy_food(e["what"]),

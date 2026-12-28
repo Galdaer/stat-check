@@ -709,6 +709,17 @@ def freeze_batch(batch_id: int, body: FrozenIn) -> dict:
     return run(get_service().freeze_batch, batch_id, body.portions)
 
 
+class LeftIn(BaseModel):
+    fridge: float = Field(ge=0, le=50)
+    frozen: float = Field(ge=0, le=50)
+    room_temp: float = Field(ge=0, le=50)
+
+
+@app.put("/api/batches/{batch_id}/left")
+def batch_left(batch_id: int, body: LeftIn) -> dict:
+    return run(get_service().batch_left, batch_id, body.fridge, body.frozen, body.room_temp)
+
+
 @app.get("/api/water")
 def water(days: int = Query(7, ge=1, le=31)) -> dict:
     return run(get_service().water, days)

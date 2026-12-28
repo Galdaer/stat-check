@@ -73,6 +73,17 @@ ask("POST", "water", {"key": key(1), "ml": 500})  # the same tap twice
 ask("POST", "water", {"key": key(2), "ml": 0})
 ask("POST", "water", {"key": "x", "ml": 5})
 ask("GET", "water")
+pots = ask("GET", "leftovers")["batches"]
+assert pots, "the made-up food has leftovers"
+pot = pots[0]["batch_id"]
+ask("PUT", f"leftovers/{pot}/left", {"fridge": 1.5, "frozen": 6, "room_temp": 0.25})
+assert ask("GET", "leftovers")["batches"][0]["portions_left"] == 7.75
+ask("PUT", f"leftovers/{pot}/left", {"fridge": 40, "frozen": 40, "room_temp": 0})
+ask("PUT", f"leftovers/{pot}/left", {"fridge": -1, "frozen": 0, "room_temp": 0})
+ask("GET", "plan")
+ask("PUT", f"leftovers/{pot}/left", {"fridge": 0, "frozen": 0, "room_temp": 0})
+assert pot not in [b["batch_id"] for b in ask("GET", "leftovers")["batches"]]
+ask("PUT", f"leftovers/{pot}/left", {"fridge": 1, "frozen": 0, "room_temp": 0})
 ask("PUT", "checkin", {"tired": 2, "stress": 3})
 ask("PUT", "checkin", {"tired": 7})
 ask("PUT", "checkin", {"nope": 1})

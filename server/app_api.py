@@ -852,6 +852,17 @@ def freeze_leftover(batch_id: int, body: FrozenIn) -> dict:
     return change(food, "PUT", f"/api/batches/{batch_id}/frozen", None, body.model_dump())
 
 
+class LeftIn(BaseModel):
+    fridge: float = Field(ge=0, le=50)
+    frozen: float = Field(ge=0, le=50)
+    room_temp: float = Field(ge=0, le=50)
+
+
+@app.put("/api/leftovers/{batch_id}/left")
+def leftover_left(batch_id: int, body: LeftIn) -> dict:
+    return change(food, "PUT", f"/api/batches/{batch_id}/left", None, body.model_dump())
+
+
 @app.get("/api/pantry")
 def pantry() -> dict:
     return dated(change(food, "GET", "/api/pantry", None, None))

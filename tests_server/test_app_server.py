@@ -603,3 +603,10 @@ def test_a_missing_recipe_is_not_an_outage():
     assert fails(BookError("gone", 404)) == 404
     # Tandoor's own 404 can also mean its address is wrong.
     assert fails(BookError("no")) == fails(TandoorError("gone", 404)) == 502
+
+
+def test_a_day_with_no_food_yet_is_not_missing_numbers():
+    """Only tablets logged: no food left a nutrient out, so nothing is "incomplete"."""
+    n = [{"key": "iron_mg", "amount": 0.3, "coverage": 0.0}]
+    day = lambda eaten: core.food_day(lambda *a: {"nutrients": n, "entries": eaten}, "2026-01-01")["nutrients"][0]["coverage"]  # noqa: E731
+    assert day([]) == 1.0 and day([{"what": "100 g Leeks", "kcal": 60}]) == 0.0

@@ -457,6 +457,26 @@ class TestWeek:
         with pytest.raises(nutrition_service.Wrong, match="only 4 portions"):
             full.cooked("cook-key-9", rid, 4, frozen=3, room_temp=2)
 
+    def test_what_is_left_can_be_changed_in_each_place(self, full):
+        rid = full.store.add_recipe("Lentil bread", 4, None, None, [{"food_id": 1002, "grams": 400}])
+        full.ensure_foods([1002])
+        batch = full.cooked("cook-key-7", rid, 4, frozen=1)["batch_id"]
+        full.log_intake(batch_id=batch, portions=1, confirmed=True)
+        row = lambda: next((b for b in full.list_batches() if b["batch_id"] == batch), None)  # noqa: E731
+        kcal = lambda: [e["kcal"] for e in full.get_day()["entries"]]  # noqa: E731
+        ate = kcal()
+        assert full.batch_left(batch, 1, 0.5, 0)["portions_left"] == 1.5  # some went without being logged
+        assert (row()["portions"], row()["portions_left"], row()["frozen"], row()["room_temp"]) == (4, 1.5, 0.5, 0)
+        assert full.batch_left(batch, 2, 3, 1)["portions_left"] == 6  # more than was thought
+        assert (row()["portions_left"], row()["frozen"], row()["room_temp"]) == (6, 3, 1)
+        full.log_intake(batch_id=batch, portions=1, confirmed=True)
+        assert (row()["portions_left"], row()["frozen"]) == (5, 3) and kcal() == ate * 2  # a portion is still the same size
+        with pytest.raises(nutrition_service.Wrong):
+            full.batch_left(batch, 30, 30, 0)
+        assert full.batch_left(batch, 0, 0, 0)["finished"] and row() is None and kcal() == ate * 2
+        with pytest.raises(nutrition_service.Missing):
+            full.batch_left(batch, 1, 0, 0)
+
     def test_a_title_can_be_something_they_cooked(self, full):
         rid = full.store.add_recipe("Whatever's left", 2, None, None, [{"food_id": 1002, "grams": 400}])
         full.ensure_foods([1002])

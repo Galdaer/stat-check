@@ -2277,6 +2277,19 @@ class NutritionService:
         self.store.set_batch_frozen(int(batch_id), float(portions))
         return {"batch_id": int(batch_id), "frozen": float(portions), "portions_left": left}
 
+    def batch_left(self, batch_id: int, fridge: float, frozen: float, room_temp: float) -> dict:
+        """How many of a batch's portions are left in each place now. None
+        anywhere takes it off the leftovers. What was logged stays as it is."""
+        if not any(int(b["id"]) == int(batch_id) for b in self.store.list_batches()):
+            raise Missing(f"No leftovers with id {batch_id}")
+        places = [round(float(n), 2) for n in (fridge, frozen, room_temp)]
+        left = round(sum(places), 2)
+        if min(places) < 0 or left > 50:
+            raise Wrong("the portions left should be from 0 to 50")
+        self.store.set_batch_left(int(batch_id), left, places[1], places[2])
+        return {"batch_id": int(batch_id), "portions_left": left, "fridge": places[0], "frozen": places[1],
+                "room_temp": places[2], "finished": left <= 0}
+
     def finish_batch(self, batch_id: int, finished: bool = True) -> dict:
         if self.store.get_batch(int(batch_id)) is None:
             raise Missing(f"No batch with id {batch_id}")

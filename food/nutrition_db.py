@@ -201,6 +201,8 @@ CREATE TABLE IF NOT EXISTS barcodes (
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS client_key text;
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS frozen numeric NOT NULL DEFAULT 0;
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS room_temp numeric NOT NULL DEFAULT 0;
+-- Portions that went without being logged; below 0 when there are more than was thought.
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS gone numeric NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS batches_client_key_idx ON batches(client_key);
 
 -- Plain water. Other drinks are in intake_log with meal 'drink'. Kept apart
@@ -574,7 +576,7 @@ class PostgresStore:
             """SELECT b.*, r.name AS recipe_name,
                       COALESCE((SELECT sum(portions) FROM intake_log i
                                  WHERE i.batch_id = b.id AND i.deleted_at IS NULL), 0)
-                        AS portions_logged
+                        + b.gone AS portions_logged
                  FROM batches b JOIN recipes r ON r.id = b.recipe_id
                 WHERE b.id = %s""",
             (batch_id,),
@@ -586,7 +588,7 @@ class PostgresStore:
                       b.portions, b.finished, b.frozen, b.room_temp,
                       COALESCE((SELECT sum(portions) FROM intake_log i
                                  WHERE i.batch_id = b.id AND i.deleted_at IS NULL), 0)
-                        AS portions_logged
+                        + b.gone AS portions_logged
                  FROM batches b JOIN recipes r ON r.id = b.recipe_id
                 ORDER BY b.cooked_on DESC, b.id DESC LIMIT 50"""
         )
@@ -599,6 +601,13 @@ class PostgresStore:
 
     def set_batch_places(self, batch_id: int, frozen: float, room_temp: float) -> None:
         self._all("UPDATE batches SET frozen = %s, room_temp = %s WHERE id = %s RETURNING id", (frozen, room_temp, batch_id))
+
+    def set_batch_left(self, batch_id: int, left: float, frozen: float, room_temp: float) -> None:
+        """The portions made stay as they were: they're what each one's nutrients come from."""
+        self._all("""UPDATE batches SET frozen = %s, room_temp = %s, finished = %s,
+                            gone = portions - %s - COALESCE((SELECT sum(i.portions) FROM intake_log i
+                                                              WHERE i.batch_id = batches.id AND i.deleted_at IS NULL), 0)
+                      WHERE id = %s RETURNING id""", (frozen, room_temp, left <= 0, left, batch_id))
 
     def set_batch_finished(self, batch_id: int, finished: bool) -> None:
         self._all("UPDATE batches SET finished = %s WHERE id = %s RETURNING id",
