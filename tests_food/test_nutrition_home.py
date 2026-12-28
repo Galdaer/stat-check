@@ -426,6 +426,62 @@ class TestShopping:
             svc.add_shopping([{"name": " "}])
 
 
+class TestAisles:
+    @pytest.mark.parametrize("at,want", [
+        ([{"description": "AISLE 9", "number": "9", "bayNumber": "10"}], (9, "Aisle 9", 10)),
+        ([{"description": "DAIRY", "number": "100", "bayNumber": "4"}], (None, "Dairy", 4)),
+        ([{"description": "BAKERY 5", "number": "459"}], (None, "Bakery 5", None)),
+        ([{"description": "DELI/BAKE", "number": "0"}], (None, "Deli/bake", None)),
+        ([{"number": "7"}, {"description": "Aisle 07"}], (7, "Aisle 7", None))])
+    def test_a_department_never_passes_for_an_aisle(self, at, want):
+        got = kroger.spot({"aisleLocations": at})
+        assert (got["aisle"], got["name"], got["bay"]) == want
+
+    def test_no_place(self):
+        assert kroger.spot({}) is None and kroger.spot({"aisleLocations": [{"number": "3"}]}) is None
+
+    def test_the_closest_products_decide(self, monkeypatch):
+        shop = kroger.Kroger("id", "secret", "00000001", "America/Chicago")
+        at = lambda d: {"aisleLocations": [{"description": d}]}  # noqa: E731
+        shelves = {"rice": [at("SNACK WALL"), *[at("AISLE 9")] * 3], "kelp": [{}],
+                   "baby spinach": [at("PRODUCE"), at("PRODUCE"), *[at("AISLE 14")] * 3]}
+
+        def products(_head, term, _limit):
+            if term == "gum":
+                raise kroger.requests.ConnectionError
+            return shelves[term]
+        monkeypatch.setattr(shop, "_signed_in", dict)
+        monkeypatch.setattr(shop, "_products", products)
+        assert shop.spots(["baby spinach"])["baby spinach"]["name"] == "Produce"
+        assert shop.spots(["rice", "kelp", "gum"]) == {"rice": {"aisle": 9, "name": "Aisle 9", "bay": None}, "kelp": None}
+
+    def test_the_list_knows_where_things_are(self, svc):  # noqa: F811
+        class Shop:
+            ready, store, asked = True, "00000001", []
+
+            def spots(self, names):
+                self.asked.append(sorted(names))
+                return {n: None if n == "Kelp" else {"aisle": 9, "name": "Aisle 9", "bay": 2} for n in names if n != "Gum"}
+        svc.kroger = shop = Shop()
+        got = svc.add_shopping([{"name": n} for n in ("Rice", "Kelp", "Gum", "Milk")])
+        assert got["aisles"] and got["unplaced"] == 4 and [i["spot"] for i in got["items"]] == [None] * 4
+        milk = {"cost": 3.0, "spot": {"aisle": None, "name": "Dairy", "bay": 4}}
+        svc.change_shopping(got["items"][3]["id"], product=milk)
+        got = svc.find_aisles()
+        assert shop.asked == [["Gum", "Kelp", "Rice"]] and got["unplaced"] == 1, "only the one that got no answer"
+        assert [i["spot"] and (i["spot"]["name"], i["spot"]["sure"]) for i in got["items"]] == [("Aisle 9", False), None, None, ("Dairy", True)]
+        svc.find_aisles()
+        assert shop.asked[1:] == [["Gum"]]
+        shop.store = "00000002"
+        assert [i["spot"] for i in svc.shopping()["items"]] == [None] * 4 and svc.shopping()["unplaced"] == 4, "another store has other aisles"
+
+    def test_without_kroger_there_is_nothing_to_sort_by(self, svc):  # noqa: F811
+        got = svc.add_shopping([{"name": "Rice"}])
+        assert not got["aisles"] and got["unplaced"] == 0
+        with pytest.raises(RuntimeError):
+            svc.find_aisles()
+
+
 class TestPrices:
     def _product(self, **item):
         return {"productId": "0001111000001", "description": "Made-up Thighs®", "items": [item],

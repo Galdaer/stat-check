@@ -885,6 +885,11 @@ def shop_for_plan() -> dict:
     return dated(change(food, "POST", "/api/shopping/from-plan", {"days": 7}, None))
 
 
+@app.post("/api/shopping/aisles")
+def find_aisles() -> dict:
+    return dated(change(food, "POST", "/api/shopping/aisles", None, None))
+
+
 @app.post("/api/shopping/clear")
 def clear_shopping() -> dict:
     return dated(change(food, "POST", "/api/shopping/clear", None, None))

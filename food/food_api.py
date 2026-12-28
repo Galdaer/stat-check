@@ -22,7 +22,7 @@ import os
 import time
 import threading
 from datetime import date
-from typing import Annotated, Any, Literal, Mapping, Optional
+from typing import Annotated, Any, Collection, Literal, Mapping, Optional
 from urllib.parse import quote
 
 import requests
@@ -125,6 +125,14 @@ class LiveKroger:
     def image(self, upc: str) -> Optional[tuple[bytes, str]]:
         k = self._now()
         return k.image(upc) if k else None
+
+    @property
+    def store(self) -> str:
+        return (k.location if (k := self._now()) else "") or ""
+
+    def spots(self, names: Collection[str]) -> dict[str, Optional[dict]]:
+        k = self._now()
+        return k.spots(names) if k else {}
 
     def prices(self, term: str) -> list[dict]:
         k = self._now()
@@ -890,6 +898,18 @@ def shopping_prices(q: str = Query(min_length=1, max_length=120)) -> dict:
     return run(get_service().shopping_prices, q)
 
 
+class SpotIn(BaseModel):
+    aisle: Optional[int] = Field(None, ge=0, le=999)
+    name: str = Field(min_length=1, max_length=60)
+    bay: Optional[int] = Field(None, ge=0, le=9999)
+
+
+@app.post("/api/shopping/aisles")
+def find_aisles() -> dict:
+    """Asks Kroger where the things on the list are, and gives the list again."""
+    return run(get_service().find_aisles)
+
+
 class ProductIn(BaseModel):
     upc: str = Field(pattern=r"^\d{8,14}$")
     name: str = Field(max_length=200)
@@ -900,6 +920,7 @@ class ProductIn(BaseModel):
     about_lb: Optional[float] = Field(None, gt=0, lt=1000)
     cost: Optional[float] = Field(None, gt=0, lt=10000)
     unit_price: Optional[str] = Field(None, max_length=60)
+    spot: Optional[SpotIn] = None
 
 
 class ShopChangeIn(BaseModel):

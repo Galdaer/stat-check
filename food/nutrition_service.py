@@ -98,6 +98,7 @@ LABEL_KEYS = {"energy_kcal", "fat_g", "sat_fat_g", "sodium_mg", "carbs_g", "fibe
               "protein_g"}
 READINGS_S = 30  # one page asks for the scale and the watch several times; a new weigh-in should show at once
 TANDOOR_CACHE_S = 600  # reading every recipe takes a request each
+SPOT_DAYS, SPOTS_AT_ONCE = 30, 60  # how long an aisle is believed, and how many are asked about in one go
 PLAN_EATEN_DAYS = 60  # what was eaten from the plan is remembered for this long
 PICTURES_S = 14  # to find a page's pictures, well within the time an app waits
 PICTURE_SIDE, CHAT_PICTURE_SIDE = 1200, 800  # pixels: saved in Tandoor, shown in chat
@@ -1764,11 +1765,41 @@ class NutritionService:
     def shopping(self) -> dict:
         his = self.food_settings()
         never = never_match(his["never_eat"])
-        items = [home.show_item(r, never, his["diet"]) for r in self.store.shopping()]
+        rows, known, kroger = self.store.shopping(), self._spots(), bool(self.kroger and self.kroger.ready)
+        items = [{**home.show_item(r, never, his["diet"]), "spot": self._spot(r, known) if kroger else None} for r in rows]
         priced = [i["product"]["cost"] for i in items if not i["got"] and i["product"] and i["product"].get("cost")]
         return {"items": items, "label": ask_label(his["diet"]), "total": round(sum(priced), 2) if priced else None, "priced": len(priced),
-                "to_buy": sum(not i["got"] for i in items), "prices": bool(self.kroger and self.kroger.ready),
+                "to_buy": sum(not i["got"] for i in items), "prices": kroger, "aisles": kroger,
+                "unplaced": sum(i["spot"] is None and not i["got"] and r["key"] not in known for i, r in zip(items, rows)) if kroger else 0,
                 "cart": self.cart is not None}
+
+    def _spots(self) -> dict[str, dict]:
+        """What was found out about where things are in the store that's chosen now, by shopping key. Stores move things around."""
+        kept = self.store.food_settings().get("shop_spots") or {}
+        oldest = (today() - timedelta(days=SPOT_DAYS)).isoformat()
+        return {k: v for k, v in (kept.get("at") or {}).items() if v["on"] > oldest} if self.kroger and kept.get("store") == self.kroger.store else {}
+
+    def _spot(self, row: dict, known: dict[str, dict]) -> Optional[dict]:
+        """sure: it's the very product they picked, not one like it."""
+        product = row.get("product") or {}
+        if product.get("spot") and self.kroger and product.get("store") == self.kroger.store:
+            return {**product["spot"], "sure": True}
+        near = (known.get(row["key"]) or {}).get("spot")
+        return {**near, "sure": False} if near else None
+
+    def find_aisles(self) -> dict:
+        """Look up where the things on the list are, for those not known yet."""
+        if not self.kroger or not self.kroger.ready:
+            raise NotReady("Kroger isn't connected.")
+        store, known = self.kroger.store, self._spots()
+        ask = {r["name"]: r["key"] for r in self.store.shopping()
+               if r["got_at"] is None and r["key"] not in known and self._spot(r, known) is None}
+        if ask:
+            found = self.kroger.spots(list(ask)[:SPOTS_AT_ONCE])
+            with self._carting:
+                self.store.set_food_setting("shop_spots", {"store": store, "at": {
+                    **self._spots(), **{ask[n]: {"on": today().isoformat(), "spot": s} for n, s in found.items()}}})
+        return self.shopping()
 
     def _to_buy(self, key: str, name: str, amount: str, meals: str) -> Optional[int]:
         """A new line on the list, with the Kroger product they picked last time."""
@@ -1882,6 +1913,8 @@ class NutritionService:
 
     def change_shopping(self, item_id: int, got: Optional[bool] = None, removed: bool = False,
                         product: Optional[dict] = None) -> dict:
+        if product and self.kroger:
+            product = {**product, "store": self.kroger.store}
         if not self.store.change_shopping(int(item_id), got, removed, product):
             raise Missing("That isn't on the list any more.")
         return self.shopping()

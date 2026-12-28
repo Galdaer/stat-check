@@ -19,6 +19,7 @@ import re
 import statistics
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Collection, Mapping, Optional
@@ -187,6 +188,25 @@ TO_OZ = {"oz": 1.0, "lb": 16.0, "g": 1 / 28.3495, "kg": 35.274}
 TO_FL_OZ = {"fl oz": 1.0, "ml": 1 / 29.5735, "l": 33.814, "gal": 128.0, "qt": 32.0, "pt": 16.0}
 
 
+def searched(name: str) -> str:
+    return " ".join(re.findall(r"[\w%-]+", name)[:8])
+
+
+def spot(product: dict) -> Optional[dict]:
+    """Where it is in the store: {"aisle": 9, "name": "Aisle 9", "bay": 10}, or aisle None for a department.
+    Kroger numbers those too (dairy is 100), but no sign in the store does."""
+    for at in product.get("aisleLocations") or []:
+        said = " ".join(str(at.get("description") or "").split())
+        if not said:
+            continue
+        numbered = re.fullmatch(r"aisle\s*#?\s*0*(\d{1,3})", said, re.I)
+        bay = str(at.get("bayNumber") or "")
+        return {"aisle": int(numbered[1]) if numbered else None,
+                "name": f"Aisle {int(numbered[1])}" if numbered else said.capitalize()[:60],
+                "bay": int(bay) if bay.isdigit() else None}
+    return None
+
+
 def for_the_list(product: dict) -> Optional[dict]:
     """A product as the shopping list shows it, or None without a price.
     Something sold by weight is priced per pound but comes in packages, so
@@ -200,7 +220,7 @@ def for_the_list(product: dict) -> Optional[dict]:
     size = item.get("size") or ""
     out = {"upc": product["productId"], "name": re.sub(r"\s*[™®]", "", product.get("description") or "").strip(),
            "size": size, "price": each, "regular": regular or each, "by_weight": False,
-           "about_lb": None, "cost": each, "unit_price": None}
+           "about_lb": None, "cost": each, "unit_price": None, "spot": spot(product)}
     if (item.get("soldBy") or "").upper() == "WEIGHT":
         weight = re.match(r"([\d.]+)\s*\[lb_av\]", (product.get("itemInformation") or {}).get("averageWeightPerUnit") or "")
         pounds = float(weight[1]) if weight else None
@@ -315,7 +335,7 @@ class Kroger:
 
     def prices(self, term: str) -> list[dict]:
         """Products for one shopping list line, in Kroger's order."""
-        term = " ".join(re.findall(r"[\w%-]+", term)[:8])
+        term = searched(term)
         if len(term) < 3:
             return []
         try:
@@ -324,6 +344,30 @@ class Kroger:
             log.warning("Kroger's prices not read: %s", type(e).__name__)
             raise NotReady("Kroger didn't answer. Try again in a minute.") from None
         return [p for p in (for_the_list(f) for f in found) if p]
+
+    def spots(self, names: Collection[str]) -> dict[str, Optional[dict]]:
+        """Where things like these are, from the closest few products for each. None when Kroger doesn't say.
+        One that couldn't be asked about is left out."""
+        try:
+            head = self._signed_in()
+        except (requests.RequestException, KeyError, ValueError) as e:
+            log.warning("Kroger's aisles not read: %s", type(e).__name__)
+            raise NotReady("Kroger didn't answer. Try again in a minute.") from None
+
+        def one(name: str) -> tuple[str, Any]:
+            term = searched(name)
+            try:
+                found = self._products(head, term, 5) if len(term) > 2 else []
+            except (requests.RequestException, ValueError):
+                return name, False
+            at = [(s, 1 / n) for n, s in enumerate(map(spot, found), 1) if s]
+            likely: Counter = Counter()  # Kroger's first answers count most: below "baby spinach" comes baby food
+            for s, weight in at:
+                likely[s["name"]] += weight
+            return name, max((s for s, _ in at), key=lambda s: likely[s["name"]], default=None)
+
+        with ThreadPoolExecutor(6) as pool:
+            return {n: s for n, s in pool.map(one, names) if s is not False}
 
     def _fetch(self, wanted: tuple[str, ...]) -> list[dict]:
         head = self._signed_in()
