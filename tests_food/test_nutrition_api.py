@@ -911,6 +911,22 @@ class TestServiceFlow:
         assert protein["amount"] == pytest.approx((1350 * 0.2 / 6) * 2)  # avg of 1 and 3 portions
         assert _nutrient(period["daily_average"], "fiber_g")["flag"] == "low_but_incomplete_data"
 
+    def test_nutrients_day_by_day(self, svc, monkeypatch):
+        import nutrition_service
+        monkeypatch.setattr(nutrition_service, "today", lambda: date(2026, 12, 23))
+        batch = self._butter_chicken(svc)
+        for day, portions in (("2026-12-20", 1), ("2026-12-22", 3), ("2026-12-23", 1)):
+            svc.log_intake(day, batch_id=batch["batch_id"], portions=portions)
+        svc.mark_day("2026-12-20", True)
+        got = svc.nutrient_history(28)
+        # Today is still being eaten, so it isn't there.
+        assert got["end"] == "2026-12-22" and [d["date"] for d in got["days"]] == ["2026-12-20", "2026-12-22"]
+        assert [d["counts"] for d in got["days"]] == [True, False] and got["days_logged"] == 1
+        first, third = (d["amounts"]["protein_g"] for d in got["days"])
+        assert third == pytest.approx(3 * first, rel=0.001)
+        assert _nutrient(got["nutrients"], "protein_g")["amount"] == pytest.approx(first, abs=0.01)
+        assert "fiber_g" in got["days"][0]["unlisted"]
+
     def test_custom_supplement(self, svc):
         food = svc.add_custom_food("Vitamin D3", "1 softgel", 1, {"vit_d_ug": 25})
         entry = svc.log_intake("2026-12-20", food_id=food["food_id"], servings=2)

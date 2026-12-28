@@ -361,6 +361,12 @@ def food_screen(food: Callable, now: datetime, stat: Optional[Callable] = None) 
     return {**base, "average": got["average"], "target": target, "supplements": pills, "days": [got[f"d{i}"] for i in range(len(days))]}
 
 
+def nutrients_screen(food: Callable, now: datetime) -> dict:
+    """Each nutrient day by day, up to yesterday: today is still being eaten."""
+    got = food("GET", "/api/nutrient-history", {"days": max(PERIODS)}, None)
+    return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), **got}
+
+
 def plain_serving(portion: dict) -> dict:
     """USDA names some portions in its own shorthand: RACC is the serving
     size its label rules use, and NLEA serving means the same."""

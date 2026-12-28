@@ -1430,6 +1430,11 @@ def get_period(start: Optional[str] = None, end: Optional[str] = None) -> dict:
     return run(get_service().get_period, start, end)
 
 
+@app.get("/api/nutrient-history")
+def nutrient_history(days: int = Query(90, ge=1, le=92)) -> dict:
+    return run(get_service().nutrient_history, days)
+
+
 # Voice (Home Assistant). Always HTTP 200 with {"ok", "speech"}, so an Assist
 # intent can speak the reply whatever happened; a server error is still 500.
 class VoiceLogIn(BaseModel):

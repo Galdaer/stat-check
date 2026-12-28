@@ -134,6 +134,11 @@ def food_days() -> dict:
     return core.food_screen(food, now(), stat)
 
 
+@app.get("/api/nutrients")
+def nutrients() -> dict:
+    return core.nutrients_screen(food, now())
+
+
 @app.get("/api/heart")
 def heart() -> dict:
     return core.heart_screen(stat, food, now())

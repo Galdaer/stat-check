@@ -2788,6 +2788,23 @@ class NutritionService:
                     "is there, mark them with finish_day.",
         }
 
+    def nutrient_history(self, days: int = 90) -> dict:
+        """Every nutrient on each of the days before today, food and supplements together. A day that
+        looks incomplete is in the list, marked, and out of the averages, as in get_period."""
+        end = parse_day(None) - timedelta(days=1)
+        start = end - timedelta(days=days - 1)
+        totals, _ = self._day_totals(start, end)
+        counted, taken = self._counted(start, end), self._taken(start, end)
+        period = self.get_period(start.isoformat(), end.isoformat())
+        out = []
+        for d in sorted(totals):
+            extra = pills.total(taken.get(d, []))
+            out.append({"date": d.isoformat(), "counts": bool(counted.get(d)),
+                        "amounts": {k: round(totals[d].amounts.get(k, 0.0) + extra.get(k, 0.0), 3) for k in NUTRIENT_KEYS},
+                        "unlisted": [k for k in NUTRIENT_KEYS if totals[d].coverage(k) < 0.8]})
+        return {"start": period["start"], "end": period["end"], "days_logged": period["days_logged"],
+                "nutrients": period["daily_average"], "days": out}
+
     # totals -------------------------------------------------------------
     def sync_days(self, days: list[date]) -> bool:
         """Rewrite these days' NutritionDaily points. Only complete days are
