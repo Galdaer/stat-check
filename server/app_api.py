@@ -588,6 +588,62 @@ def recipe(tandoor_id: int = Path(ge=1, le=9_999_999_999)) -> dict:
     return core.recipe_screen(food, now(), tandoor_id, os.environ.get("HEALTH_APP_TANDOOR_URL", ""))
 
 
+class RecipeTextIn(BaseModel):
+    """A recipe the way people write one: ingredients and steps as lines of text."""
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=128, pattern=r"\S")
+    servings: int = Field(ge=1, le=200)
+    ingredients: str = Field(min_length=1, max_length=20_000)
+    steps: str = Field("", max_length=60_000)
+    description: str = Field("", max_length=512)
+    working_time_min: int = Field(0, ge=0, le=10_000)
+    waiting_time_min: int = Field(0, ge=0, le=100_000)
+
+
+class RecipeLinkIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(min_length=8, max_length=1024, pattern=r"^https?://\S+$")
+
+
+class StepChangeIn(BaseModel):
+    """One step: new words for it, or a new one without an id."""
+    model_config = ConfigDict(extra="forbid")
+    step_id: Optional[int] = None
+    text: Optional[str] = Field(None, max_length=20_000)
+    remove: bool = False
+
+
+class RecipeChangeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seen: list[int] = Field(max_length=200)
+    steps: list[StepChangeIn] = Field([], max_length=100)
+    name: Optional[str] = Field(None, min_length=1, max_length=128)
+    servings: Optional[int] = Field(None, ge=1, le=200)
+    description: Optional[str] = Field(None, max_length=512)
+    working_time_min: Optional[int] = Field(None, ge=0, le=10_000)
+    waiting_time_min: Optional[int] = Field(None, ge=0, le=100_000)
+
+
+@app.post("/api/recipe")
+def write_recipe(body: RecipeTextIn) -> dict:
+    return change(food, "POST", "/api/recipe-page", None, body.model_dump())
+
+
+@app.post("/api/recipe/from-link")
+def recipe_from_link(body: RecipeLinkIn) -> dict:
+    return change(food, "POST", "/api/recipe-page/from-link", None, body.model_dump())
+
+
+@app.put("/api/recipe/{tandoor_id}")
+def change_recipe(body: RecipeChangeIn, tandoor_id: int = Path(ge=1, le=9_999_999_999)) -> dict:
+    return change(food, "PUT", f"/api/recipe-page/{tandoor_id}", None, body.model_dump(exclude_unset=True))
+
+
+@app.delete("/api/recipe/{tandoor_id}")
+def delete_recipe(tandoor_id: int = Path(ge=1, le=9_999_999_999)) -> dict:
+    return change(food, "DELETE", f"/api/recipe-page/{tandoor_id}", None, None)
+
+
 @app.get("/api/plan-ideas")
 def plan_ideas(days: int = Query(7, ge=1, le=14), meals: list[str] = Query(["Lunch", "Dinner"], max_length=8),
                use: list[str] = Query([], max_length=8), seed: int = Query(0, ge=0, le=1_000_000)) -> dict:
@@ -632,7 +688,10 @@ def save_match(tandoor_id: int, body: MatchIn) -> dict:
 
 @app.get("/api/dishes")
 def dishes() -> dict:
-    return change(food, "GET", "/api/dishes", None, None)
+    got = change(food, "GET", "/api/dishes", None, None)
+    for d in got["dishes"]:
+        d["photo"] = f"recipe:t{d['tandoor_id']}" if d.get("has_picture") else None
+    return {**got, "can_add": True}
 
 
 class PlanIn(BaseModel):

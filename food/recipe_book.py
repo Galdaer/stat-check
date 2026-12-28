@@ -106,11 +106,23 @@ class Book:
                 {**items.get(i.get("id"), {}), **i} for i in s["ingredients"]]} if "ingredients" in s else {})} for s in body["steps"]]}
         return self.store.book_put("recipe", row_id, self._recipe({**old, **body}))
 
+    def _delete_recipe(self, _body: Any, row_id: int) -> None:
+        """Meals planned with it stay on the plan, by its name."""
+        recipe = self._row("recipe", row_id)
+        for meal in self.store.book_rows("meal"):
+            if meal.get("recipe") == row_id:
+                self.store.book_put("meal", meal["id"], {**meal, "recipe": None, "title": (meal.get("title") or recipe["name"])[:64]})
+        if old := re.match(r"/book/(\d+)-", recipe.get("image") or ""):
+            self.store.book_drop("picture", int(old[1]))
+        self.store.book_drop("recipe", row_id)
+
     def _set_image(self, row_id: int, files: Any) -> dict:
         recipe = self._row("recipe", row_id)
         try:
             data = files["image"][1] if "image" in files else pictures.fetch(files["image_url"][1])
             jpeg = pictures.as_jpeg(data, PICTURE_SIDE)
+        except ImportError:  # inside a phone app, for now
+            raise BookError("Pictures can't be kept here yet") from None
         except ValueError as e:
             raise BookError(words(e)) from None
         row = {"jpeg": base64.b64encode(jpeg).decode()}
@@ -128,9 +140,9 @@ class Book:
         try:
             found = recipe_page.read(pictures.fetch(url, page=True).decode("utf-8", "replace"), url)
         except ValueError as e:
-            raise BookError(words(e)) from None
+            raise BookError(words(e), 422) from None
         if found is None:
-            raise BookError("That page doesn't list its recipe in a way this can read. Add the recipe by hand instead")
+            raise BookError("That page doesn't list its recipe in a way this can read. Add the recipe by hand instead", 422)
         return {"recipe": found, "images": []}
 
     def _get_unit(self, _params: dict) -> list[dict]:

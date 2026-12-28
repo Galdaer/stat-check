@@ -242,7 +242,7 @@ def run(fn, *args, **kwargs) -> Any:
     except FdcError as e:
         raise HTTPException(status_code=e.status_code, detail=words(e))
     except BookError as e:  # the built-in recipes, so a 404 is theirs and not another program's
-        raise HTTPException(status_code=404 if e.status_code == 404 else 502, detail=e.said)
+        raise HTTPException(status_code=e.status_code if e.status_code in (404, 422) else 502, detail=e.said)
     except TandoorError as e:
         raise HTTPException(status_code=502, detail=f"Tandoor: {e.said}")
     except RuntimeError as e:
@@ -344,6 +344,63 @@ class IngredientsIn(BaseModel):
 def change_ingredients(tandoor_id: int, body: IngredientsIn) -> dict:
     # Only what was sent: an amount of null means "to taste", and one left out means no change.
     return run(get_service().change_ingredients, tandoor_id, body.seen, [c.model_dump(exclude_unset=True) for c in body.changes])
+
+
+class RecipeTextIn(BaseModel):
+    """A recipe the way people write one: ingredients and steps as lines of text."""
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=128, pattern=r"\S")
+    servings: int = Field(ge=1, le=200)
+    ingredients: str = Field(min_length=1, max_length=20_000)
+    steps: str = Field("", max_length=60_000)
+    description: str = Field("", max_length=512)
+    working_time_min: int = Field(0, ge=0, le=10_000)
+    waiting_time_min: int = Field(0, ge=0, le=100_000)
+
+
+class RecipeLinkIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(min_length=8, max_length=1024, pattern=r"^https?://\S+$")
+
+
+class StepChangeIn(BaseModel):
+    """One step: new words for it, or a new one without an id."""
+    model_config = ConfigDict(extra="forbid")
+    step_id: Optional[int] = None
+    text: Optional[str] = Field(None, max_length=20_000)
+    remove: bool = False
+
+
+class RecipeChangeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seen: list[int] = Field(max_length=200)
+    steps: list[StepChangeIn] = Field([], max_length=100)
+    name: Optional[str] = Field(None, min_length=1, max_length=128)
+    servings: Optional[int] = Field(None, ge=1, le=200)
+    description: Optional[str] = Field(None, max_length=512)
+    working_time_min: Optional[int] = Field(None, ge=0, le=10_000)
+    waiting_time_min: Optional[int] = Field(None, ge=0, le=100_000)
+
+
+@app.post("/api/recipe-page")
+def write_recipe(body: RecipeTextIn) -> dict:
+    return run(lambda: get_service().write_recipe(**body.model_dump()))
+
+
+@app.post("/api/recipe-page/from-link")
+def recipe_from_link(body: RecipeLinkIn) -> dict:
+    return run(get_service().recipe_from_link, body.url)
+
+
+@app.put("/api/recipe-page/{tandoor_id}")
+def change_recipe(tandoor_id: int, body: RecipeChangeIn) -> dict:
+    sent = body.model_dump(exclude_unset=True)
+    return run(lambda: get_service().change_recipe(tandoor_id, sent.pop("seen"), sent.pop("steps", []), **sent))
+
+
+@app.delete("/api/recipe-page/{tandoor_id}")
+def delete_recipe(tandoor_id: int) -> dict:
+    return run(get_service().delete_recipe, tandoor_id)
 
 
 class TandoorUrlIn(BaseModel):

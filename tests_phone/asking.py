@@ -51,6 +51,18 @@ for n in range(1000000000, 1000000040):
         ask("GET", f"recipe/{n}")
         break
 assert recipe, "the made-up food has a recipe"
+typed = {"name": "Leek pasta", "servings": 4, "ingredients": "1 1/2 lb leeks, sliced\n2 tbsp olive oil\n\u00bd cup breadcrumbs", "steps": "1. Soften the leeks in the oil.\n2. Add the breadcrumbs."}
+own = ask("POST", "recipe", typed)["id"]
+ask("POST", "recipe", typed)  # the same tap twice
+ask("POST", "recipe", {**typed, "name": " "})
+steps = [s["id"] for s in ask("GET", f"recipe/{own}")["steps"]]
+ask("PUT", f"recipe/{own}", {"seen": steps, "name": "Leeks", "servings": 2, "steps": [{"step_id": steps[0], "text": "Fry."}, {"step_id": steps[1], "remove": True}, {"text": "Serve."}]})
+ask("PUT", f"recipe/{own}", {"seen": steps, "name": "An old page"})
+ask("POST", "recipe/from-link", {"url": "http://127.0.0.1/soup"})  # not a public address
+ask("GET", "dishes")
+ask("DELETE", f"recipe/{own}")
+ask("DELETE", f"recipe/{own}")
+ask("DELETE", "recipe/14")
 key = "key-{:08d}".format
 day = demo_data.today(TZ)
 ask("POST", "water", {"key": key(1), "ml": 500})

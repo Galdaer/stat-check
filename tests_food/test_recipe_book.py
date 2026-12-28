@@ -140,3 +140,64 @@ def test_ingredients_change_from_the_app(home):
     assert [i["food"] for i in now["steps"][1]["ingredients"]][-2:] == ["olive oil", "leeks"]
     assert sum(i["amount"] or 0 for s in now["steps"] for i in s["ingredients"] if i["food"] == "leeks") == 2
     assert home.recipe_units()["volume"][1] == "tbsp"
+
+
+TYPED = dict(name="Leek pasta", servings=4, ingredients="""\u2022 1 \u00bd lb leeks, sliced
+- 2 tbsp olive oil
+
+For the topping:
+\u00bd cup breadcrumbs
+salt""", steps="""1. Soften the leeks in the olive oil.
+2) Toast the breadcrumbs and scatter them over.""", description="", working_time_min=20, waiting_time_min=0)
+
+
+def test_a_price_is_not_a_note():
+    got = recipe_page.ingredient("2 Tbsp butter (softened) ($0.20)", 0)
+    assert (got["food"]["name"], got["note"]) == ("butter", "(softened)")
+
+
+def test_one_typed_as_text_becomes_a_recipe_to_cook_from(home):
+    made = home.write_recipe(**TYPED)
+    assert made["created"] and home.write_recipe(**TYPED) == {**made, "created": False}  # the same tap twice
+    page = home.recipe_page(made["id"])
+    assert [s["text"] for s in page["steps"]] == ["Soften the leeks in the olive oil.", "Toast the breadcrumbs and scatter them over."]
+    one, two = ([(i["amount"], i["unit"], i["food"], i["note"]) for i in s["ingredients"]] for s in page["steps"])
+    assert one == [(1.5, "lb", "leeks", "sliced"), (2, "tbsp", "olive oil", None)]
+    assert two == [(0.5, "cup", "breadcrumbs", "for the topping"), (None, None, "salt", "for the topping")]
+    assert (page["servings"], page["working_minutes"], page["can_delete"]) == (4, 20, True)
+    assert "added by claude" not in home.tandoor_get(made["id"])["keywords"]
+    with pytest.raises(ValueError, match="at least one ingredient"):
+        home.write_recipe(**{**TYPED, "name": "Air", "ingredients": "\n For the sauce:\n"})
+    assert recipe_page.typed_steps("Step 1\nBoil 2 eggs.\nPeel.\n\nStep 2: Mash them.") == ["Boil 2 eggs.\nPeel.", "Mash them."]
+    assert recipe_page.typed_steps("1.\nBoil\n12 eggs go in") == ["Boil", "12 eggs go in"]
+
+
+def test_everything_about_one_is_changed_in_one_save(home):
+    rid = home.write_recipe(**TYPED)["id"]
+    a, b = [s["id"] for s in home.recipe_page(rid)["steps"]]
+    now = home.change_recipe(rid, [a, b], [{"step_id": a, "text": "Fry the leeks."}, {"step_id": b, "remove": True}, {"text": "Serve."}], name="Leeks", servings=2)
+    assert (now["name"], now["servings"], [s["text"] for s in now["steps"]]) == ("Leeks", 2, ["Fry the leeks.", "Serve."])
+    assert sorted(i["food"] for s in now["steps"] for i in s["ingredients"]) == ["breadcrumbs", "leeks", "olive oil", "salt"]  # none lost with its step
+    with pytest.raises(ValueError, match="changed since you opened it"):
+        home.change_recipe(rid, [a, b], [], name="Old page")
+
+
+def test_deleting_one_leaves_its_meals_on_the_plan(home):
+    rid = home.write_recipe(**TYPED)["id"]
+    home.plan_meals([{"date": _day(1), "meal": "Dinner", "tandoor_id": rid, "servings": 2}])
+    assert home.delete_recipe(rid) == {"deleted": rid} and home.dishes() == []
+    assert [m["name"] for m in home.meal_plan(None, 7)["meals"]] == ["Leek pasta"]
+    with pytest.raises(rb.TandoorError) as e:
+        home.recipe_page(rid)
+    assert e.value.status_code == 404
+    with pytest.raises(ValueError, match="in Tandoor"):
+        home.delete_recipe(14)
+
+
+def test_the_list_has_every_recipe_and_says_what_does_not_fit(home):
+    home.write_recipe(**TYPED)
+    home.tandoor_add(SOUP)
+    home.set_food_settings({"diet": {"gluten": "strict"}, "never_eat": ["leeks"]})
+    pasta, soup = home.dishes()
+    assert pasta["diet"] == {"verdict": "no", "foods": ["breadcrumbs"]} and pasta["never"] and not pasta["has_picture"]
+    assert soup["name"] == "Leek soup" and (soup["diet"] or {}).get("verdict") != "no"

@@ -32,6 +32,8 @@ import nutrition_supplements as pills
 from nutrition_barcode import look_up
 from nutrition_diet import RULES, ask_label
 from nutrition_diet import recipe as diet_check
+import recipe_page
+from recipe_book import FIRST_ID
 from nutrition_body import body
 from nutrition_barcode import normalize as normalize_barcode
 from nutrition_core import (
@@ -455,7 +457,7 @@ class NutritionService:
         recipe = self.store.get_recipe(max(ids)) if ids else None
         # recipe_id is what a cooking of it is recorded under, None until its nutrients are worked out.
         return {**out, "nutrition": self._recipe_nutrition(recipe, out.pop("properties")), "recipe_id": recipe["id"] if recipe else None,
-                "nutrients_old": int(tandoor_id) in self.store.outdated_recipes()}
+                "nutrients_old": int(tandoor_id) in self.store.outdated_recipes(), "can_delete": int(tandoor_id) >= FIRST_ID}
 
     def _recipe_nutrition(self, recipe: Optional[dict], written: list[dict]) -> list[dict]:
         """One serving, beside their own daily targets. Without a recipe worked
@@ -480,6 +482,34 @@ class NutritionService:
         out = self.tandoor_edit(tandoor_id, ingredients=changes)
         lost = [i.get("food") or i.get("header") for i in out.get("lost", {}).get("ingredients", [])]
         return {**self.recipe_page(tandoor_id), "changed": out["changed"], "lost": [x for x in lost if x]}
+
+    def write_recipe(self, name: str, servings: int, ingredients: str, steps: str, **details: Any) -> dict:
+        """One typed by hand, the way people write them. Each ingredient goes to the step that names it."""
+        items, told = recipe_page.typed(ingredients), recipe_page.typed_steps(steps)
+        if not items:
+            raise Wrong("Type at least one ingredient")
+        if len(items) > 200 or len(told) > 100:
+            raise Wrong("That's more than one recipe can hold: 200 ingredients and 100 steps")
+        made = self.tandoor_add({"name": name, "servings": servings, "ingredients": items, "steps": told, "by_hand": True, **details})
+        return {k: made[k] for k in ("id", "name", "created")}
+
+    def recipe_from_link(self, url: str) -> dict:
+        got = self.tandoor_import_url(url)
+        return {"id": got["id"], "name": got["name"], "created": got["created"], "picture": bool(got.get("image"))}
+
+    def change_recipe(self, tandoor_id: int, seen: list[int], steps: list[dict], **details: Any) -> dict:
+        """Its name, servings, times and steps as one save. seen is every step the page showed; see change_ingredients."""
+        if sorted(s["id"] for s in self.recipe_page(tandoor_id)["steps"]) != sorted(seen):
+            raise Wrong("The recipe has changed since you opened it. Go back and open it again to see how it is now.")
+        out = self.tandoor_edit(tandoor_id, steps=steps or None, **details)
+        return {**self.recipe_page(tandoor_id), "changed": out["changed"]}
+
+    def delete_recipe(self, tandoor_id: int) -> dict:
+        if tandoor_id < FIRST_ID:
+            raise Wrong("This recipe is in Tandoor, so delete it there")
+        self._tandoor().request("DELETE", f"recipe/{tandoor_id}/")
+        self.forget_tandoor()
+        return {"deleted": tandoor_id}
 
     def tandoor_get(self, tandoor_id: int) -> dict:
         from tandoor_client import get
@@ -1554,11 +1584,19 @@ class NutritionService:
 
         return meal_types(self._tandoor())
 
+    @staticmethod
+    def _against(original: dict, diet: dict) -> Optional[dict]:
+        """What in a recipe breaks their strict rules, or might. None when nothing listed does."""
+        got = diet_check([(n["food"], n.get("note")) for n in home.ingredient_names(original)], diet)
+        why = {"no": "contains", "unknown": "unknown", "check": "check"}.get(got["verdict"])
+        return {"verdict": got["verdict"], "foods": got[why][:4]} if why else None
+
     def dishes(self) -> list[dict]:
-        """Their Tandoor recipes, to put on the plan."""
+        """Every recipe they have. One that doesn't fit their diet is there too, and says why."""
         rows = self._originals()
         linked = self.store.recipes_for_tandoor([int(o["id"]) for o in rows])
-        never = never_match(self.food_settings()["never_eat"])
+        chosen = self.food_settings()
+        never, diet = never_match(chosen["never_eat"]), chosen["diet"]
         out = []
         for o in rows:
             ids = linked.get(int(o["id"]))
@@ -1566,7 +1604,8 @@ class NutritionService:
             got = self._per_serving(recipe).amounts if recipe else {}
             out.append({"tandoor_id": o["id"], "name": o["name"], "servings": o.get("servings"),
                         "kcal": round(got["energy_kcal"]) if "energy_kcal" in got else None,
-                        "never": any(never(n["food"]) for n in home.ingredient_names(o))})
+                        "never": any(never(n["food"]) for n in home.ingredient_names(o)), "has_picture": bool(o.get("has_picture")),
+                        "diet": self._against(o, diet)})
         return sorted(out, key=lambda x: x["name"].casefold())
 
     def cooked(self, key: str, recipe_id: int, portions: float, scale: float = 1.0,

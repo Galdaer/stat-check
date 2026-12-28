@@ -306,7 +306,7 @@ def create(client, spec, allow_duplicate=False):
         "source_url": spec.get("source_url") or "",
         "working_time": spec.get("working_time_min") or 0,
         "waiting_time": spec.get("waiting_time_min") or 0,
-        "keywords": [{"name": k} for k in [*(spec.get("keywords") or []), CREATED_KEYWORD]],
+        "keywords": [{"name": k} for k in [*(spec.get("keywords") or []), *([] if spec.get("by_hand") else [CREATED_KEYWORD])]],
         "steps": body_steps,
     }
     created = client.request("POST", "recipe/", json=body)

@@ -83,10 +83,32 @@ def ingredient(text: str, order: int) -> dict:
         if m["to"]:
             notes.append(f"{m['n']}{m['to']}".replace(" ", ""))
         text = rest
-    notes += re.findall(r"\([^()]*\)", text)
+    notes += [n for n in re.findall(r"\([^()]*\)", text) if not re.fullmatch(r"\(\$[\d.,]+\)", n)]  # some sites give each one's price
     name, _, after = re.sub(r"\([^()]*\)", " ", text).partition(",")
     food = " ".join(name.split()).removeprefix("of ") or text
     return {**out, "food": {"name": food[:128]}, "note": ", ".join(x for x in (*notes, " ".join(after.split())) if x)[:256]}
+
+
+def typed(text: str) -> list[dict]:
+    """Ingredients someone typed or pasted, one a line, in tandoor_client.create's shape.
+    A heading such as "For the sauce:" goes along as a note, since each one moves to its step."""
+    out, part = [], ""
+    for line in text.splitlines():
+        line = re.sub(r"^\s*(?:[-*\u2022\u25aa\u2610]|\[ ?\])\s*", "", line).strip()
+        if line.endswith(":"):
+            part = line[:-1].strip().lower()
+        elif line:
+            i = ingredient(line, 0)
+            out.append({"food": i["food"]["name"], "amount": None if i["no_amount"] else i["amount"], "unit": (i["unit"] or {}).get("name"),
+                        "note": ", ".join(x for x in (i["note"], part) if x)[:256]})
+    return out
+
+
+def typed_steps(text: str) -> list[str]:
+    """One a line, or one a paragraph when there are empty lines between them. Their own numbers are dropped."""
+    parts = re.split(r"\n\s*\n", text) if re.search(r"\n\s*\n", text.strip()) else text.splitlines()
+    plain = [re.sub(r"^\s*(?:step\s*\d{1,2}\s*[.):]?\s+|\d{1,2}\s*[.):]\s+|[-*\u2022]\s+)", "", p, flags=re.I).strip() for p in parts]
+    return [p for p in plain if p and not re.fullmatch(r"(?:step\s*)?\d{1,2}[.):]?", p, re.I)]
 
 
 def read(page: str, url: str) -> Optional[dict]:

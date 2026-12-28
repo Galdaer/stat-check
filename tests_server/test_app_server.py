@@ -560,6 +560,17 @@ def test_an_ingredient_is_sent_on_the_way_it_came(monkeypatch):
             app_api.IngredientChangeIn(**bad)
 
 
+def test_the_recipe_list_has_pictures_and_a_whole_recipe_is_sent_on(monkeypatch):
+    import app_api
+    sent = []
+    monkeypatch.setattr(app_api, "food", lambda *a: sent.append(a) or {"dishes": [{"tandoor_id": 14, "has_picture": True}, {"tandoor_id": 15}]})
+    got = app_api.dishes()
+    assert [d["photo"] for d in got["dishes"]] == ["recipe:t14", None] and got["can_add"]
+    app_api.change_recipe(app_api.RecipeChangeIn(seen=[1], name="Soup"), 14)
+    app_api.delete_recipe(1_000_000_003)
+    assert sent[1:] == [("PUT", "/api/recipe-page/14", None, {"seen": [1], "name": "Soup"}), ("DELETE", "/api/recipe-page/1000000003", None, None)]
+
+
 def test_a_recipe_that_is_gone_says_so_and_is_not_a_crash(monkeypatch):
     from fastapi.testclient import TestClient
     import app_api
