@@ -468,8 +468,14 @@ class MemoryStore:
     def add_custom_food(self, name, nutrients, portions):
         fid, self.next_custom = self.next_custom, self.next_custom - 1
         self.foods[fid] = {"id": fid, "description": name, "data_type": "Custom",
-                           "nutrients": nutrients, "portions": portions}
+                           "nutrients": nutrients, "portions": portions, "source": "custom"}
         return fid
+
+    def change_custom_food(self, fid, name, nutrients, portions):
+        self.foods[fid].update(description=name, nutrients=nutrients, portions=portions)
+
+    def days_with_food(self, food_id, since):
+        return sorted({e["eaten_on"] for e in self.log.values() if not e["deleted"] and e["food_id"] == food_id})
 
     def search_fdc_foods(self, words, data_types=None):
         return [f for f in self.foods.values()

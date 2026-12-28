@@ -73,6 +73,11 @@ ask("POST", "water", {"key": key(1), "ml": 500})  # the same tap twice
 ask("POST", "water", {"key": key(2), "ml": 0})
 ask("POST", "water", {"key": "x", "ml": 5})
 ask("GET", "water")
+milk = ask("POST", "barcode/0051500255162", {"name": "Oat milk", "serving_description": "1 cup", "serving_grams": 240, "nutrients_per_serving": {"energy_kcal": 70}})["food"]["food_id"]
+ask("GET", f"foods/{milk}/label")
+ask("PUT", f"foods/{milk}/label", {"name": "Oat milk", "serving_description": "1 cup", "serving_grams": 240, "nutrients_per_serving": {"energy_kcal": 70, "carbs_g": 3}})
+ask("GET", "barcode/0051500255162")
+ask("GET", "foods/-99999/label")
 pots = ask("GET", "leftovers")["batches"]
 assert pots, "the made-up food has leftovers"
 pot = pots[0]["batch_id"]

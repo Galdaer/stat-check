@@ -2560,8 +2560,7 @@ class NutritionService:
         code = normalize_barcode(code)
         known = self.store.barcode_food(code)
         if known is not None:
-            food = self._serving(known)
-            return {"code": code, "status": "saved", "food": food, "fields": label_fields(food["per_serving"])}
+            return self._label(known, code)
         diet = self.food_settings()["diet"]
         draft, answered = look_up(code, diet, self.fdc.by_barcode)
         if draft:
@@ -2576,8 +2575,39 @@ class NutritionService:
         code = normalize_barcode(code)
         food = self.add_custom_food(name, serving_description, serving_grams, nutrients_per_serving)
         self.store.set_barcode(code, food["food_id"])
-        saved = self._serving(food["food_id"])
-        return {"code": code, "status": "saved", "food": saved, "fields": label_fields(saved["per_serving"])}
+        return self._label(food["food_id"], code)
+
+    def _label(self, food_id: int, code: Optional[str] = None) -> dict:
+        """A saved food, with what its label says. An estimate isn't on the label, so its line is empty."""
+        food = self._serving(food_id)
+        kept, grams = self.store.get_foods([food_id])[food_id]["nutrients"], food["serving"]["grams"]
+        return {"code": code, "status": "saved", "food": food,
+                "fields": label_fields({k: float(f"{v * grams / 100:.4g}") for k, v in kept.items()})}
+
+    def _own_food(self, food_id: int) -> int:
+        food = self.store.get_foods([int(food_id)]).get(int(food_id))
+        if food is None:
+            raise Missing(f"No food with id {food_id}")
+        if int(food_id) > 0:
+            raise Wrong("this food's numbers are USDA's, so they can't be changed")
+        return int(food_id)
+
+    def food_label(self, food_id: int) -> dict:
+        return self._label(self._own_food(food_id))
+
+    def correct_food(self, food_id: int, name: str, serving_description: str, serving_grams: float,
+                     nutrients_per_serving: dict[str, float]) -> dict:
+        """Put right a food they added. Unlike a new one, this also corrects
+        the meals, recipes and plans it's in."""
+        fid, name = self._own_food(food_id), (name or "").strip()
+        if not name:
+            raise Wrong("name is empty")
+        self.store.change_custom_food(fid, name, per_100g_from_serving(nutrients_per_serving, float(serving_grams)),
+                                      [{"description": serving_description or "1 serving", "grams": float(serving_grams)}])
+        self._alike.pop(fid, None)
+        d = today()
+        self.sync_days(self.store.days_with_food(fid, d - timedelta(days=365)) or [d])
+        return self._label(fid)
 
     def _serving(self, food_id: int) -> dict:
         food = self._foods([food_id])[food_id]

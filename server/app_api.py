@@ -401,6 +401,17 @@ class LabelIn(BaseModel):
     nutrients_per_serving: dict[str, float]
 
 
+@app.get("/api/foods/{food_id}/label")
+def food_label(food_id: int) -> dict:
+    """What a food they added says on its label, to check or correct."""
+    return change(food, "GET", f"/api/foods/{food_id}/label", None, None)
+
+
+@app.put("/api/foods/{food_id}/label")
+def correct_food(food_id: int, body: LabelIn) -> dict:
+    return change(food, "PUT", f"/api/foods/{food_id}/label", None, body.model_dump())
+
+
 @app.post("/api/barcode/{code}")
 def save_barcode(body: LabelIn, code: str = Barcode) -> dict:
     return change(food, "PUT", f"/api/barcode/{code}", None, body.model_dump())

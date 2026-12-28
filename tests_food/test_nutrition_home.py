@@ -477,6 +477,24 @@ class TestWeek:
         with pytest.raises(nutrition_service.Missing):
             full.batch_left(batch, 1, 0, 0)
 
+    def test_a_saved_food_can_be_put_right(self, full):
+        milk = full.add_custom_food("Oat milk", "1 cup", 240, {"energy_kcal": 70, "copper_mg": 0.0696})["food_id"]
+        full.log_intake(food_id=milk, grams=240, confirmed=True)
+        says = lambda x: {f["key"]: f["value"] for f in x["fields"]}  # noqa: E731
+        was = full.food_label(milk)
+        assert (was["status"], says(was)["energy_kcal"], says(was)["carbs_g"], says(was)["copper_mg"]) == ("saved", 70, None, 0.0696)
+        got = full.correct_food(milk, "Oat milk", "1 cup", 240, {"energy_kcal": 70, "carbs_g": 3, "sugars_g": 0})
+        assert got["food"]["food_id"] == milk and says(got)["carbs_g"] == 3 and says(got)["sugars_g"] == 0
+        [entry] = full.get_day(by_food=True)["entries"]
+        assert entry["amounts"]["carbs_g"] == 3, "what was logged with it is right too"
+        full.ensure_foods([1002])
+        with pytest.raises(nutrition_service.Wrong, match="USDA"):
+            full.correct_food(1002, "Lentils", "1 cup", 200, {"energy_kcal": 1})
+        with pytest.raises(nutrition_service.Missing):
+            full.food_label(-999)
+        with pytest.raises(nutrition_service.Wrong):
+            full.correct_food(milk, " ", "1 cup", 240, {"energy_kcal": 1})
+
     def test_a_title_can_be_something_they_cooked(self, full):
         rid = full.store.add_recipe("Whatever's left", 2, None, None, [{"food_id": 1002, "grams": 400}])
         full.ensure_foods([1002])

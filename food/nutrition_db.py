@@ -458,6 +458,20 @@ class PostgresStore:
         assert row is not None
         return int(row["id"])
 
+    def change_custom_food(self, food_id: int, name: str, nutrients: dict, portions: list[dict]) -> None:
+        from psycopg.types.json import Jsonb
+
+        self._all("UPDATE foods SET description = %s, nutrients = %s, portions = %s WHERE id = %s AND source = 'custom' RETURNING id",
+                  (name, Jsonb(nutrients), Jsonb(portions), food_id))
+
+    def days_with_food(self, food_id: int, since: date) -> list[date]:
+        """The days it was logged on, on its own or in something cooked."""
+        return [r["eaten_on"] for r in self._all(
+            """SELECT DISTINCT i.eaten_on FROM intake_log i LEFT JOIN batches b ON b.id = i.batch_id
+                WHERE i.deleted_at IS NULL AND i.eaten_on >= %s
+                  AND (i.food_id = %s OR b.recipe_id IN (SELECT recipe_id FROM recipe_ingredients WHERE food_id = %s))
+                ORDER BY i.eaten_on""", (since, food_id, food_id))]
+
     def search_custom_foods(self, query: str, limit: int = 10) -> list[dict]:
         return self._all(
             """SELECT * FROM foods WHERE source = 'custom' AND description ILIKE %s

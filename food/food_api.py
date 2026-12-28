@@ -1355,6 +1355,17 @@ class BarcodeIn(BaseModel):
     nutrients_per_serving: dict[str, float]
 
 
+@app.get("/api/foods/{food_id}/label")
+def food_label(food_id: int) -> dict:
+    return run(get_service().food_label, food_id)
+
+
+@app.put("/api/foods/{food_id}/label")
+def correct_food(food_id: int, body: BarcodeIn) -> dict:
+    return run(get_service().correct_food, food_id, body.name, body.serving_description, body.serving_grams,
+               body.nutrients_per_serving)
+
+
 @app.put("/api/barcode/{code}")
 def save_barcode(code: str, body: BarcodeIn) -> dict:
     return run(get_service().save_barcode, code, body.name, body.serving_description,

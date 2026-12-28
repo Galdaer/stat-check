@@ -69,7 +69,7 @@ def test_they_were_really_answered(both):
     """Two versions that both fail would agree as well."""
     refused = [a["asked"] for a in both[1] if a["status"] >= 400 and a["status"] != 409]
     needs_words = {"GET restaurant", "GET foods", "GET shopping/prices"}
-    assert all(asked in needs_words or any(x in asked for x in ("metric=no", "period=5", "q=o", '"ml": 0', '"key": "x"', '"tired": 7', "nope", '["x"]', "2000", "nothing-here", "devices", "recipe/12345", "9000", '"name": " "', "An old page", "nobody has this", "from-link", "DELETE recipe/", '"fridge": 40', '"fridge": -1', '"fridge": 1,'))
+    assert all(asked in needs_words or any(x in asked for x in ("metric=no", "period=5", "q=o", '"ml": 0', '"key": "x"', '"tired": 7', "nope", '["x"]', "2000", "nothing-here", "devices", "recipe/12345", "9000", '"name": " "', "An old page", "nobody has this", "from-link", "DELETE recipe/", '"fridge": 40', '"fridge": -1', '"fridge": 1,', "-99999"))
                for asked in refused), refused
     assert [a["status"] for a in both[1]].count(500) == 0
     recipes = [a["status"] for a in both[1] if a["asked"].startswith(("POST recipe", "PUT recipe", "DELETE recipe"))]
