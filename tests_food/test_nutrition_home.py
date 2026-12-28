@@ -393,6 +393,38 @@ class TestShopping:
         assert "gluten" in got["items"][0]["warn"] and got["items"][1]["warn"] is None
         assert full.shop_for_plan()["added"] == []  # nothing twice
 
+    @pytest.mark.parametrize("amount,times,want", [("1 1/2 cups", 2, "3 cups"), ("1/3 cup", 2, "0.67 cup"), ("2", .5, "1"), ("2-3 cloves", 2, "2-3 cloves"),
+                                                   ("a pinch", 3, "a pinch"), ("", 2, ""), ("1 lb", 1, "1 lb")])
+    def test_for_more_or_fewer(self, amount, times, want):
+        assert home.times_as_much(amount, times) == want
+
+    def test_one_recipe(self, full):
+        full.add_shopping([{"name": "lime", "amount": "1"}])
+        got = full.recipe_needs(15, 2)
+        assert got["name"] == "Fish tacos" and {"key": "lime", "name": "lime", "amount": "2", "pantry": False, "listed": True} in got["items"]
+        assert [i["name"] for i in got["items"] if i["pantry"]] == ["cod"], "said, and theirs to judge"
+        assert len(full.shopping()["items"]) == 1, "looking changes nothing"
+        after = full.shop_for_recipe(got["name"], [{k: i[k] for k in ("key", "name", "amount")} for i in got["items"] if not i["pantry"]])
+        lime = next(i for i in after["items"] if i["name"] == "lime")
+        assert after["more"] == ["lime"] and (lime["amount"], lime["meals"]) == ("1 + 2", "Fish tacos") and "soy sauce" in after["added"]
+        with pytest.raises(LookupError):
+            full.recipe_needs(999)
+
+    def test_the_plan_tells_what_is_on_the_list_from_what_is_missing(self, full):
+        def tacos():
+            m = next(m for m in full.week("2026-12-23")["meals"] if m["tandoor_id"] == 15)
+            return m["missing"], m["listed"]
+        assert tacos() == (["soy sauce", "lime"], 0)
+        full.add_shopping([{"name": "limes"}])
+        assert tacos() == (["soy sauce"], 1)
+        full.set_food_settings({"low_sodium": True})
+        soy = next(i for i in full.recipe_needs(15)["items"] if "soy sauce" in i["name"])
+        full.shop_for_recipe("Fish tacos", [{k: soy[k] for k in ("key", "name", "amount")}])
+        assert soy["name"] == "low-sodium soy sauce" and tacos() == ([], 2)
+        lime = next(i for i in full.shopping()["items"] if i["name"] == "limes")
+        full.change_shopping(lime["id"], removed=True)
+        assert tacos() == (["lime"], 1)
+
     def test_a_saved_version_brings_its_swaps(self, full):
         full.store.add_recipe("Fish tacos, my way", 2, None, None, [
             {"food_id": 1005, "grams": 30, "original_text": "2 tbsp tamari"},

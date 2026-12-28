@@ -921,6 +921,14 @@ class PostgresStore:
                             DO NOTHING RETURNING id""", (key, name, amount, meals))
         return int(row["id"]) if row else None
 
+    def more_shopping(self, key: str, amount: str, meals: str) -> None:
+        """The same thing for another meal: both amounts, and what they're for."""
+        row = self._one("SELECT id, amount, meals FROM shopping_list WHERE key = %s AND got_at IS NULL AND removed_at IS NULL", (key,))
+        if row:
+            both = " + ".join(a for a in (row["amount"], amount) if a)[:200]
+            names = row["meals"] if meals in row["meals"].split(", ") else ", ".join(m for m in (row["meals"], meals) if m)[:200]
+            self._all("UPDATE shopping_list SET amount = %s, meals = %s WHERE id = %s RETURNING id", (both, names, row["id"]))
+
     def last_product(self, key: str) -> Optional[dict]:
         """The Kroger product they picked for this the last time."""
         row = self._one("SELECT product FROM shopping_list WHERE key = %s AND product IS NOT NULL ORDER BY id DESC LIMIT 1", (key,))

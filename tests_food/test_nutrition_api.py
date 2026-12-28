@@ -746,6 +746,10 @@ class MemoryStore:
                           "got_at": None, "removed_at": None}
         return sid
 
+    def more_shopping(self, key, amount, meals):
+        row = next(r for r in self.shopping() if r["key"] == key and r["got_at"] is None)
+        row["amount"], row["meals"] = " + ".join(filter(None, (row["amount"], amount))), ", ".join(filter(None, (row["meals"], meals)))
+
     def last_product(self, key):
         return next((r["product"] for r in reversed(self.shop.values()) if r["key"] == key and r["product"]), None)
 

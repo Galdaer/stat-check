@@ -881,6 +881,27 @@ def shop_for_plan(days: int = Query(7, ge=1, le=14)) -> dict:
     return run(get_service().shop_for_plan, days)
 
 
+@app.get("/api/recipe-page/{tandoor_id}/needs")
+def recipe_needs(tandoor_id: int, times: float = Query(1, gt=0, le=50)) -> dict:
+    return run(get_service().recipe_needs, tandoor_id, times)
+
+
+class NeedIn(BaseModel):
+    key: Optional[str] = Field(None, min_length=1, max_length=200)  # as recipe_needs gave it, so the plan knows it's the same thing
+    name: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    amount: str = Field("", max_length=200)
+
+
+class RecipeShopIn(BaseModel):
+    recipe: str = Field(min_length=1, max_length=200)
+    items: list[NeedIn] = Field(min_length=1, max_length=100)
+
+
+@app.post("/api/shopping/recipe")
+def shop_for_recipe(body: RecipeShopIn) -> dict:
+    return run(get_service().shop_for_recipe, body.recipe, [i.model_dump() for i in body.items])
+
+
 @app.post("/api/shopping/clear")
 def clear_shopping() -> dict:
     return run(get_service().clear_shopping)

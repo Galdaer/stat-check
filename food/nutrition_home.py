@@ -398,6 +398,35 @@ def food_key(name: str) -> str:
     return " ".join(words(name)) or name.casefold().strip()
 
 
+def times_as_much(amount: str, times: float) -> str:
+    """"1 1/2 cups" for twice the recipe is "3 cups". One that doesn't start with a plain number stays."""
+    got = re.match(r"\s*(\d+\s+\d+/\d+|\d+/\d+|\d*\.?\d+)(?=\s|$)", amount)
+    if times == 1 or not got:
+        return amount
+    n = sum(float(p.split("/")[0]) / (float(p.split("/")[1]) or 1) if "/" in p else float(p) for p in got[1].split())
+    return f"{round(n * times, 2):g}{amount[got.end():]}"
+
+
+def on_the_list(food: str, rows: list[dict]) -> bool:
+    """Is it on the shopping list, or just bought? The list may ask for the low-sodium one."""
+    return any(r["key"] == food_key(food) or same_food(r["name"], food) for r in rows)
+
+
+def recipe_needs(needs: list[dict], times: float, pantry: list[dict], listed: set[str]) -> list[dict]:
+    """One recipe's ingredients to put on the shopping list, each once.
+    pantry: they seem to have it, for them to judge. listed: it's on the list already."""
+    out: dict[str, dict] = {}
+    for n in needs:
+        key = food_key(n["food"])
+        if key in ("water", "ice", "ice water"):
+            continue
+        row = out.setdefault(key, {"key": key, "name": labels([n["food"]])[0], "amounts": [], "listed": key in listed,
+                                   "pantry": key in ALWAYS_THERE or any(p["amount"] > 0 and covers(p, n["food"]) for p in pantry)})
+        if n["amount"]:
+            row["amounts"].append(times_as_much(n["amount"], times))
+    return [{"key": r["key"], "name": r["name"], "amount": " + ".join(r["amounts"])[:200], "pantry": r["pantry"], "listed": r["listed"]} for r in out.values()]
+
+
 def needed(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict],
            cooked: set[int]) -> tuple[list[dict], list[str]]:
     """(what to buy, what the pantry seems to cover). A dish planned twice is

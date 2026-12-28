@@ -168,3 +168,18 @@ at = datetime.now(timezone.utc).isoformat()
 sent = ask('POST', 'readings', {'posture': 'sitting', 'systolic': 118, 'diastolic': 76, 'pulse': 61, 'timestamp': at})
 print(json.dumps({'sent': sent['status'], 'log': ask('GET', 'log')['body']}))""")
     assert got["sent"] == 200 and got["log"]["readings"][0]["systolic"] == 118
+
+
+def test_a_recipe_goes_on_the_plan_and_the_shopping_list(tmp_path):
+    got = inside(tmp_path, """
+ask('POST', 'recipe', {'name': 'Oat bowl', 'servings': 2, 'ingredients': '1 cup oats\\n2 tbsp honey\\nWater', 'steps': 'Cook it.'})
+rid = ask('GET', 'dishes')['body']['dishes'][0]['tandoor_id']
+needs = ask('GET', f'recipe/{rid}/needs?times=2')['body']
+first = ask('POST', 'shopping/recipe', {'recipe': needs['name'], 'items': [{'key': i['key'], 'name': i['name'], 'amount': i['amount']} for i in needs['items']]})
+again = ask('POST', 'shopping/recipe', {'recipe': needs['name'], 'items': [{'name': 'honey', 'amount': '1 tbsp'}]})
+from datetime import date
+plan = ask('POST', 'plan', {'date': date.today().isoformat(), 'meal': 'Dinner', 'servings': 1, 'title': '', 'tandoor_id': rid})
+print(json.dumps({'needs': needs, 'first': first, 'again': again['body']['items'], 'plan': plan['status'], 'bad': ask('GET', 'recipe/12345/needs')['status']}))""")
+    assert [(i["name"], i["amount"]) for i in got["needs"]["items"]] == [("oats", "2 cup"), ("honey", "4 tbsp")]
+    assert got["first"]["status"] == 200 and got["first"]["body"]["added"] == ["oats", "honey"]
+    assert [i["amount"] for i in got["again"]] == ["2 cup", "4 tbsp + 1 tbsp"] and got["plan"] == 200 and got["bad"] == 404

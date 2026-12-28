@@ -648,6 +648,11 @@ class PictureIn(BaseModel):
     photo: Optional[str] = Field(None, min_length=100, max_length=14_000_000)
 
 
+@app.get("/api/recipe/{tandoor_id}/needs")
+def recipe_needs(tandoor_id: int = Path(ge=1, le=9_999_999_999), times: float = Query(1, gt=0, le=50)) -> dict:
+    return change(food, "GET", f"/api/recipe-page/{tandoor_id}/needs", {"times": times}, None)
+
+
 @app.get("/api/recipe/{tandoor_id}/pictures")
 def recipe_pictures(tandoor_id: int = Path(ge=1, le=9_999_999_999)) -> dict:
     return change(food, "GET", f"/api/recipe-page/{tandoor_id}/pictures", None, None)
@@ -902,6 +907,16 @@ class PicksIn(BaseModel):
 @app.post("/api/shopping/picked")
 def keep_picks(body: PicksIn) -> dict:
     return dated(change(food, "POST", "/api/shopping/picked", None, body.model_dump()))
+
+
+class RecipeShopIn(BaseModel):
+    recipe: str = Field(min_length=1, max_length=200)
+    items: list[dict] = Field(min_length=1, max_length=100)  # checked by the food service
+
+
+@app.post("/api/shopping/recipe")
+def shop_for_recipe(body: RecipeShopIn) -> dict:
+    return dated(change(food, "POST", "/api/shopping/recipe", None, body.model_dump()))
 
 
 @app.post("/api/shopping/clear")

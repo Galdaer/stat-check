@@ -1638,7 +1638,7 @@ class NutritionService:
         plan = self.meal_plan(start, days)
         ids = {int(m["tandoor_id"]) for m in plan["meals"] if m["tandoor_id"]}
         needs, linked = self._needs(ids), self.store.recipes_for_tandoor(sorted(ids)) if ids else {}
-        stock = self.pantry()
+        stock, buying = self.pantry(), self.store.shopping()
         own = {t: self.store.get_recipe(max(r)) for t, r in linked.items() if r}
         amounts = {t: self._per_serving(r).amounts for t, r in own.items()}
         left: dict[int, float] = {}
@@ -1663,6 +1663,8 @@ class NutritionService:
             cooked = sum(left.get(r, 0) for r in mine)
             names = [n for n in (m["name"], recipe and recipe["name"]) if n]
             have = on_hand([n["food"] for n in needs[tid]], stock["items"]) if tid in needs else None
+            short = [] if cooked or tid in seen or not have else have["missing"]
+            listed = [n for n in short if home.on_the_list(n, buying)]
             b = oldest.get(next((r for r in mine if r in batch), 0))
             # Servings in one portion of what's in the fridge: 12 muffins stored as 6 pairs are 2.
             size = float(b["scale"]) * float(recipe["servings"]) / float(b["portions"]) if b and recipe else 1.0
@@ -1680,7 +1682,7 @@ class NutritionService:
                           "left": round(cooked, 2) or None,
                           "batch_id": next((batch[r] for r in mine if r in batch), None),
                           "again": tid in seen and not cooked,
-                          "missing": None if cooked or tid in seen or not have else labels(have["missing"]),
+                          "missing": None if cooked or tid in seen or not have else labels([n for n in short if n not in listed]), "listed": len(listed),
                           "eaten": False, "marked": (marks.get(str(m["plan_id"])) or {}).get("day") == m["date"], "tied": False})
             if amounts_too:
                 meals[-1]["amounts"] = adds or {}
@@ -1901,6 +1903,29 @@ class NutritionService:
         out = planner.propose(planner.Planner(dishes, slots, fixed, targets, kcal, CDRR["sodium_mg"], asked, seed), _label)
         return {**out, "start": first.isoformat(), "days_asked": days, "meal_types": list(types.values()), "kept": len(taken),
                 "recipes": len(dishes), "no_numbers": sorted(no_numbers, key=str.casefold), "off_diet": off_diet, "seed": seed}
+
+    def recipe_needs(self, tandoor_id: int, times: float = 1) -> dict:
+        """What to buy for one recipe, for them to look over first."""
+        recipe = next((o for o in self._originals() if int(o["id"]) == int(tandoor_id)), None)
+        if recipe is None:
+            raise Missing("That recipe isn't in your recipes.")
+        listed = {r["key"] for r in self.store.shopping() if r["got_at"] is None}
+        got = home.recipe_needs(self._needs({int(tandoor_id)})[int(tandoor_id)], times, self.pantry()["items"], listed)
+        if self.food_settings()["low_sodium"]:
+            got = [{**g, "name": home.less_salt(g["name"])} for g in got]
+        return {"name": recipe["name"], "items": got}
+
+    def shop_for_recipe(self, name: str, items: list[dict]) -> dict:
+        """The ones they kept. What's on the list already gets this amount added to it."""
+        added, more = [], []
+        for i in items:
+            what, amount, key = " ".join(i["name"].split()), " ".join(i["amount"].split()), i.get("key") or home.food_key(i["name"])
+            if self._to_buy(key, what, amount, name[:200]) is not None:
+                added.append(what)
+            else:
+                self.store.more_shopping(key, amount, name[:200])
+                more.append(what)
+        return {"added": added, "more": more, **self.shopping()}
 
     def shop_for_plan(self, days: int = home.PLAN_DAYS) -> dict:
         """Add what the coming meals need and the pantry doesn't have. What
