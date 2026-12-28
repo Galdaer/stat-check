@@ -44,6 +44,9 @@ DAILY = {"steps": "totalSteps", "distance_walking_running": "totalDistanceMeters
          "basal_energy": "bmrKilocalories", "resting_heart_rate": "restingHeartRate"}
 
 
+# What each brand works out for itself, kept under its own name (api/statcheck/device_scores.py).
+# Their sleep scores are in SleepSummary with everyone's.
+SCORES = {"oura": ("readiness", "activity"), "whoop": ("recovery", "strain")}
 WHOLE = {"totalSteps", "restingHeartRate"}
 
 
@@ -107,6 +110,16 @@ class Source:
                 return
             asked["cursor"] = after["next_cursor"]
 
+    def scores(self, **asked: Any) -> list[dict]:
+        """Every brand's own scores. This list goes by a count, not a cursor."""
+        out: list[dict] = []
+        for _ in range(MOST_PAGES):
+            got = self._ask(f"/users/{self.person}/health-scores", {**asked, "limit": 1000, "offset": len(out)})
+            out += got.get("data") or []
+            if not got.get("data") or not (got.get("pagination") or {}).get("has_more"):
+                break
+        return out
+
 
 # from their form to ours ---------------------------------------------------------
 
@@ -131,6 +144,17 @@ def _named(names: dict[str, str], got: dict[str, dict]) -> dict[str, Any]:
     return {ours: round(got[theirs]["value"]) if ours in WHOLE else float(got[theirs]["value"]) for theirs, ours in names.items() if theirs in got}
 
 
+def _score_day(s: dict, tz: ZoneInfo, nights: Optional[dict[date, dict]] = None) -> date:
+    """The day a score is for. Oura gives some as midnight UTC of their day, which is
+    the evening before in America. Whoop's for sleep has the time the sleep began."""
+    at = _time(s["recorded_at"])
+    if s.get("provider") == "whoop" and s.get("category") == "sleep" and nights is not None:
+        return next((day for day, n in nights.items() if _time(n["start_time"]) <= at < _time(n["end_time"])), date.min)
+    if s.get("provider") != "whoop" and at.astimezone(timezone.utc).time() == datetime.min.time():
+        return at.astimezone(timezone.utc).date()
+    return _day({"timestamp": s["recorded_at"], "zone_offset": s["zone_offset"]}) if s.get("zone_offset") else at.astimezone(tz).date()
+
+
 Points = dict[str, list[tuple[int, dict, dict]]]
 
 
@@ -138,7 +162,7 @@ def collect(source: Source, first: date, last: date, tz: ZoneInfo, garmin: bool 
             now: Optional[datetime] = None) -> Points:
     """Everything from first to last, both included, as measurement -> points.
     With a Garmin watch connected here, or on days another watch has already
-    filled (taken), only what is measured apart from the watch."""
+    filled (taken), only what is measured apart from the watch, and the brand's own scores."""
     now = now or datetime.now(timezone.utc)
     tag = {"Device": DEVICE}
     out: Points = {}
@@ -174,6 +198,18 @@ def collect(source: Source, first: date, last: date, tz: ZoneInfo, garmin: bool 
             if near is not None and abs(near - at) <= timedelta(minutes=2):
                 add("HeartVitalsManual", at, {"posture": "sitting"},
                     {"systolic": v["blood_pressure_systolic"], "diastolic": v["blood_pressure_diastolic"], "pulse": pulse[near]})
+    # A night starts on one day and ends on the next, and their days may not be ours. Ask
+    # a day wider, and keep the nights that ended on the days asked for.
+    wider = {"start_date": (first - timedelta(days=1)).isoformat(), "end_date": (last + timedelta(days=1)).isoformat()}
+    given = source.scores(**wider)
+    for s in given:
+        brand, kind = s.get("provider"), s.get("category")
+        # Whoop also scores each workout. Those are tied to it; the day's own isn't.
+        if kind not in SCORES.get(brand, ()) or s.get("value") is None or kind == "strain" and s.get("event_record_id"):
+            continue
+        day = _score_day(s, tz)
+        if first <= day <= last:
+            add("DeviceScores", datetime.combine(day, datetime.min.time(), timezone.utc), {**tag, "Brand": brand, "Score": kind}, {"value": float(s["value"])})
     if garmin:
         return out
 
@@ -195,21 +231,17 @@ def collect(source: Source, first: date, last: date, tz: ZoneInfo, garmin: bool 
         if at.astimezone(tz).date() not in taken:
             add("StepsIntraday", at, tag, {"StepsCount": int(p["value"])})
 
-    # A night starts on one day and ends on the next, and their days may not be ours. Ask
-    # a day wider, and keep the nights that ended on the days asked for.
-    wider = {"start_date": (first - timedelta(days=1)).isoformat(), "end_date": (last + timedelta(days=1)).isoformat()}
-    scores: dict[date, int] = {}
-    for s in source._ask(f"/users/{source.person}/health-scores", {**wider, "category": "sleep", "limit": 1000}).get("data") or []:
-        at = _time(s["recorded_at"]).astimezone(tz).date()
-        # The device's own score, or the one Open Wearables' add-on works out ("internal").
-        if s.get("value") is not None and (at not in scores or s.get("provider") != "internal"):
-            scores[at] = round(s["value"])
-
     nights: dict[date, dict] = {}
     for n in source.all("events/sleep", **wider, include="stages", is_nap=False, source_selection="per_session"):
         day = _time(n["end_time"]).astimezone(tz).date()
         if day not in nights or (n.get("sleep_duration_seconds") or 0) > (nights[day].get("sleep_duration_seconds") or 0):
             nights[day] = n
+    slept: dict[date, int] = {}
+    for s in given:
+        day = _score_day(s, tz, nights)
+        # The device's own score, or the one Open Wearables' add-on works out ("internal").
+        if s.get("category", "sleep") == "sleep" and s.get("value") is not None and (day not in slept or s.get("provider") != "internal"):
+            slept[day] = round(s["value"])
     for day, n in nights.items():
         end, stages = _time(n["end_time"]), n.get("stages") or {}
         if end > now or day in taken or not first <= day <= last:
@@ -217,7 +249,7 @@ def collect(source: Source, first: date, last: date, tz: ZoneInfo, garmin: bool 
         seconds = {ours: stages[f"{k}_minutes"] * 60 for k, ours in
                    (("deep", "deepSleepSeconds"), ("light", "lightSleepSeconds"), ("rem", "remSleepSeconds"), ("awake", "awakeSleepSeconds")) if stages.get(f"{k}_minutes") is not None}
         got = by_day.get(day, {})
-        add("SleepSummary", end, tag, {"sleepTimeSeconds": n.get("sleep_duration_seconds"), **seconds, "sleepScore": scores.get(day),
+        add("SleepSummary", end, tag, {"sleepTimeSeconds": n.get("sleep_duration_seconds"), **seconds, "sleepScore": slept.get(day),
                                        **_named(NIGHTLY, got)})
         parts = [(p, STAGES[p["stage"]]) for p in n.get("sleep_stage_intervals") or [] if p["stage"] in STAGES]
         for p, level in parts:

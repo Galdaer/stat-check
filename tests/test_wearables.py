@@ -61,7 +61,7 @@ class Theirs:
             found = [p for p in self.points if p["type"] in params["types"] and bool(p.get("day")) == daily and p.get("res", "raw") == ("raw" if daily else params["resolution"])]
             if params["types"] == ["heart_rate"]:
                 found = [p for p in found if params["start_time"] <= p["timestamp"].replace("Z", "+00:00") <= params["end_time"]]
-        at = int(params.get("cursor") or 0)
+        at = int(params.get("cursor") or params.get("offset") or 0)
         return Answer({"data": found[at:at + 2], "pagination": {"has_more": at + 2 < len(found), "next_cursor": str(at + 2)}})
 
 
@@ -113,6 +113,32 @@ BESIDE = [point("blood_glucose", "2026-03-10T15:00:00Z", 104.0, "dexcom"), point
           point("blood_pressure_systolic", "2026-03-10T14:00:00Z", 121.0, "withings"), point("blood_pressure_diastolic", "2026-03-10T14:00:00Z", 79.0, "withings"),
           point("heart_rate", "2026-03-10T14:00:30Z", 61.0, "withings"),
           point("blood_pressure_systolic", "2026-03-10T20:00:00Z", 130.0, "withings"), point("blood_pressure_diastolic", "2026-03-10T20:00:00Z", 80.0, "withings")]
+
+
+def score(kind, at_, value, provider, **more):
+    return {"category": kind, "recorded_at": at_, "value": value, "provider": provider, **more}
+
+
+THEIR_OWN = [score("readiness", "2026-03-10T00:00:00Z", 82, "oura"), score("activity", "2026-03-10T09:00:00Z", 91, "oura"),
+             score("recovery", "2026-03-10T12:20:00Z", 66.0, "whoop"), score("strain", "2026-03-10T05:00:00Z", 12.4, "whoop", zone_offset="-05:00"),
+             score("strain", "2026-03-10T22:00:00Z", 9.9, "whoop", event_record_id="a-workout"), score("recovery", "2026-03-10T12:20:00Z", 4, "polar"),
+             score("stress", "2026-03-10T00:00:00Z", 30, "garmin"), score("readiness", "2026-03-09T00:00:00Z", None, "oura"), score("readiness", "2026-03-07T00:00:00Z", 70, "oura")]
+
+
+@pytest.mark.parametrize("more", [{}, {"garmin": True}, {"taken": frozenset({date(2026, 3, 10)})}])
+def test_a_brands_own_scores_keep_its_name(more):
+    kept = collect(Theirs(DAY, [NIGHT], THEIR_OWN), **more)["DeviceScores"]
+    assert {(t["Brand"], t["Score"]): f["value"] for _, t, f in kept} == {("oura", "readiness"): 82.0, ("oura", "activity"): 91.0, ("whoop", "recovery"): 66.0, ("whoop", "strain"): 12.4}
+    assert {datetime.fromtimestamp(ns / 1e9, timezone.utc).isoformat() for ns, _, _ in kept} == {"2026-03-10T00:00:00+00:00"}
+
+
+def test_a_sleep_score_goes_to_its_own_night():
+    def slept(*scores):
+        return at(collect(Theirs(DAY, [NIGHT], scores)), "SleepSummary")["2026-03-10T12:00"].get("sleepScore")
+    assert slept(score("sleep", "2026-03-10T00:00:00Z", 81, "oura")) == 81  # midnight UTC is still the 9th in Chicago
+    assert slept(score("sleep", "2026-03-10T04:00:00Z", 77, "whoop")) == 77  # it began at 11 PM on the 9th
+    assert slept(score("sleep", "2026-03-10T19:00:00Z", 40, "whoop")) is None  # a nap's
+    assert slept(score("readiness", "2026-03-10T12:00:00Z", 60, "oura")) is None
 
 
 def test_beside_a_garmin_watch_only_what_it_cant_measure():

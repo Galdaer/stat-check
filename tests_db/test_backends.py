@@ -64,6 +64,10 @@ def demo_points(now):
                            {"RRInterval": 1.0 + rng.gauss(0, 0.04)}, first + beat))
     for quarter in range(1, 4 * 24 * 12):  # a glucose sensor, 12 days of it
         points.append(("Glucose", {"Device": "demo-sensor", "Source": "sensor"}, {"mg_dl": float(rng.randint(65, 190))}, int(now.timestamp()) - 900 * quarter))
+    midnight = int(now.timestamp()) // 86400 * 86400
+    for days_ago in range(12):  # two brands' own scores, some on the same day
+        for brand, score, top in (("oura", "readiness", 100), ("whoop", "strain", 21)):
+            points.append(("DeviceScores", {"Device": "open-wearables", "Brand": brand, "Score": score}, {"value": round(rng.uniform(1, top), 1)}, midnight - 86400 * days_ago))
     # Before about 6 in the morning, the demo's last night isn't over. A watch
     # never sends that, and the two databases treat the future differently.
     return [p for p in points if p[3] <= now.timestamp()]

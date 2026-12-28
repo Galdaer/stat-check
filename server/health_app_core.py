@@ -239,6 +239,7 @@ def today_screen(stat: Callable, food: Callable, now: datetime) -> dict:
         rhr=lambda: reading(stat, METRICS["rhr"], today),
         sleep=lambda: slept(stat, today),
         battery=lambda: battery(stat, today),
+        scores=lambda: stat("GET", "/health-device-scores", {"days": 7}, None),
         signs=lambda: stat("GET", "/health-baseline-deviation", {}, None),
         food=lambda: food_day(food, today),
         average=lambda: food_average(food, today),
@@ -253,6 +254,7 @@ def readiness_screen(stat: Callable, now: datetime) -> dict:
     return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), **together(
         readiness=lambda: stat("GET", "/health-readiness", {}, None),
         history=lambda: stat("GET", "/health-readiness-history", {"days": 90}, None),
+        scores=lambda: stat("GET", "/health-device-scores", {"days": 90}, None),
         signs=lambda: stat("GET", "/health-baseline-deviation", {}, None))}
 
 

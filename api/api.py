@@ -24,6 +24,7 @@ from statcheck import (  # noqa: F401 - api.<module>, for settings and for repla
     data,
     energy,
     export,
+    device_scores,
     glucose,
     moving,
     patterns,
@@ -39,6 +40,7 @@ from statcheck.comparisons import *  # noqa: F401,F403
 from statcheck.data import *  # noqa: F401,F403
 from statcheck.energy import *  # noqa: F401,F403
 from statcheck.export import *  # noqa: F401,F403
+from statcheck.device_scores import *  # noqa: F401,F403
 from statcheck.glucose import *  # noqa: F401,F403
 from statcheck.moving import *  # noqa: F401,F403
 from statcheck.patterns import *  # noqa: F401,F403

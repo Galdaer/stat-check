@@ -80,6 +80,9 @@ Put the Client ID and Client Secret it gives you in
 Stat Check takes the last 90 days, then looks every 10 minutes. Open Wearables
 asks most brands for new data about once an hour.
 
+Oura Readiness and Activity, and Whoop Recovery and Day Strain, are kept under the brand's own
+name at `/health-device-scores`. They aren't mixed into Stat Check's own readiness.
+
 ## If something goes wrong
 
 - **The brand says the redirect address doesn't match:** it has to be exactly the

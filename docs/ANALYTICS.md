@@ -219,6 +219,7 @@ It's for healthy adults. It won't set a goal to lose weight from or to an underw
 | `GET /health-body-battery-now` | The newest synced Body Battery level and its time |
 | `GET /health-body-battery-history` | Body Battery through the last hours (24 by default, up to 168), one reading per quarter hour |
 | `GET /health-stress` | Garmin's stress score: the newest reading, the last week by the quarter hour, and each day's average and share of readings at rest, low, medium and high (90 days by default) |
+| `GET /health-device-scores` | Oura Readiness and Activity, Whoop Recovery and Day Strain, day by day under the brand's own name. Each brand has its own formula, so none is compared with another or used in Stat Check's readiness |
 | `GET /health-glucose` | A glucose sensor's newest day, each day's average, lowest and highest, and time in range. `low` and `high` set your own range |
 | `GET /health-workouts` | Recorded workouts, newest first: kind, length, distance, heart rate and the device's estimate of calories. Garmin's also have the time in each heart rate zone and its training effect |
 | `GET /health-active-minutes` | Moderate and vigorous minutes each day and in every 7 days, against the 150 a week the World Health Organization advises ([Bull et al. 2020](https://doi.org/10.1136/bjsports-2020-102955)). A vigorous minute counts as two |
