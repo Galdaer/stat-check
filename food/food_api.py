@@ -648,11 +648,12 @@ class StockIn(BaseModel):
     unit: str = Field("", max_length=128)
     location: str = Field(min_length=1, max_length=64)
     use_by: Optional[Day] = None
+    code: Optional[str] = Field(None, max_length=20)  # the barcode it was scanned by
 
 
 @app.post("/api/pantry")
 def stock(body: StockIn) -> dict:
-    return run(get_service().stock_pantry, [body.model_dump()])[0]
+    return run(get_service().stock_scanned, body.model_dump(exclude={"code"}), body.code)
 
 
 class PantryChangeIn(BaseModel):

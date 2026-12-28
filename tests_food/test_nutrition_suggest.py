@@ -60,6 +60,17 @@ def test_a_dairy_free_food_needs_its_label_read_not_leaving_out(name):
     assert diet.ingredient(name, "", STRICT) == {"verdict": "check", "has": {}}
 
 
+def test_a_scanned_food_is_judged_by_its_list():
+    def verdict(name, broken, food="plant butter"):
+        got = diet.recipe([(name, "")], STRICT, lambda n: broken if n == food else None)
+        return got["verdict"]
+    assert diet.recipe([("plant butter", "")], STRICT)["verdict"] == "no"
+    assert verdict("plant butter", set()) == "check"  # clean, but never called fine
+    assert verdict("plant butter", {"dairy"}) == "no" and verdict("oat milk", {"gluten"}, "oat milk") == "no"
+    assert verdict("butter", set()) == "no"  # another food keeps its own verdict
+    assert verdict("olive oil", {"dairy"}, "olive oil") == "no" and verdict("plant butter", {"sesame"}) == "check"
+
+
 @pytest.mark.parametrize("name", ["Everything But The Bagel seasoning", "everything bagel seasoning", "bagel seasoning"])
 def test_bagel_seasoning_has_no_bagel(name):
     assert diet.ingredient(name, "", STRICT) == {"verdict": "check", "has": {}}

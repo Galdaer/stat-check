@@ -375,9 +375,10 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
           places: list[dict], offers: Optional[list[dict]] = None, own_orders: Sequence[dict] = (), prefs: Optional[list[dict]] = None,
           never: Optional[list[str]] = None, traces_ok: bool = False,
           own: Optional[dict[str, float]] = None, goal: Optional[str] = None, *,
-          saved: Optional[Mapping[str, dict]] = None,
+          saved: Optional[Mapping[str, dict]] = None, shelf: Optional[Callable[[str], Optional[Iterable[str]]]] = None,
           diet: Mapping[str, str], ref: Reference) -> dict:
     """diet: nutrition_diet's rules, "strict" or "prefer". ref: the day's targets for them.
+    shelf: what the ingredient lists of scanned pantry foods break (nutrition_diet.recipe).
     saved: nutrition_reserve's notes by card, for food the plan still needs.
     goal: "gain" ranks filling food higher, "lose" ignores calories.
     prefs: [{"key", "name", "pref"}], what they hid or made a favorite.
@@ -424,7 +425,7 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
     on_plan = {m.get("key") for m in planned} - {None}
     now, cook = [], []
     for b in batches:
-        verdict = diet_check(b["ingredients"], diet)
+        verdict = diet_check(b["ingredients"], diet, shelf)
         if b["left"] < 0.25 or CONDIMENT.search(b["name"]) or not passes(
                 b["name"], verdict, b["amounts"], [n for n, _ in b["ingredients"]], b["key"] in on_plan):
             continue
@@ -448,7 +449,7 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
         _id, _grams, title = SNACKS[key]
         if refused(title, (item["food"],)):
             continue
-        verdict = diet_check([(item["food"], "")], diet)
+        verdict = diet_check([(item["food"], "")], diet, shelf)
         if verdict["contains"]:
             left_out["contains"].append(title)
             continue
@@ -461,7 +462,7 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
                             check=[item["food"]] if key in PACKAGED_SNACKS else []))
     leftovers = {c["key"] for c in now}
     for r in recipes or []:
-        verdict = diet_check(r["ingredients"], diet)
+        verdict = diet_check(r["ingredients"], diet, shelf)
         if r["key"] in leftovers or CONDIMENT.search(r["name"]) or not passes(
                 r["name"], verdict, r["amounts"], [n for n, _ in r["ingredients"]]):
             continue

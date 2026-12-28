@@ -8,7 +8,7 @@ itself is sent.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 import requests
 
@@ -71,20 +71,30 @@ def _named(rule: str, listed: str) -> Optional[str]:
     return milk[0] if milk else None if rule == "dairy" else find(rule, listed)
 
 
-def warnings(ingredients: str, allergens: list[str], diet: Mapping[str, str]) -> list[str]:
+def every_word(ingredients: str, rules: Iterable[str]) -> list[str]:
+    """All the words in the list that break these rules, to point them out."""
+    text = (ingredients or "").casefold()
+    return sorted({m[0] for r in rules if _named(r, text) for t in RULES[r].tests for m in t.has.finditer(t.fine.sub(" ", text))})
+
+
+def breaks(ingredients: str, allergens: Iterable[str], diet: Mapping[str, str]) -> dict[str, str]:
+    """The rules this listing breaks, each with the word that does, or "" for an allergen tag."""
+    text, tags = (ingredients or "").casefold(), set(allergens)
+    out = {}
+    for rule in (r for r in RULES if r in diet):
+        word = _named(rule, text)
+        if word or tags & set(RULES[rule].tags):
+            out[rule] = word or ""
+    return out
+
+
+def warnings(ingredients: str, allergens: Iterable[str], diet: Mapping[str, str]) -> list[str]:
     """What the listing names that this person avoids, strictly or not.
     Nothing found is not a clearance."""
-    out = []
-    for rule in (r for r in RULES if r in diet):
-        word = _named(rule, (ingredients or "").casefold())
-        noun = RULES[rule].noun
-        if word:
-            out.append(f"This listing shows {noun} ({word}).")
-        elif any(t in allergens for t in RULES[rule].tags):
-            # Open Food Facts has one tag for every grain with gluten.
-            out.append("This listing shows a grain with gluten, which may be wheat." if rule == "wheat"
-                       else f"This listing shows {noun}.")
-    return out
+    # Open Food Facts has one tag for every grain with gluten.
+    return [f"This listing shows {RULES[rule].noun} ({word})." if word
+            else "This listing shows a grain with gluten, which may be wheat." if rule == "wheat"
+            else f"This listing shows {RULES[rule].noun}." for rule, word in breaks(ingredients, allergens, diet).items()]
 
 
 def _draft(source: str, name: str, serving: str, grams: float, per100: dict[str, float],
@@ -137,7 +147,7 @@ def from_off(product: dict, diet: Mapping[str, str]) -> Optional[dict]:
 
 def ask_off(code: str) -> Optional[dict]:
     r = requests.get(OFF_URL + code, headers=AGENT, timeout=8, params={
-        "fields": "product_name,brands,serving_size,serving_quantity,allergens_tags,ingredients_text,nutriments"})
+        "fields": "product_name,brands,serving_size,serving_quantity,allergens_tags,ingredients_text,ingredients_text_en,lang,nutriments"})
     if r.status_code == 404:
         return None
     r.raise_for_status()
@@ -145,17 +155,33 @@ def ask_off(code: str) -> Optional[dict]:
     return data.get("product") if data.get("status") == 1 else None
 
 
+def _listing(source: str, got: dict) -> dict:
+    if source == "USDA":
+        return {"source": source, "ingredients": re.sub(r"^\s*ingredients:\s*", "", got.get("ingredients") or "", flags=re.I).strip(), "allergens": []}
+    # A list in another language can't be read for the diet, but its tags still can.
+    text = got.get("ingredients_text_en") or (got.get("ingredients_text") if got.get("lang", "en") == "en" else "") or ""
+    return {"source": source, "ingredients": text.strip(), "allergens": list(got.get("allergens_tags") or [])}
+
+
 def look_up(code: str, diet: Mapping[str, str], fdc_by_code: Callable[[str], Optional[dict]],
-            off: Callable[[str], Optional[dict]] = ask_off) -> tuple[Optional[dict], bool]:
-    """(draft or None, whether every source answered)."""
-    answered = True
-    for ask, read in ((fdc_by_code, from_fdc), (off, from_off)):
+            off: Callable[[str], Optional[dict]] = ask_off) -> tuple[Optional[dict], bool, Optional[dict]]:
+    """(draft or None, whether every source asked answered, the ingredient
+    listing or None). The second source is asked for whatever the first lacks."""
+    answered, draft, listing = True, None, None
+    for source, ask, read in (("USDA", fdc_by_code, from_fdc), ("Open Food Facts", off, from_off)):
         try:
             got: Any = ask(code)
         except Exception:  # noqa: BLE001 - one source being down leaves the other
             answered = False
             continue
-        draft = read(got, diet) if got else None
-        if draft:
-            return draft, True
-    return None, answered
+        if not got:
+            continue
+        draft = draft or read(got, diet)
+        found = _listing(source, got)
+        if found["ingredients"] or (found["allergens"] and not listing):
+            listing = found
+        if draft and listing and listing["ingredients"]:
+            break
+    if draft and listing:
+        draft["warnings"] = warnings(listing["ingredients"], listing["allergens"], diet)
+    return draft, answered, listing

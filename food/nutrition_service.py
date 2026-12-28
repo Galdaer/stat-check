@@ -31,7 +31,7 @@ import nutrition_home as home
 import nutrition_logos as logos
 import nutrition_quests as questing
 import nutrition_supplements as pills
-from nutrition_barcode import look_up
+from nutrition_barcode import breaks, every_word, look_up, warnings
 from nutrition_diet import RULES, ask_label, at
 from nutrition_diet import recipe as diet_check
 import recipe_page
@@ -89,6 +89,7 @@ from said import Missing, NotReady, Wrong, words
 
 log = logging.getLogger("nutrition-api")
 
+LISTING_DAYS = 30  # how long a package's ingredient list is trusted before asking again
 LOCAL_TZ = os.environ.get("NUTRITION_TZ") or os.environ.get("HEALTH_METRICS_TZ") or "UTC"
 MAX_PERIOD_DAYS = 92
 ML_PER_OZ = home.ML_PER_OZ
@@ -881,6 +882,14 @@ class NutritionService:
 
         return stock_pantry(self._tandoor(), items, today())
 
+    def stock_scanned(self, item: dict, code: Optional[str] = None) -> dict:
+        """One item from the app. Its barcode ties the name it's given here to its ingredient list."""
+        code = normalize_barcode(code) if code else None
+        out = self.stock_pantry([item])[0]
+        if code:
+            self.store.name_listing(code, home.food_key(item["food"]))
+        return out
+
     def update_pantry(self, changes: list[dict]) -> list[dict]:
         from tandoor_plan import update_pantry
 
@@ -1239,7 +1248,8 @@ class NutritionService:
                      self.kroger.on_sale(his["diet"]) if self.kroger and sales else None, his["own_places"], self.store.suggestion_prefs(),
                      never=his["never_eat"], traces_ok=his["traces_ok"],
                      own={k: v[0] for k, v in self._own_targets().items()},
-                     goal=(self.store.weight_goal() or {}).get("kind"), diet=his["diet"], ref=self._reference(), saved=saved)
+                     goal=(self.store.weight_goal() or {}).get("kind"), diet=his["diet"], ref=self._reference(), saved=saved,
+                     shelf=self._shelf(his["diet"], pantry) if pantry else None)
 
     def _read_plan(self, into: "Future[list[dict]]") -> None:
         try:
@@ -1862,10 +1872,28 @@ class NutritionService:
 
         return meal_types(self._tandoor())
 
+    def _shelf(self, diet: dict, pantry: Optional[list[dict]] = None) -> Optional[Callable[[str], Optional[set[str]]]]:
+        """For a food in the pantry that was scanned, the rules its ingredient list breaks."""
+        rows = self.store.named_listings()
+        if not rows:
+            return None
+        if pantry is None:
+            try:
+                pantry = self.pantry()["items"]
+            except (TandoorError, RuntimeError) as e:
+                log.warning("diet checked without the pantry: %s", type(e).__name__)
+                return None
+        have = {home.food_key(p["food"]) for p in pantry if p["amount"] > 0}
+        broken: dict[str, set[str]] = {}
+        for r in rows:
+            if r["pantry_key"] in have:
+                broken.setdefault(r["pantry_key"], set()).update(breaks(r["ingredients"], r["allergens"], diet))
+        return lambda name: broken.get(home.food_key(name))
+
     @staticmethod
-    def _against(original: dict, diet: dict) -> Optional[dict]:
+    def _against(original: dict, diet: dict, shelf: Any = None) -> Optional[dict]:
         """What in a recipe breaks their strict rules, or might. None when nothing listed does."""
-        got = diet_check([(n["food"], n.get("note")) for n in home.ingredient_names(original)], diet)
+        got = diet_check([(n["food"], n.get("note")) for n in home.ingredient_names(original)], diet, shelf)
         why = {"no": "contains", "unknown": "unknown", "check": "check"}.get(got["verdict"])
         return {"verdict": got["verdict"], "foods": got[why][:4]} if why else None
 
@@ -1875,6 +1903,7 @@ class NutritionService:
         linked = self.store.recipes_for_tandoor([int(o["id"]) for o in rows])
         chosen = self.food_settings()
         never, diet = never_match(chosen["never_eat"]), chosen["diet"]
+        shelf = self._shelf(diet)
         out = []
         for o in rows:
             ids = linked.get(int(o["id"]))
@@ -1884,7 +1913,7 @@ class NutritionService:
                         "kcal": round(got["energy_kcal"]) if "energy_kcal" in got else None,
                         "never": any(never(n["food"]) for n in home.ingredient_names(o)), "has_picture": bool(o.get("has_picture")),
                         "tags": o.get("keywords") or [],
-                        "diet": self._against(o, diet)})
+                        "diet": self._against(o, diet, shelf)})
         return sorted(out, key=lambda x: x["name"].casefold())
 
     def cooked(self, key: str, recipe_id: int, portions: float, scale: float = 1.0,
@@ -2002,6 +2031,7 @@ class NutritionService:
         originals = self._originals()
         linked = self.store.recipes_for_tandoor([int(o["id"]) for o in originals])
         dishes, no_numbers, off_diet = [], [], 0
+        shelf = self._shelf(diet, stock)
         for o in originals:
             ids = linked.get(int(o["id"]))
             key = f"recipe:t{o['id']}"
@@ -2012,7 +2042,7 @@ class NutritionService:
                 continue
             recipe = self.store.get_recipe(max(ids))
             names = self._names(recipe["ingredients"])
-            verdict = diet_check(names, diet)
+            verdict = diet_check(names, diet, shelf)
             if verdict["verdict"] in ("no", "unknown") or any(never(n) for n, _ in names) or never(recipe["name"]):
                 off_diet += 1
                 continue
@@ -2593,13 +2623,34 @@ class NutritionService:
         code = normalize_barcode(code)
         known = self.store.barcode_food(code)
         if known is not None:
+            kept = self.store.listing(code, LISTING_DAYS)
+            if not kept or not kept["fresh"]:  # recipes change
+                self._keep_listing(code, *look_up(code, {}, self.fdc.by_barcode)[1:])
             return self._label(known, code)
         diet = self.food_settings()["diet"]
-        draft, answered = look_up(code, diet, self.fdc.by_barcode)
+        draft, answered, listing = look_up(code, diet, self.fdc.by_barcode)
+        self._keep_listing(code, answered, listing)
+        more = {"label": ask_label(diet), "listing": self._listed(code)}
         if draft:
-            return {"code": code, "status": "found", "draft": draft, "label": ask_label(diet),
+            return {"code": code, "status": "found", "draft": draft, **more,
                     "fields": label_fields(draft["nutrients_per_serving"])}
-        return {"code": code, "status": "not_found" if answered else "unavailable", "fields": label_fields({})}
+        return {"code": code, "status": "not_found" if answered else "unavailable", **more, "fields": label_fields({})}
+
+    def _keep_listing(self, code: str, answered: bool, listing: Optional[dict]) -> None:
+        """An empty answer never replaces a list, and only counts when everyone answered."""
+        kept = self.store.listing(code, LISTING_DAYS)
+        if listing and (listing["ingredients"] or not (kept and kept["ingredients"])):
+            self.store.save_listing(code, listing["ingredients"], listing["allergens"], listing["source"])
+        elif answered and not (kept and kept["ingredients"]):
+            self.store.save_listing(code, "", [], "")
+
+    def _listed(self, code: str) -> dict:
+        """What the package's listing says is in it, against the diet as it is today."""
+        kept = self.store.listing(code, LISTING_DAYS) or {"ingredients": "", "allergens": [], "source": ""}
+        diet = self.food_settings()["diet"]
+        found = breaks(kept["ingredients"], kept["allergens"], diet)
+        return {"ingredients": kept["ingredients"], "source": kept["source"], "words": every_word(kept["ingredients"], found),
+                "warnings": warnings(kept["ingredients"], kept["allergens"], diet)}
 
     def save_barcode(self, code: str, name: str, serving_description: str, serving_grams: float,
                      nutrients_per_serving: dict[str, float]) -> dict:
@@ -2614,7 +2665,8 @@ class NutritionService:
         """A saved food, with what its label says. An estimate isn't on the label, so its line is empty."""
         food = self._serving(food_id)
         kept, grams = self.store.get_foods([food_id])[food_id]["nutrients"], food["serving"]["grams"]
-        return {"code": code, "status": "saved", "food": food,
+        more = {"label": ask_label(self.food_settings()["diet"]), "listing": self._listed(code)} if code else {}
+        return {"code": code, "status": "saved", "food": food, **more,
                 "fields": label_fields({k: float(f"{v * grams / 100:.4g}") for k, v in kept.items()})}
 
     def _own_food(self, food_id: int) -> int:

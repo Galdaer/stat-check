@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, Mapping, Optional
+from typing import Callable, Iterable, Mapping, Optional
 from said import Wrong
 
 
@@ -290,9 +290,13 @@ def ingredient(name: str, note: str, rules: Iterable[str]) -> dict:
     return {"verdict": "ok" if known else "unknown", "has": {}}
 
 
-def recipe(ingredients: Iterable[tuple[str, Optional[str]]], diet: Mapping[str, str]) -> dict:
+def recipe(ingredients: Iterable[tuple[str, Optional[str]]], diet: Mapping[str, str],
+           shelf: Optional[Callable[[str], Optional[Iterable[str]]]] = None) -> dict:
     """The verdict on a whole recipe, with the ingredients behind it.
-    "avoid": the rules it breaks that are only preferences."""
+    "avoid": the rules it breaks that are only preferences.
+    shelf: for a food they have and scanned, the rules its ingredient list
+    breaks. That goes before its name, but a clean list still means reading
+    the label, never that it's fine."""
     strict, prefer = at(diet, "strict"), at(diet, "prefer")
     out: dict = {"verdict": "ok", "contains": [], "check": [], "unknown": [], "avoid": []}
     seen = 0
@@ -302,10 +306,16 @@ def recipe(ingredients: Iterable[tuple[str, Optional[str]]], diet: Mapping[str, 
             continue
         seen += 1
         verdict = ingredient(name, note or "", strict)["verdict"]
+        listed = shelf(name) if shelf else None
+        if listed is not None and verdict != "ok":
+            verdict = "check"
+        if listed is not None and set(listed) & set(strict):
+            verdict = "no"
         key = {"no": "contains", "check": "check", "unknown": "unknown"}.get(verdict)
         if key and name not in out[key]:
             out[key].append(name)
-        out["avoid"] += [r for r in ingredient(name, note or "", prefer)["has"] if r not in out["avoid"]]
+        has = ingredient(name, note or "", prefer)["has"] if listed is None else [r for r in listed if r in prefer]
+        out["avoid"] += [r for r in has if r not in out["avoid"]]
     out["verdict"] = ("no" if out["contains"] else "unknown" if out["unknown"] or (strict and not seen)
                       else "check" if out["check"] else "ok")
     return out

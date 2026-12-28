@@ -62,7 +62,18 @@ ask("PUT", f"recipe/{own}", {"seen": [s["id"] for s in go("GET", f"recipe/{own}"
 ask("PUT", "recipe-tags", {"tag": "soup", "to": "Soup"})
 ask("PUT", "recipe-tags", {"tag": "nobody has this"})
 ask("POST", "recipe/from-link", {"url": "http://127.0.0.1/soup"})  # not a public address
+import nutrition_service  # noqa: E402
+
+nutrition_service.look_up = lambda *_: ({"source": "USDA", "name": "Made-up leeks", "serving_description": "1 cup", "serving_grams": 90, "warnings": [], "nutrients_per_serving": {"energy_kcal": 50}}, True,
+                                        {"source": "USDA", "ingredients": "Leeks, WHEY, wheat", "allergens": ["en:milk"]})
+code = "049000028911"
+scans = [ask("GET", f"barcode/{code}"), ask("POST", f"barcode/{code}", {"name": "Made-up leeks", "serving_grams": 90, "nutrients_per_serving": {"energy_kcal": 50}}), ask("GET", f"barcode/{code}")]
+assert all(x["listing"]["ingredients"] == "Leeks, WHEY, wheat" for x in scans), scans
+ask("POST", "pantry", {"food": "leeks", "amount": 2, "unit": "", "location": "Fridge", "code": code})
+ask("POST", "pantry", {"food": "leeks", "amount": 2, "unit": "", "location": "Fridge", "code": "x"})
+assert food_api.get_service()._shelf({"dairy": "strict", "soy": "strict"})("Leeks") == {"dairy"}
 ask("GET", "dishes")
+ask("GET", "food")
 ask("DELETE", f"recipe/{own}")
 ask("DELETE", f"recipe/{own}")
 ask("DELETE", "recipe/14")

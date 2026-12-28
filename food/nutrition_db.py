@@ -197,6 +197,16 @@ CREATE TABLE IF NOT EXISTS barcodes (
     food_id     integer NOT NULL REFERENCES foods(id),
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
+-- What a package's listing says is in it, so every scan can check it against the diet of that day.
+-- pantry_key: the name it was given in the pantry. An empty list: asked, and there was none.
+CREATE TABLE IF NOT EXISTS product_listings (
+    code         text PRIMARY KEY,
+    ingredients  text NOT NULL DEFAULT '',
+    allergens    jsonb NOT NULL DEFAULT '[]'::jsonb,
+    source       text NOT NULL DEFAULT '',
+    pantry_key   text,
+    checked_at   timestamptz NOT NULL DEFAULT now()
+);
 -- So telling the app twice that something was cooked records it once.
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS client_key text;
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS frozen numeric NOT NULL DEFAULT 0;
@@ -326,7 +336,7 @@ SCHEMA += records.SCHEMA
 PERSONAL = ("intake_log", "suggestion_prefs", "day_marks", "quests", "quest_rewards", "weight_goal", "weigh_ins", "water_log",
             "supplements", "supplement_log", "food_settings", "butler_messages", "morning_checkin", *records.TABLES)
 # The home's, or the same for everybody.
-SHARED = ("foods", "recipes", "recipe_ingredients", "batches", "barcodes", "book", "shopping_list", "saved_keys",
+SHARED = ("foods", "recipes", "recipe_ingredients", "batches", "barcodes", "product_listings", "book", "shopping_list", "saved_keys",
           "retention_codes", "restaurant_charts", "restaurant_logos")
 SCHEMA += "".join(f"ALTER TABLE {t} ADD COLUMN IF NOT EXISTS owner integer NOT NULL DEFAULT 1 CHECK (owner > 0);\n"
                   for t in PERSONAL)
@@ -748,6 +758,23 @@ class PostgresStore:
         self._all("""INSERT INTO barcodes (code, food_id) VALUES (%s, %s)
                      ON CONFLICT (code) DO UPDATE SET food_id = excluded.food_id,
                      updated_at = now() RETURNING code""", (code, food_id))
+
+    def listing(self, code: str, days: int) -> Optional[dict]:
+        """fresh: asked for within this many days."""
+        return self._one("SELECT *, checked_at > now() - make_interval(days => %s) AS fresh FROM product_listings WHERE code = %s", (days, code))
+
+    def save_listing(self, code: str, ingredients: str, allergens: list[str], source: str) -> None:
+        from psycopg.types.json import Jsonb
+
+        self._all("""INSERT INTO product_listings (code, ingredients, allergens, source) VALUES (%s, %s, %s, %s)
+                     ON CONFLICT (code) DO UPDATE SET ingredients = excluded.ingredients, allergens = excluded.allergens,
+                     source = excluded.source, checked_at = now() RETURNING code""", (code, ingredients, Jsonb(allergens), source))
+
+    def name_listing(self, code: str, pantry_key: str) -> None:
+        self._all("UPDATE product_listings SET pantry_key = %s WHERE code = %s RETURNING code", (pantry_key, code))
+
+    def named_listings(self) -> list[dict]:
+        return self._all("SELECT pantry_key, ingredients, allergens FROM product_listings WHERE pantry_key IS NOT NULL AND ingredients <> ''")
 
     def last_active_intake(self, since_hours: float = 24) -> Optional[dict]:
         return self._one(

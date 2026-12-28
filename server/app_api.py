@@ -916,11 +916,12 @@ class StockIn(BaseModel):
     unit: str = Field("", max_length=128)
     location: str = Field(min_length=1, max_length=64)
     use_by: Optional[Day] = None
+    code: Optional[str] = Field(None, pattern=r"^\d{8,14}$")
 
 
 @app.post("/api/pantry")
 def stock(body: StockIn) -> dict:
-    return change(food, "POST", "/api/pantry", None, body.model_dump())
+    return change(food, "POST", "/api/pantry", None, body.model_dump(exclude_none=True))
 
 
 class PantryChangeIn(BaseModel):

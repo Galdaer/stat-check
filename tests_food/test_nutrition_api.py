@@ -804,6 +804,20 @@ class MemoryStore:
     def set_barcode(self, code, food_id):
         self.codes[code] = food_id
 
+    def listing(self, code, days):
+        return self.__dict__.setdefault("listings", {}).get(code)
+
+    def save_listing(self, code, ingredients, allergens, source):
+        old = self.listing(code, 30) or {}
+        self.listings[code] = {"pantry_key": None, **old, "ingredients": ingredients, "allergens": allergens, "source": source, "fresh": True}
+
+    def name_listing(self, code, pantry_key):
+        if self.listing(code, 30):
+            self.listings[code]["pantry_key"] = pantry_key
+
+    def named_listings(self):
+        return [r for r in self.__dict__.get("listings", {}).values() if r["pantry_key"] and r["ingredients"]]
+
     def last_active_intake(self, since_hours=24):
         live = [e for e in self.log.values() if not e["deleted"]]
         if not live:

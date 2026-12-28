@@ -169,9 +169,37 @@ class TestBarcodes:
     def test_one_source_down_is_not_not_found(self):
         def down(_):
             raise RuntimeError
-        assert barcode.look_up(CODE, STRICT, down, lambda c: None) == (None, False)
-        assert barcode.look_up(CODE, STRICT, lambda c: None, lambda c: None) == (None, True)
+        assert barcode.look_up(CODE, STRICT, down, lambda c: None) == (None, False, None)
+        assert barcode.look_up(CODE, STRICT, lambda c: None, lambda c: None) == (None, True, None)
         assert barcode.look_up(CODE, STRICT, down, lambda c: OFF)[0]["source"] == "Open Food Facts"
+
+    def test_a_list_is_asked_for_where_the_first_source_has_none(self):
+        tea = {"fdcId": 5, "description": "TEA", "dataType": "Branded", "foodNutrients": [{"nutrient": {"id": 1008, "number": "208", "unitName": "kcal"}, "amount": 17}]}
+        draft, _, listing = barcode.look_up(CODE, STRICT, lambda c: tea, lambda c: {**OFF, "ingredients_text": "tea, whey"})
+        assert draft["source"] == "USDA" and listing["source"] == "Open Food Facts" and draft["warnings"] == ["This listing shows dairy (whey)."]
+        asked = []
+        assert barcode.look_up(CODE, STRICT, lambda c: {**tea, "ingredients": "INGREDIENTS: TEA"}, asked.append)[2]["ingredients"] == "TEA" and asked == []
+        assert barcode.look_up(CODE, STRICT, lambda c: None, lambda c: {**OFF, "lang": "fr", "ingredients_text": "lait"})[2] is None
+
+    def _scan(self, svc, monkeypatch, listing, draft=None, answered=True):
+        import nutrition_service
+        monkeypatch.setattr(nutrition_service, "look_up", lambda *a: (draft, answered, listing))
+        return svc.barcode(CODE)
+
+    def test_every_scan_checks_the_list_against_the_diet_of_the_day(self, svc, monkeypatch):  # noqa: F811
+        svc.save_barcode(CODE, "Tea", "12 fl oz", 355, {"energy_kcal": 60})
+        got = self._scan(svc, monkeypatch, {"ingredients": "Brewed tea, WHEY, almonds, milk", "allergens": [], "source": "USDA"})
+        assert got["status"] == "saved" and got["listing"]["words"] == ["milk", "whey"] and got["listing"]["ingredients"].startswith("Brewed")
+        svc.set_food_settings({"diet": {"tree_nuts": "strict"}})
+        again = self._scan(svc, monkeypatch, None, answered=False)["listing"]
+        assert again["words"] == ["almonds"]
+        # An empty answer later doesn't lose the list.
+        svc._keep_listing(CODE, True, None)
+        assert svc._listed(CODE)["ingredients"].startswith("Brewed")
+
+    def test_no_list_is_said_and_not_a_clearance(self, svc, monkeypatch):  # noqa: F811
+        got = self._scan(svc, monkeypatch, None)
+        assert got["listing"] == {"ingredients": "", "source": "", "words": [], "warnings": []} and "can't rule" in got["label"]
 
     def test_saved_food_comes_back_and_old_entries_keep_their_numbers(self, svc):  # noqa: F811
         a = svc.save_barcode(CODE, "Tea", "12 fl oz", 355, {"energy_kcal": 60})
