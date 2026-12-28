@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -30,17 +31,18 @@ def run(which, to, *more, script="asking.py", **env):
 def both(tmp_path_factory):
     import psycopg
 
+    now = {"DEMO_NOW": datetime.now(timezone.utc).isoformat()}  # or the made-up watch moves on between the two
     at, name = tmp_path_factory.mktemp("both"), f"phone_test_{uuid.uuid4().hex[:8]}"
     with psycopg.connect(**PG, dbname="postgres", autocommit=True) as conn:
         for end in ("", "_food"):
             conn.execute(f"CREATE DATABASE {name}{end}")
         try:
-            server = run("server", at / "server.json", POSTGRES_DATABASE=name, NUTRITION_DB_NAME=name + "_food",
+            server = run("server", at / "server.json", **now, POSTGRES_DATABASE=name, NUTRITION_DB_NAME=name + "_food",
                          **{f"POSTGRES_{k.upper()}": v for k, v in PG.items()}, **{f"NUTRITION_DB_{k.upper()}": v for k, v in PG.items()})
         finally:
             for end in ("", "_food"):
                 conn.execute(f"DROP DATABASE IF EXISTS {name}{end} WITH (FORCE)")
-    return server, run("phone", at / "phone.json", str(at / "phone"))
+    return server, run("phone", at / "phone.json", str(at / "phone"), **now)
 
 
 def differences(a, b, where=""):
@@ -53,7 +55,7 @@ def differences(a, b, where=""):
     if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
         return [d for i, (x, y) in enumerate(zip(a, b)) for d in differences(x, y, f"{where}[{i}]")]
     if type(a) in (int, float) and type(b) in (int, float):
-        # The made-up watch goes on burning calories between the two.
+        # A day's calories go on by the clock.
         return [] if math.isclose(a, b, rel_tol=1e-6, abs_tol=5 if ".days[" in where and where.endswith("kcal") else 2e-3) else [f"{where}: {a} != {b}"]
     return [] if a == b else [f"{where}: {str(a)[:200]!r} != {str(b)[:200]!r}"]
 
