@@ -47,6 +47,11 @@ phone to a server, or from a server to a phone. Saved keys stay out of it.
 The zip isn't locked. Before it leaves the phone, lock it with a password the way [`locked.py`](../locked.py) describes. A server's
 **Your data** page opens such a file with its password. Tell people to write it down, because nobody can open the file without it.
 
+## Updates
+
+Put the new version's code in the app and call `start` on the same `folder`. It adds what the older files lack and changes
+nothing that was saved. If the phone dies partway, the next `start` finishes the job.
+
 ## What doesn't work there yet
 
 - Reading a restaurant's chart, and logos
@@ -56,6 +61,7 @@ The zip isn't locked. Before it leaves the phone, lock it with a password the wa
 ## Tests
 
 `tests_phone` asks a server and the phone version the same things, on the same made-up data, and compares every answer.
+It also fills a folder with earlier releases and opens it with today's code, which needs their git tags.
 It needs PostgreSQL:
 
 ```bash
