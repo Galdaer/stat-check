@@ -787,6 +787,13 @@ def test_vegetables_go_in_frozen(food, straight):
     assert home.cooks_from_frozen(food) is straight and bool(got) is not straight
 
 
+def test_two_drinks_in_the_same_moment_keep_one_order():
+    class Store:
+        def intake_between(self, start, end): return []
+        def water_between(self, start, end): return [{"id": i, "drunk_on": end, "ml": 250, "name": None, "created_at": "2026-12-22T09:00:00"} for i in (4, 5)]
+    assert [d["id"] for d in home.water(Store(), None, TODAY)["drinks"]] == [5, 4]
+
+
 def test_thaw_leaves_out_what_is_already_in_the_fridge():
     pantry = [{"entry_id": 1, "food": "cod", "amount": 1, "location": "Freezer"},
               {"entry_id": 2, "food": "cod", "amount": 1, "location": "Fridge"},

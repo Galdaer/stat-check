@@ -191,7 +191,7 @@ def water(store: Any, foods_for: Any, today: date, days: int = PLAN_DAYS) -> dic
     for d, drink in all_:
         by_day[d] += drink["ml"]
     mine = [x for d, x in all_ if d == today]
-    mine.sort(key=lambda x: str(x["at"] or ""), reverse=True)
+    mine.sort(key=lambda x: (str(x["at"] or ""), x["id"]), reverse=True)  # two in the same moment: the later one first
     for x in mine:
         x["at"] = x["at"].isoformat() if hasattr(x["at"], "isoformat") else None
     return {"date": today.isoformat(), "total_ml": by_day[today],
