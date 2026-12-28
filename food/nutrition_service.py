@@ -896,18 +896,65 @@ class NutritionService:
         """{plan id: {"day", "entries"}} for planned meals that were said to be eaten, with what was logged for them."""
         return self.store.food_settings().get("plan_eaten") or {}
 
-    def mark_planned(self, plan_id: int, eaten: bool = True, day: Optional[str] = None, entries: Iterable[int] = ()) -> dict:
+    def mark_planned(self, plan_id: int, eaten: bool = True, day: Optional[str] = None, entries: Iterable[int] = (),
+                     made: Optional[int] = None) -> dict:
         """Say that a planned meal was eaten, with any log entries that are it, or that it wasn't after all.
-        More entries for the same meal are added to it. Nothing is logged by this."""
+        More entries for the same meal are added to it. made is a cooking recorded only for it. Nothing is logged by this."""
         on, new = parse_day(day).isoformat(), {int(e) for e in entries}
         with self._marking:
             oldest = (today() - timedelta(days=PLAN_EATEN_DAYS)).isoformat()
             marks = {k: m for k, m in self._plan_eaten().items() if m["day"] >= oldest}
             old = marks.pop(str(int(plan_id)), None)
             if eaten:
-                marks[str(int(plan_id))] = {"day": on, "entries": sorted(new | set(old["entries"] if old and old["day"] == on else ()))}
+                old = old if old and old["day"] == on else {}
+                marks[str(int(plan_id))] = {"day": on, "entries": sorted(new | set(old.get("entries") or ())), "made": made or old.get("made")}
             self.store.set_food_setting("plan_eaten", marks or None)
         return {"plan_id": int(plan_id), "eaten": eaten}
+
+    def eat_planned(self, key: str, plan_id: int, day: Optional[str] = None) -> dict:
+        """Log a planned meal as it was planned, at its own meal: from what's in the fridge, or else as a fresh
+        cooking of its recipe, with the portions the plan makes beyond this meal left over. key works as in
+        log_items. logged is False when only the person can say what it was, or there isn't enough left."""
+        on = parse_day(day)
+        if on > today():
+            raise Wrong("that day hasn't happened yet")
+        m = next((m for m in self.week(on.isoformat())["meals"] if m["plan_id"] == int(plan_id) and m["date"] == on.isoformat()), None)
+        if m is None:
+            raise Missing("That meal isn't on the plan for that day anymore")
+        if self.store.intake_by_key(f"{key}:0") is None and m["eaten"] and m["logged_kcal"] is not None:
+            raise Wrong("It's in your log already")
+        meal, made = m["meal"].strip().casefold(), None
+        meal = {"snacks": "snack", "supper": "dinner"}.get(meal, meal)
+        if meal not in ("breakfast", "lunch", "dinner", "snack", "drink"):
+            meal = meal_for_hour(datetime.now(ZoneInfo(self.tz)).hour)
+        if m["batch_id"] and m["left"]:
+            if m["log_portions"] > m["left"] + 0.05:
+                return {"logged": False}
+            item = {"batch_id": m["batch_id"], "portions": min(m["log_portions"], m["left"])}
+        elif m["recipe_id"]:
+            portions = float(m["cooks"] or m["eat"])
+            made = self.record_batch(m["recipe_id"], portions, on.isoformat(), portions / float(m["makes"]), client_key=f"{key}:cooked")["batch_id"]
+            item = {"batch_id": made, "portions": float(m["eat"])}
+        elif eggs := EGGS.fullmatch(m["name"].strip()):
+            item = {"food_id": BOILED_EGG, "grams": int(eggs[1]) * EGG_G * float(m["servings"] or 1)}
+        else:
+            return {"logged": False}
+        got = self.log_items(key, [item], on.isoformat(), meal, confirmed=True)
+        self.mark_planned(plan_id, day=on.isoformat(), entries=got["entry_ids"], made=made)
+        pot = self.store.get_batch(int(item["batch_id"])) if "batch_id" in item else None
+        return {**got, "name": m["name"], "left": round(pot["portions"] - pot["portions_logged"], 2) if pot else None}
+
+    def not_eaten_planned(self, plan_id: int) -> dict:
+        """Take back what was logged for a planned meal, and the cooking that was only recorded for it."""
+        mark = self._plan_eaten().get(str(int(plan_id))) or {}
+        for e in mark.get("entries") or []:
+            try:
+                self.undo_intake(e)
+            except Missing:  # taken out of the log since
+                continue
+        if mark.get("made") and (pot := self.store.get_batch(int(mark["made"]))) and not pot["portions_logged"]:
+            self.finish_batch(int(mark["made"]))
+        return self.mark_planned(plan_id, eaten=False)
 
     def _planned_today(self, eaten: list[dict]) -> Optional[dict]:
         """What today's meals still to come should add, for the apps' bars.
@@ -1628,14 +1675,14 @@ class NutritionService:
                           "batch_id": next((batch[r] for r in mine if r in batch), None),
                           "again": tid in seen and not cooked,
                           "missing": None if cooked or tid in seen or not have else labels(have["missing"]),
-                          "eaten": False, "marked": (marks.get(str(m["plan_id"])) or {}).get("day") == m["date"]})
+                          "eaten": False, "marked": (marks.get(str(m["plan_id"])) or {}).get("day") == m["date"], "tied": False})
             if amounts_too:
                 meals[-1]["amounts"] = adds or {}
             seen.add(tid)
             seen.discard(None)
         now = [m for m in meals if m["date"] == d.isoformat()]
         for m, had in zip(now, home.eaten_as(now, logged, marks, lambda m: called[m["plan_id"]])):
-            m.update(eaten=had is not None, entries=had)
+            m.update(eaten=had is not None, entries=had, tied=bool(had) and m["marked"])
         home.count_what_was_eaten(meals, logged)
         return {"start": plan["start"], "end": plan["end"], "today": d.isoformat(), "meals": meals,
                 "eaten_kcal": round(totals.get(d, Totals()).amounts.get("energy_kcal", 0)),

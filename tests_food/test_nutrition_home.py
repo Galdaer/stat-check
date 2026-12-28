@@ -255,6 +255,57 @@ class TestWeek:
         soup = full.week()["meals"][2]
         assert soup["left"] == 3 and soup["missing"] is None
 
+    def planned(self, full, *meals):
+        full.ensure_foods([1002])
+        rid = full.store.add_recipe("Lentil soup, my way", 4, None, None, [{"food_id": 1002, "grams": 400}], 14)
+        ids = [m["plan_id"] for m in full.plan_meals([{"date": "2026-12-22", **m} for m in meals])]
+        return rid, ids, lambda: {m["plan_id"]: m for m in full.week()["meals"]}
+
+    def slots(self, full):
+        return [(e["meal"], round(e["kcal"])) for e in full.get_day("2026-12-22")["entries"]]
+
+    def test_eating_a_planned_recipe_logs_it_at_its_own_meal(self, full):
+        _, (plan, _), row = self.planned(full, {"meal": "dinner", "tandoor_id": 14}, {"meal": "lunch", "title": "Dinner out"})
+        want = row()[plan]["meal_kcal"]
+        got = full.eat_planned("ate-000001", plan)
+        assert got["logged"] and got["meal"] == "dinner" and got["left"] == 0 and self.slots(full) == [("dinner", want)]
+        assert full.eat_planned("ate-000001", plan)["entry_ids"] == got["entry_ids"] and len(self.slots(full)) == 1, "a retry"
+        with pytest.raises(ValueError, match="already"):
+            full.eat_planned("ate-000002", plan)
+        eaten = row()[plan]
+        assert eaten["eaten"] and eaten["tied"] and eaten["logged_kcal"] == want and not eaten["left"]
+        full.not_eaten_planned(plan)
+        assert self.slots(full) == [] and not row()[plan]["eaten"] and full.list_batches() == []
+        assert full.eat_planned("ate-000003", plan)["logged"] and row()[plan]["eaten"]
+
+    def test_portions_the_plan_makes_beyond_the_meal_are_left(self, full):
+        _, (plan,), row = self.planned(full, {"meal": "dinner", "tandoor_id": 14, "servings": 3, "note": "3 portions"})
+        eat = row()[plan]["eat"]
+        assert row()[plan]["cooks"] == 3
+        got = full.eat_planned("ate-000001", plan)
+        assert got["left"] == 3 - eat > 0
+        assert row()[plan]["eaten"]
+        full.not_eaten_planned(plan)
+        assert self.slots(full) == [] and full.list_batches() == []
+
+    def test_leftovers_are_eaten_first_when_there_are_enough(self, full):
+        rid, (plan, more), row = self.planned(full, {"meal": "lunch", "tandoor_id": 14}, {"meal": "dinner", "tandoor_id": 14, "servings": 3})
+        full.cooked("cook-key-1", rid, 4, cooked_on="2026-12-21")
+        assert full.eat_planned("ate-000001", plan)["left"] == 3
+        full.log_intake("2026-12-21", "snack", batch_id=1, portions=2)
+        assert full.eat_planned("ate-000002", more) == {"logged": False}, "one portion is left of the three"
+        assert [m for m, _ in self.slots(full)] == ["lunch"]
+        full.not_eaten_planned(plan)
+        assert [b["batch_id"] if "batch_id" in b else b["id"] for b in full.list_batches()] == [1], "they cooked that themselves"
+
+    def test_what_only_the_person_can_say_is_asked(self, full):
+        _, (out,), row = self.planned(full, {"meal": "dinner", "title": "Dinner out"})
+        assert full.eat_planned("ate-000001", out) == {"logged": False} and self.slots(full) == []
+        with pytest.raises(LookupError, match="isn't on the plan"):
+            full.eat_planned("ate-000002", 9999)
+        with pytest.raises(ValueError, match="hasn't happened"):
+            full.eat_planned("ate-000002", out, "2026-12-23")
+
     def test_thaw_reminder_until_it_is_done(self, full):
         item, = full.thaw()["items"]
         assert item["text"] == "For Fish tacos, dinner tomorrow. The freezer has 1 lb."

@@ -354,6 +354,13 @@ class TestPlanned:
         svc.log_items("tap-00002", [{"food_id": service_module.BOILED_EGG, "grams": 100}], TUE.isoformat(), "lunch", plan_id=2)
         assert self.coming(svc)[0] == ["3 boiled eggs"]
 
+    def test_planned_eggs_are_logged_with_one_tap(self, svc, monkeypatch):  # noqa: F811
+        self.plan(svc, monkeypatch, ("Supper", "3 boiled eggs"))
+        assert self.coming(svc)[0] == ["3 boiled eggs"]
+        assert svc.eat_planned("ate-000001", 1)["meal"] == "dinner" and self.coming(svc)[0] == []
+        svc.not_eaten_planned(1)
+        assert self.coming(svc)[0] == ["3 boiled eggs"] and svc.get_day(TUE.isoformat())["entries"] == []
+
     def test_nutrients_can_be_pinned(self, svc):  # noqa: F811
         assert svc.food_settings()["pinned_nutrients"] == []
         assert svc.set_food_settings({"pinned_nutrients": ["iron_mg", "fiber_g", "iron_mg"]})["pinned_nutrients"] == ["iron_mg", "fiber_g"]

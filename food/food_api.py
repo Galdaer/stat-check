@@ -597,6 +597,21 @@ def plan_eaten(plan_id: int, body: PlanEatenIn) -> dict:
     return run(get_service().mark_planned, plan_id, body.eaten, body.day)
 
 
+class EatPlannedIn(BaseModel):
+    key: str = Field(min_length=8, max_length=50)
+    day: Optional[str] = None
+
+
+@app.post("/api/meal-plan/{plan_id}/eaten")
+def eat_planned(plan_id: int, body: EatPlannedIn) -> dict:
+    return run(get_service().eat_planned, body.key, plan_id, body.day)
+
+
+@app.delete("/api/meal-plan/{plan_id}/eaten")
+def not_eaten_planned(plan_id: int) -> dict:
+    return run(get_service().not_eaten_planned, plan_id)
+
+
 @app.delete("/api/meal-plan/{plan_id}")
 def remove_plan(plan_id: int) -> dict:
     return run(get_service().remove_planned_meal, plan_id)

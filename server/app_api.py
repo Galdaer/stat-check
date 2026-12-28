@@ -772,6 +772,22 @@ def plan_eaten(plan_id: int, body: PlanEatenIn) -> dict:
     return change(food, "PUT", f"/api/meal-plan/{plan_id}/eaten", None, body.model_dump())
 
 
+class EatPlannedIn(BaseModel):
+    key: str = Field(min_length=8, max_length=50)
+    day: Optional[Day] = None
+
+
+@app.post("/api/plan/{plan_id}/eaten")
+def eat_planned(plan_id: int, body: EatPlannedIn) -> dict:
+    """Logs it as planned, at its own meal. {"logged": false} when only the person can say what it was."""
+    return change(food, "POST", f"/api/meal-plan/{plan_id}/eaten", None, body.model_dump())
+
+
+@app.delete("/api/plan/{plan_id}/eaten")
+def not_eaten_planned(plan_id: int) -> dict:
+    return change(food, "DELETE", f"/api/meal-plan/{plan_id}/eaten", None, None)
+
+
 @app.delete("/api/plan/{plan_id}")
 def remove_plan(plan_id: int) -> dict:
     return change(food, "DELETE", f"/api/meal-plan/{plan_id}", None, None)
