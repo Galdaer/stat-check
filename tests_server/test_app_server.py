@@ -605,8 +605,15 @@ def test_a_missing_recipe_is_not_an_outage():
     assert fails(BookError("no")) == fails(TandoorError("gone", 404)) == 502
 
 
-def test_a_day_with_no_food_yet_is_not_missing_numbers():
-    """Only tablets logged: no food left a nutrient out, so nothing is "incomplete"."""
-    n = [{"key": "iron_mg", "amount": 0.3, "coverage": 0.0}]
-    day = lambda eaten: core.food_day(lambda *a: {"nutrients": n, "entries": eaten}, "2026-01-01")["nutrients"][0]["coverage"]  # noqa: E731
-    assert day([]) == 1.0 and day([{"what": "100 g Leeks", "kcal": 60}]) == 0.0
+def test_what_is_missing_is_judged_on_the_whole_day():
+    """Food logged and planned together, so one food with gaps doesn't call a well-known day incomplete."""
+    n = [{"key": "carbs_g", "amount": 0.0, "coverage": 0.0}]
+    milk = [{"what": "240 g Oat milk", "kcal": 70}]
+
+    def known(eaten, *meals):
+        return core.food_day(lambda *a: {"nutrients": n, "entries": eaten, "planned": {"meals": list(meals)}}, "2026-01-01")["nutrients"][0]["coverage"]
+
+    lunch, bar = {"amounts": {"energy_kcal": 630, "carbs_g": 80}}, {"amounts": {"energy_kcal": 630}}
+    assert known([]) == known([], bar) == 1.0, "nothing eaten, so nothing left out"
+    assert known(milk) == 0.0 and known(milk, lunch) == 0.9 and known(milk, bar) == 0.0
+    assert known(milk, {"amounts": None}) == 0.0, "a meal with no numbers says nothing either way"

@@ -132,10 +132,24 @@ def food_amount(what: str) -> str:
     return f"{m[1]} portion" + ("" if float(m[1]) == 1 else "s")
 
 
+def known(nutrient: dict, day: dict) -> float:
+    """How much of the day's food says how much of this it has, by calories: what they
+    logged and the planned meals still to come. With nothing logged, nothing is missing."""
+    eaten = sum(e.get("kcal") or 0 for e in day["entries"])
+    if not day["entries"]:
+        return 1.0
+    says, to_come = nutrient.get("coverage", 1.0) * eaten, 0.0
+    for m in (day.get("planned") or {}).get("meals") or []:
+        amounts = m.get("amounts") or {}
+        kcal = amounts.get("energy_kcal") or 0.0
+        to_come += kcal
+        says += kcal if nutrient["key"] in amounts else 0.0
+    return round(says / (eaten + to_come), 2) if eaten + to_come else nutrient.get("coverage", 1.0)
+
+
 def food_day(food: Callable, day: str) -> dict:
     raw = food("GET", "/api/day", {"date": day, "by_food": "true"}, None)
-    if not raw["entries"]:  # coverage is a share of the food eaten: with none yet, no food is missing its numbers
-        raw["nutrients"] = [{**n, "coverage": 1.0} for n in raw["nutrients"]]
+    raw["nutrients"] = [{**n, "coverage": known(n, raw)} for n in raw["nutrients"]]
     return {"date": day, "nutrients": raw["nutrients"], "finished": raw.get("finished"), "counts": raw.get("counts", True),
             "supplements": raw.get("supplements", []), "planned": raw.get("planned"),
             "entries": [{"id": e.get("entry_id"), "meal": e.get("meal") or "other", "name": tidy_food(e["what"]),
