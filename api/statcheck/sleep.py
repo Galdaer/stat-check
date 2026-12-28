@@ -540,9 +540,10 @@ def get_health_stress(days: int = Query(90, ge=1, le=90, description="How many d
         raise HTTPException(status_code=404, detail=f"No stress readings in the last {days} days.")
     quarters: dict[int, list[tuple[datetime, float]]] = defaultdict(list)
     by_day: dict[date, list[tuple[datetime, float]]] = defaultdict(list)
+    week = int((now - timedelta(days=7)).timestamp() // 900)  # from a whole quarter hour, so none is partly there
     for at, v in got:
-        if at >= now - timedelta(days=7):
-            quarters[int(at.timestamp() // 900)].append((at, v))
+        if (quarter := int(at.timestamp() // 900)) > week:
+            quarters[quarter].append((at, v))
         if at.date() >= first:
             by_day[at.date()].append((at, v))
     daily = []
