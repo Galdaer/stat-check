@@ -31,7 +31,7 @@ import nutrition_home as home
 import nutrition_logos as logos
 import nutrition_quests as questing
 import nutrition_supplements as pills
-from nutrition_barcode import breaks, every_word, look_up, warnings
+from nutrition_barcode import breaks, every_word, look_up, never_in, warnings
 from nutrition_diet import MAIN, RULES, ask_label, at
 from nutrition_diet import recipe as diet_check
 import recipe_page
@@ -2630,7 +2630,7 @@ class NutritionService:
         diet = self.food_settings()["diet"]
         draft, answered, listing = look_up(code, diet, self.fdc.by_barcode)
         self._keep_listing(code, answered, listing)
-        more = {"label": ask_label(diet), "listing": self._listed(code)}
+        more = {"label": ask_label(diet), "listing": self._listed(code, (draft or {}).get("name") or "")}
         if draft:
             return {"code": code, "status": "found", "draft": draft, **more,
                     "fields": label_fields(draft["nutrients_per_serving"])}
@@ -2644,13 +2644,15 @@ class NutritionService:
         elif answered and not (kept and kept["ingredients"]):
             self.store.save_listing(code, "", [], "")
 
-    def _listed(self, code: str) -> dict:
+    def _listed(self, code: str, name: str = "") -> dict:
         """What the package's listing says is in it, against the diet as it is today."""
         kept = self.store.listing(code, LISTING_DAYS) or {"ingredients": "", "allergens": [], "source": ""}
-        diet = self.food_settings()["diet"]
+        his = self.food_settings()
+        diet = his["diet"]
+        said, words = never_in(kept["ingredients"], name, his["never_eat"], never_match)
         found = breaks(kept["ingredients"], kept["allergens"], diet)
-        return {"ingredients": kept["ingredients"], "source": kept["source"], "words": every_word(kept["ingredients"], found),
-                "warnings": warnings(kept["ingredients"], kept["allergens"], diet)}
+        return {"ingredients": kept["ingredients"], "source": kept["source"], "words": sorted({*every_word(kept["ingredients"], found), *words}),
+                "warnings": warnings(kept["ingredients"], kept["allergens"], diet) + said}
 
     def save_barcode(self, code: str, name: str, serving_description: str, serving_grams: float,
                      nutrients_per_serving: dict[str, float]) -> dict:
@@ -2665,7 +2667,7 @@ class NutritionService:
         """A saved food, with what its label says. An estimate isn't on the label, so its line is empty."""
         food = self._serving(food_id)
         kept, grams = self.store.get_foods([food_id])[food_id]["nutrients"], food["serving"]["grams"]
-        more = {"label": ask_label(self.food_settings()["diet"]), "listing": self._listed(code)} if code else {}
+        more = {"label": ask_label(self.food_settings()["diet"]), "listing": self._listed(code, food.get("name") or food.get("description") or "")} if code else {}
         return {"code": code, "status": "saved", "food": food, **more,
                 "fields": label_fields({k: float(f"{v * grams / 100:.4g}") for k, v in kept.items()})}
 

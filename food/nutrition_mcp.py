@@ -498,7 +498,7 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
     @mcp.tool(annotations=READ)
     def get_water(days: int = 7) -> dict:
         """What they drank today and each day's total, against their goal. Counts
-        plain water and every drink in the food log (meal "drink"). stimulants is the
+        plain water and every drink in the food log, whichever meal it is under. stimulants is the
         caffeine and alcohol worked out from everything logged; unsure names what has
         some but can't be worked out."""
         return call(service().water, days)

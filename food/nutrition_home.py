@@ -16,6 +16,7 @@ from typing import Any, Callable, Mapping, Optional
 from nutrition_core import NUTRIENT_KEYS
 from nutrition_diet import RULES, at, clean_diet
 from nutrition_dri import STATUS
+from nutrition_log import is_liquid as named_as_a_drink
 from nutrition_units import UNITS
 from nutrition_diet import ingredient as diet_check
 from nutrition_suggest import covers, ALWAYS_THERE, labels, same_food, words
@@ -152,6 +153,13 @@ def is_liquid(food: dict) -> bool:
     return bool(VOLUME.search(name)) and (not DRY.search(name) or bool(MADE_UP.search(name)))
 
 
+def counts_as_fluid(food: dict, meal: Optional[str]) -> bool:
+    """A drink counts whichever meal it was logged with: oat milk as a snack is still a drink."""
+    portions = " ".join(p.get("description") or "" for p in food.get("portions") or [])
+    return named_as_a_drink(food.get("description") or "", portions) is True or (
+        (meal or "").strip().casefold().startswith("drink") and is_liquid(food))
+
+
 def water_need_ml(sex: str, age: int, kg: float, activity: float) -> int:
     """Drinks a day, from the water a person like this uses: equation 1 of
     Yamada et al. 2022 (Science 378:909, 5,604 people, doi 10.1126/science.abm8668).
@@ -175,8 +183,7 @@ def water(store: Any, foods_for: Any, today: date, days: int = PLAN_DAYS) -> dic
     if not 1 <= days <= 31:
         raise Wrong("days must be 1 to 31")
     start = today - timedelta(days=days - 1)
-    logged = [r for r in store.intake_between(start, today)
-              if r.get("food_id") is not None and (r.get("meal") or "").strip().casefold().startswith("drink")]
+    logged = [r for r in store.intake_between(start, today) if r.get("food_id") is not None]
     foods = foods_for(sorted({int(r["food_id"]) for r in logged})) if logged else {}
     all_: list[tuple[date, dict]] = []
     for r in store.water_between(start, today):
@@ -184,7 +191,7 @@ def water(store: Any, foods_for: Any, today: date, days: int = PLAN_DAYS) -> dic
                                      "at": r["created_at"], "kind": "water"}))
     for r in logged:
         food = foods.get(int(r["food_id"]))
-        if food and is_liquid(food):
+        if food and counts_as_fluid(food, r.get("meal")):
             all_.append((r["eaten_on"], {"id": r["id"], "name": food["description"], "ml": round(float(r["grams"])),
                                          "at": r.get("created_at"), "kind": "food"}))
     by_day = {start + timedelta(days=i): 0 for i in range(days)}

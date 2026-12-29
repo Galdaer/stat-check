@@ -217,7 +217,7 @@ ALTER TABLE batches ADD COLUMN IF NOT EXISTS room_temp numeric NOT NULL DEFAULT 
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS gone numeric NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS batches_client_key_idx ON batches(client_key);
 
--- Plain water. Other drinks are in intake_log with meal 'drink'. Kept apart
+-- Plain water. Other drinks are in intake_log. Kept apart
 -- so a glass of water never makes a day look like food was logged.
 CREATE TABLE IF NOT EXISTS water_log (
     id          serial PRIMARY KEY,

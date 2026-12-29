@@ -97,6 +97,18 @@ def warnings(ingredients: str, allergens: Iterable[str], diet: Mapping[str, str]
             else f"This listing shows {RULES[rule].noun}." for rule, word in breaks(ingredients, allergens, diet).items()]
 
 
+def never_in(ingredients: str, name: str, never: Iterable[str], match: Callable[[list[str]], Callable[[str], bool]]) -> tuple[list[str], list[str]]:
+    """(what to say, the words to point out) for the foods they never eat."""
+    parts = [p.strip() for p in re.split(r"[,;:()\[\]{}.]|\band\b", (ingredients or "").casefold()) if p.strip()]
+    said, words = [], []
+    for food in never:
+        found = [p for p in parts if match([food])(p)]
+        if found or match([food])(name or ""):
+            said.append(f"This {'listing' if found else 'name'} shows {food}, which you never eat.")
+            words += found
+    return said, words
+
+
 def _draft(source: str, name: str, serving: str, grams: float, per100: dict[str, float],
            warn: list[str]) -> dict:
     return {"source": source, "name": name[:120], "serving_description": serving[:60],

@@ -78,6 +78,16 @@ class TestWater:
         got = svc.water()
         assert (got["total_ml"], [d["kind"] for d in got["drinks"]]) == (547, ["food"])
 
+    def test_a_drink_counts_in_any_meal(self, svc):  # noqa: F811
+        oat = svc.store.add_custom_food("Oat milk, unsweetened (label)", {"energy_kcal": 29}, [{"description": "1 cup", "grams": 240}])
+        dry = svc.store.add_custom_food("Matcha shake (2 scoops)", {"energy_kcal": 390}, [{"description": "2 scoops", "grams": 62}])
+        bar = svc.store.add_custom_food("Milk chocolate", {"energy_kcal": 500}, [{"description": "1 bar", "grams": 40}])
+        svc.log_intake("2026-12-22", "snack", food_id=oat, grams=240)
+        svc.log_intake("2026-12-22", "drink", food_id=oat, grams=120)
+        for food, grams in ((dry, 62), (bar, 40)):
+            svc.log_intake("2026-12-22", "snack", food_id=food, grams=grams)
+        assert svc.water()["total_ml"] == 360
+
     def test_water_alone_is_not_a_logged_day(self, svc):  # noqa: F811
         svc.add_water("abcdefgh", 350)
         assert svc.get_period("2026-12-22", "2026-12-22")["days_logged"] == 0
