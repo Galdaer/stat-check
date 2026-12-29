@@ -670,6 +670,7 @@ class RecipeTextIn(BaseModel):
     ingredients: str = Field(min_length=1, max_length=20_000)
     steps: str = Field("", max_length=60_000)
     description: str = Field("", max_length=512)
+    source_url: str = Field("", max_length=1024, pattern=r"^(https?://\S+)?$")
     working_time_min: int = Field(0, ge=0, le=10_000)
     waiting_time_min: int = Field(0, ge=0, le=100_000)
 
@@ -677,6 +678,7 @@ class RecipeTextIn(BaseModel):
 class RecipeLinkIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: str = Field(min_length=8, max_length=1024, pattern=r"^https?://\S+$")
+    draft: bool = False  # it can show a recipe to be checked before it is saved
 
 
 class StepChangeIn(BaseModel):

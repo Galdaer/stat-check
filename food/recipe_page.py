@@ -1,5 +1,6 @@
 """Reads a recipe off a web page, from the schema.org data most recipe sites
-put in it for search engines. Nothing is guessed from the page's own text.
+put in it for search engines. A page without it is read by its headings, and
+that is only a draft for someone to check, never saved as it is.
 """
 
 from __future__ import annotations
@@ -7,6 +8,8 @@ from __future__ import annotations
 import html
 import json
 import re
+import textwrap
+from html.parser import HTMLParser
 from typing import Any, Iterator, Optional
 from urllib.parse import urljoin, urlsplit
 
@@ -16,7 +19,7 @@ SIGNS = {"½": "1/2", "¼": "1/4", "¾": "3/4", "⅓": "1/3", "⅔": "2/3", "⅛
 UNITS = {*WEIGHT, *VOLUME, "clove", "can", "jar", "slice", "pinch", "dash", "stick", "bunch", "sprig", "stalk", "head", "package",
          "handful", "fillet", "piece"}
 SCRIPT = re.compile(r"<script[^>]*application/ld\+json[^>]*>(.*?)</script>", re.S | re.I)
-LINE = re.compile(r"(?P<n>\d+\s+\d+/\d+|\d+/\d+|\d*\.\d+|\d+)(?P<to>\s*(?:-|–|to)\s*[\d/.]+(?:\s+\d+/\d+)?)?\s*(?P<rest>.*)", re.S)
+LINE = re.compile(r"(?P<n>\d+\s+\d+/\d+|\d+/\d+|\d*\.\d+|\d+)(?P<to>\s*(?:-|–|to|or)\s*[\d/.]+(?:\s+\d+/\d+)?)?\s*(?P<rest>.*)", re.S)
 
 
 def _things(x: Any) -> Iterator[dict]:
@@ -152,7 +155,7 @@ def ingredient(text: str, order: int) -> dict:
             out["unit"], rest = {"name": word[1]}, rest[word.end():].strip()
         out.update(amount=round(_number(m["n"]), 4), no_amount=False)
         if m["to"]:
-            notes.append(f"{m['n']}{m['to']}".replace(" ", ""))
+            notes.append(re.sub(r"(or|to)", r" \1 ", f"{m['n']}{m['to']}".replace(" ", "")))
         text = rest
     notes += [n for n in re.findall(r"\([^()]*\)", text) if not re.fullmatch(r"\(\$[\d.,]+\)", n)]  # some sites give each one's price
     name, _, after = re.sub(r"\([^()]*\)", " ", text).partition(",")
@@ -202,3 +205,103 @@ def read(page: str, url: str) -> Optional[dict]:
                     "steps": [{"instruction": s, "order": n, "ingredients": [ingredient(x, i) for i, x in enumerate(lines) if _plain(x)] if n == 0 else []}
                               for n, s in enumerate(steps)]}
     return None
+
+
+# Pages without that data: their own words, by the headings a person would look for. Only ever a draft to be checked.
+
+BLOCKS = {"p", "li", "div", "td", "tr", "section", "article", "dd", "dt", "blockquote", "ul", "ol", "table", "main", "aside"}
+SKIPPED = {"script", "style", "svg", "noscript", "template", "nav", "footer", "form", "button", "select", "iframe"}
+WHAT = re.compile(r"(?:the |recipe )?ingredients?(?: list)?(?: you(?:'|\u2019)?(?: wi)?ll need)?\s*:?", re.I)
+HOW = re.compile(r"(?:the |recipe |cooking )?(?:instructions?|directions?|methods?|preparation|procedure|steps)\s*:?|how to (?:make|cook|prepare)\b.{0,80}", re.I)
+AFTER = re.compile(r"(?:recipe |cook'?s? |chef'?s? )?(?:notes?|tips?|nutrition|related|comments?|reviews?|equipment|video|share|leave a|you (?:may|might)|more |did you|about|print|tags?|storage|faq)\b.*", re.I)
+MAKES = re.compile(r"\b(?:servings|serves|yields?|makes)\b\s*:?\s*(?P<said>(?:about |approximately |approx\.? )?(?P<n>\d{1,3})(?P<rest>[^.;|]{0,100}))", re.I)
+PEOPLE = re.compile(r"\s*(?:(?:-|\u2013|to)\s*\d{1,3})?\s*(?:servings?|people|persons?|portions?|as\b.*)?\s*", re.I)
+
+
+class _Blocks(HTMLParser):
+    """The page's text as (kind, words): a heading's level as "h2", "li", "p", or "" for anything else."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[tuple[str, str]] = []
+        self.said: list[str] = []
+        self.kinds: list[str] = [""]
+        self.skip = 0
+
+    def _end(self) -> None:
+        text = " ".join("".join(self.said).split())
+        self.said = []
+        if text:
+            self.out.append((self.kinds[-1], text[:5000]))
+
+    def handle_starttag(self, tag: str, attrs: Any) -> None:
+        if tag in SKIPPED:
+            self.skip += 1
+        elif tag == "br":
+            self._end()
+        elif tag in BLOCKS or re.fullmatch("h[1-6]", tag):
+            self._end()
+            # A paragraph in a list item is still the item.
+            self.kinds.append(tag if tag[0] == "h" or tag == "li" else self.kinds[-1] if self.kinds[-1] else "p" if tag == "p" else "")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in SKIPPED:
+            self.skip = max(0, self.skip - 1)
+        elif tag in BLOCKS or re.fullmatch("h[1-6]", tag):
+            self._end()
+            if len(self.kinds) > 1:
+                self.kinds.pop()
+
+    def handle_data(self, data: str) -> None:
+        if not self.skip:
+            self.said.append(data)
+
+
+def _under(blocks: list[tuple[str, str]], start: int, ends: re.Pattern) -> list[tuple[str, str]]:
+    """What's under the heading at start: up to one as big, or one about something else."""
+    level, out = blocks[start][0], []
+    for kind, text in blocks[start + 1:]:
+        if ends.fullmatch(text) or AFTER.fullmatch(text) and kind[:1] == "h":
+            break
+        if kind[:1] == "h" and level[:1] == "h" and kind <= level:
+            break
+        out.append((kind, text))
+    listed = [b for b in out if b[0] == "li" or b[0][:1] == "h"]
+    if sum(k == "li" for k, _ in listed) >= 2:
+        return listed
+    told = [b for b in out if b[0]]  # loose words between the paragraphs are links and buttons
+    return told if any(k in ("li", "p") for k, _ in told) else out
+
+
+def guess(page: str) -> Optional[dict]:
+    """The recipe as its reader sees it, as text for the form it's checked in. None without both headings' worth of it."""
+    reader = _Blocks()
+    try:
+        reader.feed(re.sub(r"<!--.*?-->", "", page[:5_000_000], flags=re.S))
+        reader.close()
+    except (AssertionError, ValueError):
+        return None
+    reader._end()
+    blocks = reader.out
+    items: list[str] = []
+    for i, (_, text) in enumerate(blocks):
+        if WHAT.fullmatch(text):
+            found = [(t.rstrip(":") + ":") if k[:1] == "h" else t for k, t in _under(blocks, i, HOW) if len(t) <= 300 and re.search(r"[^\W\d_]{2}", t)]
+            if len([t for t in found if not t.endswith(":")]) >= 2:
+                items = found[:200]
+                break
+    if not items:
+        return None
+    steps: list[str] = []
+    for i, (_, text) in enumerate(blocks):
+        if HOW.fullmatch(text) and (found := [t for k, t in _under(blocks, i, WHAT) if k[:1] != "h" and len(t) > 12]):
+            steps = found[:100]
+            break
+    named = next((t for k, t in blocks if k == "h1"), None) or _plain((re.search(r"<title[^>]*>(.*?)</title>", page, re.S | re.I) or ["", ""])[1])
+    if not named:
+        return None
+    makes = next((m for _, t in blocks if len(t) < 120 and (m := MAKES.search(t))), None)
+    # "3 quarts" isn't how many it serves, so that's left for them to say.
+    served = int(makes["n"]) if makes and PEOPLE.fullmatch(makes["rest"]) and 1 <= int(makes["n"]) <= 200 else None
+    return {"name": named[:128], "servings": served, "makes": None if served or not makes else textwrap.shorten(makes["said"], 80, placeholder="\u2026"),
+            "ingredients": "\n".join(items)[:20_000], "steps": "\n".join(steps)[:60_000]}

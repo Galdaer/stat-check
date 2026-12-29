@@ -511,10 +511,31 @@ class NutritionService:
         made = self.tandoor_add({"name": name, "servings": servings, "ingredients": items, "steps": told, "by_hand": True, **details})
         return {k: made[k] for k in ("id", "name", "created")}
 
-    def recipe_from_link(self, url: str) -> dict:
-        got = self.tandoor_import_url(url)
+    def recipe_from_link(self, url: str, draft: bool = False) -> dict:
+        """With draft, a page that isn't set up for recipe apps is read by its
+        headings instead. That is never saved: it goes back to be checked."""
+        from tandoor_client import TandoorError
+
+        try:
+            got = self.tandoor_import_url(url)
+        except (TandoorError, Wrong):
+            read = self._recipe_as_read(url) if draft else None
+            if read is None:
+                raise
+            return {"created": False, "draft": read}
         return {"id": got["id"], "name": got["name"], "created": got["created"], "picture": bool(got.get("image")),
                 "pictures": int(got.get("pictures") or 0)}
+
+    def _recipe_as_read(self, url: str) -> Optional[dict]:
+        import recipe_page
+        import tandoor_picture as pictures
+
+        try:
+            page = pictures.fetch(url, page=True, until=time.monotonic() + PICTURES_S).decode("utf-8", "replace")
+        except Wrong:
+            return None  # what went wrong the first time says more
+        found = recipe_page.guess(page)
+        return {**found, "source_url": url} if found else None
 
     def recipe_pictures(self, tandoor_id: int) -> dict:
         """The pictures on the web page a recipe came from, small, to pick one from."""
