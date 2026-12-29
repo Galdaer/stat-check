@@ -382,6 +382,19 @@ class Kroger:
         with ThreadPoolExecutor(6) as pool:
             return {n: got for n, got in pool.map(one, wanted) if got is not None}
 
+    def numbered(self, upcs: list[str]) -> list[dict]:
+        """These products by their numbers, as Kroger sends them. The ones it doesn't answer for are left out."""
+        if not upcs:
+            return []
+        try:
+            r = requests.get(BASE + "/products", headers=self._signed_in(), timeout=15,
+                             params={"filter.productId": ",".join(upcs), "filter.locationId": self.location, "filter.limit": "50"})
+            r.raise_for_status()
+            return r.json().get("data") or []
+        except (requests.RequestException, KeyError, ValueError) as e:
+            log.warning("Kroger's products not read: %s", type(e).__name__)
+            return []
+
     def spots(self, names: Collection[str]) -> dict[str, Optional[dict]]:
         """Where things like these are, from the closest few products for each. None when Kroger doesn't say.
         One that couldn't be asked about is left out."""

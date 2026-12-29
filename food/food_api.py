@@ -1005,6 +1005,23 @@ class ProductIn(BaseModel):
     packages: Optional[int] = Field(None, ge=1, le=20)
 
 
+class ReceiptLineIn(BaseModel):
+    name: str = Field(min_length=3, max_length=60)
+    spelled: str = Field("", max_length=128)
+    each: Optional[float] = Field(None, gt=0, le=1000)
+
+
+class ReceiptIn(BaseModel):
+    lines: list[ReceiptLineIn] = Field(min_length=1, max_length=60)
+    bought: Optional[date] = None
+
+
+@app.post("/api/receipt/products")
+def receipt_products(body: ReceiptIn) -> dict:
+    """Kroger products the names on a Kroger receipt could stand for. Saves nothing."""
+    return run(get_service().receipt_products, [x.model_dump() for x in body.lines], body.bought)
+
+
 @app.post("/api/shopping/pick")
 def pick_products() -> dict:
     """A Kroger product and a number of packages for each line with none yet. Saves nothing."""

@@ -792,6 +792,9 @@ class MemoryStore:
     def last_product(self, key, for_whom=""):
         return next((r["product"] for r in reversed(self.shop.values()) if r["key"] == key and r["for_whom"] == for_whom and r["product"]), None)
 
+    def chosen_products(self, days, most):
+        return list(dict.fromkeys(r["product"]["upc"] for r in reversed(self.shop.values()) if r["product"]))[:most]
+
     def last_line(self, key):
         return next((r for r in reversed(self.shop.values()) if r["key"] == key), None)
 

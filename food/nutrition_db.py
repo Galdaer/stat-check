@@ -1003,6 +1003,11 @@ class PostgresStore:
         row = self._one("SELECT product FROM shopping_list WHERE key = %s AND for_whom = %s AND product IS NOT NULL ORDER BY id DESC LIMIT 1", (key, for_whom))
         return row["product"] if row else None
 
+    def chosen_products(self, days: int, most: int) -> list[str]:
+        """The Kroger products picked for the shopping list lately, the latest first."""
+        return [r["upc"] for r in self._all("""SELECT product->>'upc' AS upc, max(id) AS latest FROM shopping_list
+            WHERE product IS NOT NULL AND created_at > now() - make_interval(days => %s) GROUP BY product->>'upc' ORDER BY latest DESC LIMIT %s""", (days, most)) if r["upc"]]
+
     def last_line(self, key: str) -> Optional[dict]:
         """Where they meant to buy this the last time, and whom for."""
         return self._one("SELECT store, for_whom FROM shopping_list WHERE key = %s ORDER BY id DESC LIMIT 1", (key,))

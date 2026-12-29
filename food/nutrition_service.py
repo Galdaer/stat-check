@@ -65,11 +65,12 @@ from nutrition_retention import (
     parse_retention_text,
 )
 from nutrition_ideas import FOOD_IDS, IDEAS
-from nutrition_kroger import for_the_list, searched
+from nutrition_kroger import for_the_list, full_name, searched
 from nutrition_places import PLACES
 import nutrition_charts as charts
 import nutrition_match as matching
 import nutrition_pick as picking
+import nutrition_receipt as receipts
 import nutrition_planner as planner
 from nutrition_reserve import holds
 from nutrition_suggest import CONDIMENT, SNACKS, _label, build, labels, never_match, on_hand, same_food
@@ -103,6 +104,7 @@ READINGS_S = 30  # one page asks for the scale and the watch several times; a ne
 TANDOOR_CACHE_S = 600  # reading every recipe takes a request each
 BOUGHT_DAYS = 120
 NOBODY = never_match([])  # for a guest or a pet: nothing is off limits
+RECEIPT_DAYS = 120  # a product they chose this lately is the likeliest one on a receipt
 STORE_DAYS, STORES_SHOWN = 365, 12  # how long a store is offered after it was last used, and how many
 SPOT_DAYS, SPOTS_AT_ONCE = 30, 60  # how long an aisle is believed, and how many are asked about in one go
 PLAN_EATEN_DAYS = 60  # what was eaten from the plan is remembered for this long
@@ -2251,6 +2253,21 @@ class NutritionService:
             out.append({"id": r["id"], "name": r["name"], "amount": line["amount"], "meals": r["meals"] or "", **got})
         return {"picks": out, "label": ask_label(his["diet"]),
                 "total": round(sum(p["product"]["cost"] * p["packages"] for p in out if p["status"] == "picked"), 2)}
+
+    def receipt_products(self, lines: list[dict], bought: Optional[date] = None) -> dict:
+        """Kroger products a receipt's lines could be. Saves nothing."""
+        if not self.kroger or not self.kroger.ready:
+            raise NotReady("Kroger isn't connected.")
+        wanted = {x["name"]: receipts.searches(x["name"], x.get("spelled") or "") for x in lines}
+        chosen = self.store.chosen_products(RECEIPT_DAYS, 50)
+        theirs = self.kroger.numbered(chosen)
+        found = self.kroger.found({q: None for q in dict.fromkeys(q for qs in wanted.values() for q in qs)})
+        out = []
+        for x in lines:
+            got = receipts.match(x["name"], x.get("each"), bought, today(), [*theirs, *(p for q in wanted[x["name"]] for p in found.get(q, []))], set(chosen))
+            out.append({"name": x["name"], "sure": got["sure"], "products": [
+                {"upc": p["productId"], "name": full_name(p), "size": ((p.get("items") or [{}])[0]).get("size") or ""} for p in got["products"]]})
+        return {"lines": out}
 
     def keep_picks(self, items: list[dict]) -> dict:
         open_now = {int(r["id"]) for r in self.store.shopping() if r["got_at"] is None and not (r.get("product") or {}).get("carted")}

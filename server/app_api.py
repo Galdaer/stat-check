@@ -1004,6 +1004,16 @@ def find_aisles() -> dict:
     return dated(change(food, "POST", "/api/shopping/aisles", None, None))
 
 
+class ReceiptIn(BaseModel):
+    lines: list[dict] = Field(min_length=1, max_length=60)  # checked by the food service
+    bought: Optional[str] = Field(None, max_length=10)
+
+
+@app.post("/api/receipt/products")
+def receipt_products(body: ReceiptIn) -> dict:
+    return change(food, "POST", "/api/receipt/products", None, {"lines": body.lines, "bought": body.bought})
+
+
 @app.post("/api/shopping/pick")
 def pick_products() -> dict:
     return change(food, "POST", "/api/shopping/pick", None, None)
