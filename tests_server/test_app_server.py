@@ -172,6 +172,13 @@ class TestWidget:
             return got
         return core.widget_screen(food, food, NOW, [], also)
 
+    def test_only_todays_uneaten_meals_are_still_to_come(self):
+        def meal(name, date="2026-12-21", eaten=False):
+            return {"plan_id": 1, "date": date, "meal": "Dinner", "name": name, "eat": 1.0, "grams": 150, "meal_kcal": 195, "eaten": eaten, "missing": ["salt"]}
+        got = self._also("coming", **{"/api/week": {"meals": [meal("Oats", eaten=True), meal("Rice"), meal("Stew", "2026-12-22")]}})["coming"]
+        assert got == {"planned": 2, "meals": [{"meal": "Dinner", "name": "Rice", "eat": 1.0, "grams": 150, "meal_kcal": 195}]}
+        assert self._also("coming")["coming"]["error"] == "unavailable" and "coming" not in self._also("todo")
+
     def test_what_is_left_today_names_no_medicine(self):
         got = self._also("todo", **{
             "/api/quests": {"today": [{"key": "water", "kind": "reach", "title": "Drink more", "status": "open", "so_far": 44, "points": 5}], "log": {"status": "won", "points": 5}},

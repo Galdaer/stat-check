@@ -272,6 +272,14 @@ def _todo(got: dict, eaten: dict, today: str) -> dict:
             "meals": sorted({e["meal"] for e in eaten.get("entries", [])})}
 
 
+def _coming(got: dict, today: str) -> dict:
+    """Today's planned meals that aren't eaten, and how many were planned."""
+    if "error" in got:
+        return got
+    planned = [m for m in got["meals"] if m["date"] == today]
+    return {"planned": len(planned), "meals": [{k: m.get(k) for k in ("meal", "name", "eat", "grams", "meal_kcal")} for m in planned if not m["eaten"]]}
+
+
 def _to_buy(got: dict) -> dict:
     return got if "error" in got else {
         "aisles": got["aisles"], "unplaced": got["unplaced"],
@@ -281,7 +289,7 @@ def _to_buy(got: dict) -> dict:
 def widget_screen(stat: Callable, food: Callable, now: datetime, asked: list[str], also: Iterable[str] = ()) -> dict:
     """What a Home screen widget shows, and no more than was asked for: it's
     loaded far more often than a page. Each reading keeps its own time or date.
-    also: "todo" and "shopping", for the widgets that show those."""
+    also: "todo", "shopping" and "coming", for the widgets that show those."""
     today, wanted = now.date().isoformat(), [s for s in WIDGET_STATS if s in asked]
     jobs = {"food": lambda: food_day(food, today), "target": lambda: targets(stat, food, today),
             "water": lambda: food("GET", "/api/water", {"days": 1}, None)}
@@ -292,6 +300,8 @@ def widget_screen(stat: Callable, food: Callable, now: datetime, asked: list[str
                  "supplements": lambda: food("GET", "/api/supplements", {"date": today}, None)}
     if "shopping" in also:
         jobs["shopping"] = lambda: food("GET", "/api/shopping", None, None)
+    if "coming" in also:
+        jobs["coming"] = lambda: food("GET", "/api/week", {"days": 1}, None)
     last = {"readiness": lambda: stat("GET", "/health-readiness", {}, None), "sleep": lambda: slept(stat, today),
             "hrv": lambda: reading(stat, name_of(stat, "hrv"), today), "rhr": lambda: reading(stat, METRICS["rhr"], today)}
     if {"weight", "burned"} & set(wanted):
@@ -320,7 +330,8 @@ def widget_screen(stat: Callable, food: Callable, now: datetime, asked: list[str
             "target": aim if "error" in aim else {k: aim.get(k) for k in ("kcal", "units", "pages_off")},
             "water": got["water"] if "error" in got["water"] else {k: got["water"].get(k) for k in ("total_ml", "goal_ml")},
             "stats": stats, **({"todo": _todo(got, eaten, today)} if "todo" in also else {}),
-            **({"shopping": _to_buy(got["shopping"])} if "shopping" in also else {})}
+            **({"shopping": _to_buy(got["shopping"])} if "shopping" in also else {}),
+            **({"coming": _coming(got["coming"], today)} if "coming" in also else {})}
 
 
 def readiness_screen(stat: Callable, now: datetime) -> dict:
