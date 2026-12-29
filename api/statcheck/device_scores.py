@@ -4,7 +4,9 @@ They are the brand's numbers from the brand's formula, which isn't published.
 Nothing here is compared with another brand's score or with Stat Check's own
 readiness, and none of it goes into that. The words are the brands' own, from
 their help pages, read 2026-12-28:
-Oura: https://support.ouraring.com/hc/en-us/articles/360057791533
+Oura: https://support.ouraring.com/hc/en-us/articles/360025589793, as updated
+2026-12-07. Its new Readiness, rolled out that month, leaves activity out but
+kept the words and where they start.
 Whoop: https://developer.whoop.com/docs/whoop-101 and
 https://www.whoop.com/thelocker/how-does-whoop-strain-work-101"""
 
