@@ -217,6 +217,7 @@ It's for healthy adults. It won't set a goal to lose weight from or to an underw
 | `GET /health-circadian-rhythm` | Interdaily Stability, Intradaily Variability and Relative Amplitude from 15-minute step data (Van Someren et al. 1999), with the average day by the hour, its 10 busiest hours and its 5 quietest |
 | `GET /health-body-battery-cycle` | Overnight Body Battery charge rate vs daytime drain rate |
 | `GET /health-body-battery-now` | The newest synced Body Battery level and its time |
+| `GET /health-now` | The newest Body Battery, heart rate, stress and steps so far today, each with its own time |
 | `GET /health-body-battery-history` | Body Battery through the last hours (24 by default, up to 168), one reading per quarter hour |
 | `GET /health-stress` | Garmin's stress score: the newest reading, the last week by the quarter hour, and each day's average and share of readings at rest, low, medium and high (90 days by default) |
 | `GET /health-device-scores` | Oura Readiness and Activity, Whoop Recovery and Day Strain, day by day under the brand's own name. Each brand has its own formula, so none is compared with another or used in Stat Check's readiness |

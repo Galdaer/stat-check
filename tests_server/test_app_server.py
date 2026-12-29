@@ -135,6 +135,49 @@ class TestSleepByActivity:
         assert core.sleep_by_activity(stat)["nights"] == {"active": [80, 81], "rest": [60, 61]}
 
 
+class TestWidget:
+    """A widget is asked for often and read at a glance, so it gets only what it shows, with the time of each reading."""
+
+    def _ask(self, *stats, now=None, goal=None):
+        asked = []
+
+        def stat(method, path, params, body):
+            asked.append(path)
+            if path == "/health-now":
+                return now or {"battery": {"value": 58, "at": "2026-12-21T12:36:00-05:00"}, "steps": None}
+            return {"points": _points([50, 52] * 5, end=20)} if path == "/health-metric" else {"date": "2026-12-21", "readiness_z_score": .4, "x": 1}
+
+        def food(method, path, params, body):
+            asked.append(path)
+            return {"/api/day": {"nutrients": [], "entries": []}, "/api/water": {"total_ml": 900, "goal_ml": 2700, "drinks": []},
+                    "/api/settings": {"units": "us", "resting_kcal": None, "gain_kcal": 0, "protein_low_g": None, "protein_high_g": None},
+                    "/api/goal": goal or {"days": [{"date": "2026-12-19", "lb": 150.2}],
+                                          "watch": {"days": [{"date": "2026-12-20", "kcal": 2400}]}}}[path]
+        return core.widget_screen(stat, food, NOW, list(stats)), asked
+
+    def test_each_reading_keeps_its_time_or_date(self):
+        got, _ = self._ask("battery", "rhr", "weight", "readiness")
+        assert got["stats"] == {"battery": {"value": 58, "at": "2026-12-21T12:36:00-05:00"},
+                                "readiness": {"date": "2026-12-21", "readiness_z_score": .4},
+                                "rhr": {"date": "2026-12-20", "value": 52, "by_time": False},
+                                "weight": {"date": "2026-12-19", "value": 150.2}}
+        assert got["water"] == {"total_ml": 900, "goal_ml": 2700}
+
+    def test_nothing_from_yesterday_passes_for_today(self):
+        got, _ = self._ask("steps", "burned")
+        assert got["stats"]["steps"]["error"] == got["stats"]["burned"]["error"] == "no_data"
+
+    def test_only_what_was_asked_for_is_read(self):
+        got, asked = self._ask("", "made-up")
+        assert got["stats"] == {} and not [p for p in asked if p.startswith("/health")]
+
+    def test_one_side_down_leaves_the_other(self):
+        def down(*_):
+            raise core.Upstream(0, "x")
+        got = core.widget_screen(down, down, NOW, ["battery", "weight", "sleep"])
+        assert {v["error"] for v in got["stats"].values()} == {"unavailable"} and got["food"]["error"] == got["water"]["error"] == "unavailable"
+
+
 class TestBodyBattery:
     def _stat(self, now):
         def stat(method, path, params, body):

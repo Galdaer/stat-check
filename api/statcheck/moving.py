@@ -100,3 +100,36 @@ def get_health_heart_rate_day(days: int = Query(30, ge=1, le=90, description="Ho
         raise HTTPException(status_code=404, detail="No heart rate through the day in the last week.")
     return HeartRateDayResponse(daily=daily, points=[
         PulsePoint(at=q[-1][0].isoformat(), value=round(sum(v for _, v in q) / len(q), 1)) for _, q in sorted(quarters.items())])
+
+
+class NowReading(BaseModel):
+    value: float
+    at: Optional[str] = None  # local time of the reading, when that's known
+
+
+class NowResponse(BaseModel):
+    battery: Optional[NowReading] = None
+    heart_rate: Optional[NowReading] = None
+    stress: Optional[NowReading] = None
+    steps: Optional[NowReading] = None  # today's only, so yesterday's total is never shown as today's
+
+
+@app.get("/health-now", response_model=NowResponse)
+def get_health_now():
+    """The newest readings that change through the day, each with its own time,
+    for a widget. Only as fresh as the watch's last sync. A reading older than
+    2 days is left out, and so is one this device doesn't take."""
+    tz = ZoneInfo(data.LOCAL_TZ)
+    today = datetime.now(tz).date()
+
+    def newest(measurement: str, field: str, least: float) -> Optional[NowReading]:
+        got = db.series(measurement, field, since=timedelta(days=2), min_value=least, descending=True, limit=1)
+        return NowReading(value=got[0][1], at=got[0][0].astimezone(tz).isoformat()) if got else None
+
+    heart = newest("HeartRateIntraday", "HeartRate", 1)
+    steps = next((p.value for p in data.query_daily("totalSteps", "DailyStats", 2) if p.date == today.isoformat()), None)
+    counted = newest("StepsIntraday", "StepsCount", 0)
+    at = max((r.at for r in (counted, heart) if r and datetime.fromisoformat(r.at).date() == today), key=datetime.fromisoformat, default=None)
+    return NowResponse(battery=newest("BodyBatteryIntraday", "BodyBatteryLevel", 0), heart_rate=heart,
+                       stress=newest("StressIntraday", "stressLevel", 0),
+                       steps=None if steps is None else NowReading(value=steps, at=at))

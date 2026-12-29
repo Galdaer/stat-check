@@ -191,6 +191,11 @@ def log() -> dict:
 def morning() -> dict:
     return core.morning(stat, food, now())
 
+@app.get("/api/widget")
+def widget(stats: str = Query("", max_length=200)) -> dict:
+    return core.widget_screen(stat, food, now(), stats.split(","))
+
+
 @app.get("/api/alerts")
 def phone_alerts(kinds: str = Query("", max_length=100)) -> dict:
     return notices.notices(stat, food, now(), kinds.split(","))

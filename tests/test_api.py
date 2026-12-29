@@ -770,3 +770,24 @@ class TestPeriodComparison:
             with pytest.raises(Exception) as exc_info:
                 api.get_health_period_comparison(start_date=start, end_date=end, baseline_days=28, metric=None)
             assert getattr(exc_info.value, "status_code", None) == 422
+
+
+class TestNow:
+    def _set(self, monkeypatch, steps, **series):
+        monkeypatch.setattr(api.db, "series", lambda m, f, **k: series.get(m, []))
+        monkeypatch.setattr(api.data, "query_daily", lambda m, meas, days, offset_days=0: steps)
+        return api.get_health_now()
+
+    def test_each_has_its_own_time(self, monkeypatch):
+        now = datetime.now(timezone.utc)
+        got = self._set(monkeypatch, _points([(_recent_dates(1)[0], 4210)]), BodyBatteryIntraday=[(now, 58)], HeartRateIntraday=[(now, 61)])
+        assert got.battery.value == 58 and datetime.fromisoformat(got.battery.at) == now
+        assert got.steps.value == 4210 and got.heart_rate.value == 61 and got.stress is None
+
+    def test_yesterdays_steps_are_not_todays(self, monkeypatch):
+        assert self._set(monkeypatch, _points([(_recent_dates(1, end_days_ago=1)[0], 9000)])).steps is None
+
+    def test_steps_do_not_take_an_older_days_time(self, monkeypatch):
+        old = datetime.now(timezone.utc) - timedelta(days=1, hours=1)
+        got = self._set(monkeypatch, _points([(_recent_dates(1)[0], 10)]), StepsIntraday=[(old, 5)])
+        assert got.steps.value == 10 and got.steps.at is None

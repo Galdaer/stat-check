@@ -66,7 +66,7 @@ def calls(now):
 
     for path in ("/health", "/health-metrics/available", "/health-summary", "/health-readiness", "/health-drift",
                  "/health-baseline-deviation", "/health-lifestyle-effects", "/health-sleep-regularity",
-                 "/health-circadian-rhythm", "/health-body-battery-cycle", "/health-body-battery-now",
+                 "/health-circadian-rhythm", "/health-body-battery-cycle", "/health-body-battery-now", "/health-now",
                  "/health-readiness-history", "/health-body-battery-history", "/health-stress", "/health-active-minutes", "/health-heart-rate-day",
                  "/health-sleep-night", "/health-calories-burned", "/health-was-active-recently",
                  "/health-heart-rate-recovery", "/health-morning-hrv", "/health-sample-entropy", "/health-dfa-alpha1",

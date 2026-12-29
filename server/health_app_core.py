@@ -249,6 +249,48 @@ def today_screen(stat: Callable, food: Callable, now: datetime) -> dict:
         quests=lambda: food("GET", "/api/quests", None, None))}
 
 
+NOW_READINGS = ("battery", "heart_rate", "stress", "steps")
+WIDGET_STATS = (*NOW_READINGS, "readiness", "sleep", "hrv", "rhr", "weight", "burned")
+
+
+def widget_screen(stat: Callable, food: Callable, now: datetime, asked: list[str]) -> dict:
+    """What a Home screen widget shows, and no more than was asked for: it's
+    loaded far more often than a page. Each reading keeps its own time or date."""
+    today, wanted = now.date().isoformat(), [s for s in WIDGET_STATS if s in asked]
+    jobs = {"food": lambda: food_day(food, today), "target": lambda: targets(stat, food, today),
+            "water": lambda: food("GET", "/api/water", {"days": 1}, None)}
+    if any(s in NOW_READINGS for s in wanted):
+        jobs["now"] = lambda: stat("GET", "/health-now", {}, None)
+    last = {"readiness": lambda: stat("GET", "/health-readiness", {}, None), "sleep": lambda: slept(stat, today),
+            "hrv": lambda: reading(stat, name_of(stat, "hrv"), today), "rhr": lambda: reading(stat, METRICS["rhr"], today)}
+    if {"weight", "burned"} & set(wanted):
+        jobs["goal"] = lambda: food("GET", "/api/goal", None, None)
+    got = together(**jobs, **{k: fn for k, fn in last.items() if k in wanted})
+    eaten, aim, right_now = got["food"], got["target"], got.get("now", {})
+    none = {"error": "no_data", "detail": "No readings yet."}
+    stats: dict[str, Any] = {}
+    for s in wanted:
+        if s in NOW_READINGS:
+            stats[s] = right_now if "error" in right_now else right_now.get(s) or none
+        elif s in ("weight", "burned"):
+            days = got["goal"].get("days" if s == "weight" else "watch") or []
+            if s == "burned":  # so far today: an earlier day's total isn't this one's
+                days = [d for d in (days or {}).get("days") or [] if d["date"] == today]
+            stats[s] = got["goal"] if "error" in got["goal"] else {
+                "date": days[-1]["date"], "value": days[-1]["lb" if s == "weight" else "kcal"]} if days else none
+        elif "error" in got[s]:
+            stats[s] = got[s]
+        elif s == "readiness":
+            stats[s] = {k: got[s].get(k) for k in ("date", "readiness_z_score")}
+        else:
+            stats[s] = {**got[s]["latest"], "by_time": got[s].get("by_time", False)} if got[s]["latest"] else none
+    return {"today": today, "loaded_at": now.isoformat(),
+            "food": eaten if "error" in eaten else {"nutrients": eaten["nutrients"], "any": bool(eaten["entries"])},
+            "target": aim if "error" in aim else {k: aim.get(k) for k in ("kcal", "units", "pages_off")},
+            "water": got["water"] if "error" in got["water"] else {k: got["water"].get(k) for k in ("total_ml", "goal_ml")},
+            "stats": stats}
+
+
 def readiness_screen(stat: Callable, now: datetime) -> dict:
     """This morning's score, what it's made of, and every morning's score lately."""
     return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), **together(
