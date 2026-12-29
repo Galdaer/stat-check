@@ -113,7 +113,7 @@ def today() -> dict:
 
 @app.get("/api/sleep")
 def sleep() -> dict:
-    return core.sleep_screen(stat, now())
+    return core.sleep_screen(stat, now(), food)
 
 
 @app.get("/api/readiness")
@@ -207,13 +207,18 @@ def records() -> dict:
 
 # The food service checks what is in each of these.
 @app.post("/api/records/{kind}")
-def add_record(kind: Literal["medicines", "symptoms", "labs", "glucose"], body: dict) -> dict:
+def add_record(kind: Literal["medicines", "symptoms", "labs", "glucose", "naps"], body: dict) -> dict:
     return change(food, "POST", f"/api/records/{kind}", None, body)
 
 
 @app.put("/api/records/range")
 def set_glucose_range(body: dict) -> dict:
     return change(food, "PUT", "/api/records/range", None, body)
+
+
+@app.put("/api/records/naps/{nap_id}")
+def change_nap(nap_id: int, body: dict) -> dict:
+    return change(food, "PUT", f"/api/records/naps/{nap_id}", None, body)
 
 
 @app.put("/api/records/medicines/{medicine_id}")
@@ -227,12 +232,12 @@ def mark_medicine(medicine_id: int, what: Literal["taken", "stopped"], body: dic
 
 
 @app.delete("/api/records/{kind}/{entry_id}")
-def drop_record(kind: Literal["symptoms", "labs", "glucose"], entry_id: int) -> dict:
+def drop_record(kind: Literal["symptoms", "labs", "glucose", "naps"], entry_id: int) -> dict:
     return change(food, "DELETE", f"/api/records/{kind}/{entry_id}", None, None)
 
 
 @app.post("/api/records/{kind}/{entry_id}/back")
-def bring_back_record(kind: Literal["symptoms", "labs", "glucose"], entry_id: int) -> dict:
+def bring_back_record(kind: Literal["symptoms", "labs", "glucose", "naps"], entry_id: int) -> dict:
     return change(food, "POST", f"/api/records/{kind}/{entry_id}/back", None, None)
 
 

@@ -73,9 +73,19 @@ CREATE TABLE IF NOT EXISTS glucose_readings (
     created_at  timestamptz NOT NULL DEFAULT now(),
     deleted_at  timestamptz
 );
+-- Typed in: watches miss many naps. day is the one they woke up on, where they were.
+CREATE TABLE IF NOT EXISTS naps (
+    id          serial PRIMARY KEY,
+    ended_at    timestamptz NOT NULL,
+    day         date NOT NULL,
+    minutes     smallint NOT NULL CHECK (minutes BETWEEN 5 AND 300),
+    client_key  text UNIQUE,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    deleted_at  timestamptz
+);
 """
-TABLES = ("medicines", "medicine_missed", "medicine_ticked", "symptoms", "lab_results", "glucose_readings")
-KINDS = {"symptoms": "symptoms", "labs": "lab_results", "glucose": "glucose_readings"}
+TABLES = ("medicines", "medicine_missed", "medicine_ticked", "symptoms", "lab_results", "glucose_readings", "naps")
+KINDS = {"symptoms": "symptoms", "labs": "lab_results", "glucose": "glucose_readings", "naps": "naps"}
 MOMENTS = ("fasting", "before", "after", "other")
 MG_PER_MMOL = 18.018
 # mg/dL. The international consensus target for people with diabetes (Battelino et al. 2019, 10.2337/dci19-0028).
@@ -275,6 +285,34 @@ class Records:
             raise Wrong("The time should be in the past, with its time zone.")
         return {**self._add("glucose_readings", {"mg_dl": round(v, 1), "taken_at": when, "moment": moment, "client_key": key}),
                 "note": LOW_SAID if v < min(LOW, self.range()["low"]) else None}
+
+    def save_nap(self, minutes: int, ended_at: str, key: Optional[str] = None, nap_id: Optional[int] = None) -> dict:
+        """A new one, or with nap_id a correction of that one."""
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or not 5 <= minutes <= 300:
+            raise Wrong("A nap is from 5 minutes to 5 hours.")
+        try:
+            end = datetime.fromisoformat(ended_at)
+        except ValueError:
+            raise Wrong("The time isn't one I can read.") from None
+        now = datetime.now(timezone.utc)
+        if end.tzinfo is None or end > now + timedelta(minutes=5) or end < now - timedelta(days=60):
+            raise Wrong("The time you woke up should be in the last 60 days.")
+        start = end - timedelta(minutes=minutes)
+        for n in self.store._all("""SELECT id, ended_at, minutes, client_key FROM naps WHERE deleted_at IS NULL
+                                    AND ended_at BETWEEN %s AND %s""", (start - timedelta(hours=6), end + timedelta(hours=6))):
+            if n["id"] != nap_id and (key is None or n["client_key"] != key) and n["ended_at"] > start and n["ended_at"] - timedelta(minutes=n["minutes"]) < end:
+                raise Wrong("You already logged a nap at that time.")
+        if nap_id is not None:
+            if not self.store._one("UPDATE naps SET ended_at = %s, day = %s, minutes = %s WHERE id = %s AND deleted_at IS NULL RETURNING id",
+                                   (end, end.date(), minutes, nap_id)):
+                raise Missing("That nap isn't there.")
+            return {"id": nap_id}
+        return self._add("naps", {"ended_at": end, "day": end.date(), "minutes": minutes, "client_key": key})
+
+    def naps(self, days: int = 30) -> dict:
+        since = self.today() - timedelta(days=days - 1)
+        return {"naps": [_iso(n) for n in self.store._all("""SELECT id, ended_at, day, minutes FROM naps
+            WHERE deleted_at IS NULL AND day >= %s ORDER BY ended_at DESC""", (since,))]}
 
     def drop(self, kind: str, entry_id: int, back: bool = False) -> dict:
         table = KINDS.get(kind)

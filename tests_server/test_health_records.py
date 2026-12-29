@@ -147,3 +147,38 @@ def test_the_screen_asks_for_their_range_and_survives_missing_parts():
     got = core.records_screen(stat, lambda *a: {"range": {"low": 63, "high": 140, "theirs": True}, "labs": []}, datetime.now(timezone.utc))
     assert ("/health-glucose", {"days": 14, "low": 63, "high": 140}) in asked
     assert got["records"]["labs"] == [] and got["sensor"]["error"] == got["skin"]["error"] == "no_data"
+
+
+def _woke(hours_ago=1.0):
+    return (datetime.now(timezone(timedelta(hours=-5))) - timedelta(hours=hours_ago)).isoformat()
+
+
+def test_a_nap_is_kept_once_and_can_be_taken_back(store):
+    mine, k, woke = nr.Records(store, lambda: date.today()), key(), _woke()
+    try:
+        one = mine.save_nap(30, woke, k)["id"]
+        assert mine.save_nap(30, woke, k)["id"] == one  # the same tap twice
+        got = mine.naps()["naps"]
+        assert [(n["id"], n["minutes"], n["day"]) for n in got] == [(one, 30, woke[:10])]
+        with pytest.raises(ValueError, match="already"):
+            mine.save_nap(20, _woke(1.2), key())
+        two = mine.save_nap(20, _woke(1.6), key())["id"]  # ended before the other began
+        mine.drop("naps", one)
+        assert [n["id"] for n in mine.naps()["naps"]] == [two]
+        mine.drop("naps", one, back=True)
+        assert len(mine.naps()["naps"]) == 2
+        mine.save_nap(25, woke, nap_id=one)
+        assert [n["minutes"] for n in mine.naps()["naps"]] == [25, 20]
+        with pytest.raises(ValueError, match="already"):
+            mine.save_nap(60, woke, nap_id=one)
+        with pytest.raises(LookupError):
+            mine.save_nap(60, _woke(20), nap_id=9999)
+    finally:
+        store._all("DELETE FROM naps RETURNING owner")
+
+
+@pytest.mark.parametrize("minutes, woke", [(4, _woke()), (301, _woke()), (True, _woke()), (30, "noon"), (30, "2026-12-27T14:00:00"),
+                                           (30, _woke(-1)), (30, _woke(24 * 61))])
+def test_what_isnt_a_nap(mine, minutes, woke):
+    with pytest.raises(ValueError):
+        mine.save_nap(minutes, woke, key())

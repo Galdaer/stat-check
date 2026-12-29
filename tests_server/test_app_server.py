@@ -599,7 +599,16 @@ def test_the_sleep_page_says_how_long_he_sleeps(monkeypatch):
     nights = [{"date": "2026-12-20", "deep": 3600, "rem": 3600, "light": 18000}, {"date": "2026-12-21", "deep": 3600, "rem": 3600, "light": 14400}]
     monkeypatch.setattr(core, "sleep_stages", lambda stat, days, start: nights)
     at = datetime(2026, 12, 22, 8)
-    assert core.sleep_screen(lambda *a: {}, at)["lately"] == {"nights": 2, "average_seconds": 23400, "enough": 1}
+    assert core.sleep_screen(lambda *a: {}, at)["lately"] == {"nights": 2, "average_seconds": 23400, "enough": 1, "with_naps_seconds": None}
+    # A nap on a day whose night wasn't recorded isn't counted, and no night changes.
+    naps = [{"day": "2026-12-21", "minutes": 30}, {"day": "2026-12-19", "minutes": 90}]
+    got = core.sleep_screen(lambda *a: {}, at, lambda *a: {"naps": naps})
+    assert got["lately"] == {"nights": 2, "average_seconds": 23400, "enough": 1, "with_naps_seconds": 24300} and got["naps"]["naps"] == naps
+
+    def down(*a):
+        raise core.Upstream(503, "It's down.")
+    got = core.sleep_screen(lambda *a: {}, at, down)
+    assert "error" in got["naps"] and got["lately"]["with_naps_seconds"] is None
     nights.clear()
     assert core.sleep_screen(lambda *a: {}, at)["lately"]["average_seconds"] is None
 

@@ -1173,6 +1173,28 @@ def add_glucose(body: GlucoseIn) -> dict:
     return run(get_service().records.add_glucose, body.value, body.mmol, body.at, body.moment, body.key)
 
 
+class NapIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    minutes: int = Field(ge=5, le=300)
+    ended_at: str = Field(min_length=10, max_length=40)
+    key: str = Field(min_length=8, max_length=80)
+
+
+@app.post("/api/records/naps")
+def add_nap(body: NapIn) -> dict:
+    return run(get_service().records.save_nap, body.minutes, body.ended_at, body.key)
+
+
+@app.put("/api/records/naps/{nap_id}")
+def change_nap(nap_id: int, body: NapIn) -> dict:
+    return run(get_service().records.save_nap, body.minutes, body.ended_at, None, nap_id)
+
+
+@app.get("/api/naps")
+def naps(days: int = Query(30, ge=1, le=366)) -> dict:
+    return run(get_service().records.naps, days)
+
+
 @app.delete("/api/records/{kind}/{entry_id}")
 def drop_record(kind: str, entry_id: int) -> dict:
     return run(get_service().records.drop, kind, entry_id)

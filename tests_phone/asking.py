@@ -8,7 +8,7 @@ A process of its own for each, because they are different modules with the same 
 import json
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -113,6 +113,14 @@ ask("PUT", "checkin", {"tired": 7})
 ask("PUT", "checkin", {"nope": 1})
 ask("POST", "records/medicines", {"name": "Example", "how": "10 mg"})
 ask("POST", "records/symptoms", {"what": "Headache", "how_bad": 2, "key": key(3)})
+woke = datetime.now(timezone.utc).replace(hour=0, minute=1, second=0, microsecond=0).isoformat()
+nap = ask("POST", "records/naps", {"minutes": 30, "ended_at": woke, "key": key(3)})["id"]
+assert ask("POST", "records/naps", {"minutes": 30, "ended_at": woke, "key": key(3)})["id"] == nap  # the same tap twice
+ask("POST", "records/naps", {"minutes": 2000, "ended_at": woke, "key": key(4)})
+assert [n["minutes"] for n in ask("GET", "sleep")["naps"]["naps"]] == [30]
+ask("PUT", f"records/naps/{nap}", {"minutes": 45, "ended_at": woke, "key": key(3)})
+ask("DELETE", f"records/naps/{nap}")
+ask("POST", f"records/naps/{nap}/back")
 ask("GET", "records")
 ask("POST", "shopping", {"name": "Eggs", "amount": "12"})
 ask("GET", "shopping")

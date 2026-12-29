@@ -577,15 +577,22 @@ def sleep_by_activity(stat: Callable) -> dict:
 ENOUGH_SLEEP = 7 * 3600  # the 7 hours or more advised for adults
 
 
-def sleep_screen(stat: Callable, now: datetime) -> dict:
-    """Last night, stage by stage, and what Garmin made of each part."""
+def sleep_screen(stat: Callable, now: datetime, food: Optional[Callable] = None) -> dict:
+    """Last night, stage by stage, and what Garmin made of each part. Naps they
+    typed in stand beside it, and never change a score."""
+    naps = block(lambda: food("GET", "/api/naps", {"days": 30}, None)) if food else {"naps": []}
+
     def lately() -> dict:
         start = (now.date() - timedelta(days=29)).isoformat()
-        asleep = [sum(n[k] for k in STAGES) for n in sleep_stages(stat, 30, start)]
+        nights = sleep_stages(stat, 30, start)
+        asleep = [sum(n[k] for k in STAGES) for n in nights]
+        on = {n["date"] for n in nights}
+        napped = 60 * sum(n["minutes"] for n in naps.get("naps", []) if n["day"] in on)
         return {"nights": len(asleep), "average_seconds": round(sum(asleep) / len(asleep)) if asleep else None,
-                "enough": sum(s >= ENOUGH_SLEEP for s in asleep)}
+                "enough": sum(s >= ENOUGH_SLEEP for s in asleep),
+                "with_naps_seconds": round((sum(asleep) + napped) / len(asleep)) if asleep and napped else None}
 
-    return {"today": now.date().isoformat(), "loaded_at": now.isoformat(),
+    return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), "naps": naps,
             **together(lately=lately, night=lambda: stat("GET", "/health-sleep-night", {"unscored": True}, None),
                        regularity=lambda: stat("GET", "/health-sleep-regularity", {"days": 30}, None))}
 
