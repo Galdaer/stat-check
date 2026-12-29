@@ -289,7 +289,14 @@ class SettingsPages:
     # what you eat
     def _diet(self, request: Request) -> str:
         s = self.food("GET", "/api/settings", None, None)
-        rules = "".join(choice(f"diet_{r['key']}", r["name"], LEVELS, s["diet"].get(r["key"], "off")) for r in s["diet_rules"])
+        def one(r: dict) -> str:
+            return choice(f"diet_{r['key']}", r["name"], LEVELS, s["diet"].get(r["key"], "off"))
+        rules = "".join(one(r) for r in s["diet_rules"])
+        for x in self.food("GET", "/api/diet-lists", None, None)["lists"]:
+            on = any(f["key"] in s["diet"] for f in x["foods"])
+            rules += (f"<details><summary>{esc(x['name'])}{' (on)' if on else ''}</summary>" + "".join(f"<p>{esc(t)}</p>" for t in x["about"])
+                      + ("" if on else tick(f"start_{x['key']}", "Turn on with the usual choices", False))
+                      + "".join(one(f) for f in x["foods"]) + "</details>")
         return ("<p><b>Strict</b> hides anything not known to fit. <b>Prefer not</b> shows it with a note. Nothing here can promise that a food is "
                 f"safe for you: always read the label.</p><form method=post action=/settings/diet>{self._hidden(request)}{rules}"
                 + tick("traces_ok", "Hide warnings about cross-contamination", s["traces_ok"])
@@ -298,8 +305,13 @@ class SettingsPages:
                   f"<textarea id=never_eat name=never_eat rows=5>{esc(chr(10).join(s['never_eat']))}</textarea><button>Save</button></form>")
 
     def _save_diet(self, f: dict) -> None:
+        diet = {k[5:]: v for k, v in f.items() if k.startswith("diet_") and v in ("strict", "prefer")}
+        if any(k.startswith("start_") for k in f):
+            for x in self.food("GET", "/api/diet-lists", None, None)["lists"]:
+                if f"start_{x['key']}" in f:  # what they chose themselves stays
+                    diet = {**{i["key"]: i["start"] for i in x["foods"] if i["start"] != "off"}, **diet}
         self.food("PUT", "/api/settings", None, {
-            "diet": {k[5:]: v for k, v in f.items() if k.startswith("diet_") and v in ("strict", "prefer")},
+            "diet": diet,
             "traces_ok": "traces_ok" in f, "low_sodium": "low_sodium" in f,
             "never_eat": [line.strip() for line in f.get("never_eat", "").splitlines() if line.strip()][:60]})
 

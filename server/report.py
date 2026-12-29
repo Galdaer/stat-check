@@ -63,7 +63,18 @@ def part(key: str, title: str, tables: list[dict], note: str = "") -> Optional[d
     return {"key": key, "title": title, "note": note, "tables": tables} if tables else None
 
 
-def about(settings: dict) -> Optional[dict]:
+def named_diet(keys: list[str], lists: list[dict]) -> str:
+    """Foods from a long list are counted, not written out."""
+    whole = {x["key"]: x["name"] for x in lists}
+    out = [k.replace("_", " ") for k in keys if "." not in k]
+    for key, name in whole.items():
+        n = sum(k.startswith(key + ".") for k in keys)
+        if n:
+            out.append(f"{n} {'food' if n == 1 else 'foods'} on the {name[0].lower() + name[1:]} list")
+    return ", ".join(out)
+
+
+def about(settings: dict, lists: list[dict]) -> Optional[dict]:
     rows = []
     if settings.get("birth_year"):
         rows.append(["Year of birth", str(settings["birth_year"])])
@@ -76,8 +87,8 @@ def about(settings: dict) -> Optional[dict]:
         rows.append(["Height", f"{num(inches * 2.54)} cm" if settings.get("units") == "metric" else f"{whole // 12} ft {whole % 12} in"])
     diet = settings.get("diet") or {}
     for how, name in (("strict", "Never eats"), ("prefer", "Avoids when possible")):
-        if named := [rule.replace("_", " ") for rule, level in sorted(diet.items()) if level == how]:
-            rows.append([name, ", ".join(named)])
+        if named := named_diet([rule for rule, level in sorted(diet.items()) if level == how], lists):
+            rows.append([name, named])
     return part("about", "About", table(["", ""], rows))
 
 
@@ -212,7 +223,7 @@ def report(stat: Callable, food: Callable, now: datetime, days: int = 90) -> dic
     today = now.date()
     start = (today - timedelta(days=days - 1)).isoformat()
     got = together(
-        settings=lambda: food("GET", "/api/settings", None, None), records=lambda: food("GET", "/api/records", None, None),
+        settings=lambda: food("GET", "/api/settings", None, None), lists=lambda: food("GET", "/api/diet-lists", None, None), records=lambda: food("GET", "/api/records", None, None),
         pills=lambda: food("GET", "/api/supplements", None, None), goal=lambda: food("GET", "/api/goal", None, None),
         pressure=lambda: stat("GET", "/heart-vitals-history", {"days": days}, None))
     down = {k for k, v in got.items() if v.get("error") == "unavailable"}
@@ -222,7 +233,7 @@ def report(stat: Callable, food: Callable, now: datetime, days: int = 90) -> dic
         down.add("sensor")
     metric = got["settings"].get("units") == "metric"
     makers: dict[str, tuple[set, Callable[[], Optional[dict]]]] = {
-        "about": ({"settings"}, lambda: about(got["settings"])),
+        "about": ({"settings", "lists"}, lambda: about(got["settings"], got["lists"].get("lists", []))),
         "medicines": ({"records", "pills"}, lambda: medicines(got["records"], got["pills"], start)),
         "symptoms": ({"records"}, lambda: symptoms(got["records"], start)),
         "pressure": ({"pressure"}, lambda: None if got["pressure"].get("error") else pressure(got["pressure"], now.tzinfo)),

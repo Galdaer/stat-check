@@ -30,7 +30,7 @@ SETTINGS = {"birth_year": 1980, "sex": "female", "height_in": 65.0, "units": "us
 
 
 def make_food(**over):
-    answers = {"/api/settings": SETTINGS, "/api/records": RECORDS,
+    answers = {"/api/settings": SETTINGS, "/api/diet-lists": {"lists": [{"key": "fodmap", "name": "Low FODMAP"}]}, "/api/records": RECORDS,
                "/api/supplements": {"supplements": [{"name": "Vitamin D", "dose": "1 tablet", "since": "2026-05-01"}]},
                "/api/goal": {"units": "us", "days": [{"date": "2026-01-01", "lb": 170.0}, {"date": "2026-12-01", "lb": 150.0}, {"date": "2026-12-20", "lb": 152.4}]},
                "/api/period": {"days_logged": 12, "daily_average": [{"key": "sodium_mg", "label": "Sodium", "amount": 1500.4, "unit": "mg", "coverage": .5},
@@ -77,6 +77,12 @@ def test_every_part_with_something_in_it_is_there():
             assert t["rows"] and all(len(r) == len(t["columns"]) and all(isinstance(c, str) for c in r) for r in t["rows"]), p["key"]
 
 
+def test_a_long_list_is_counted_not_written_out():
+    diet = {"gluten": "strict", "fodmap.garlic": "strict", "fodmap.onion": "strict", "fodmap.okra": "prefer"}
+    rows = made(food=make_food(**{"/api/settings": {**SETTINGS, "diet": diet}}))[1]["about"]["tables"][0]["rows"]
+    assert ["Never eats", "gluten, 2 foods on the low FODMAP list"] in rows and ["Avoids when possible", "1 food on the low FODMAP list"] in rows
+
+
 def test_medicines_say_what_is_taken_what_stopped_and_what_was_missed():
     current, stopped, missed, pills = made()[1]["medicines"]["tables"]
     assert current["rows"] == [["Madeupine", "10 mg every morning", "Mar 1, 2026"], ["Sometimesol", "", "Only when needed"]]
@@ -119,7 +125,7 @@ def test_metric_units():
 
 
 @pytest.mark.parametrize("path,titles", [("/api/records", ["Medicines and supplements", "Symptoms", "Blood tests", "Glucose"]), ("/api/supplements", ["Medicines and supplements"]),
-                                         ("/api/period", ["Food and drink"]), ("/api/goal", ["Weight"]), ("/api/settings", ["About"])])
+                                         ("/api/period", ["Food and drink"]), ("/api/goal", ["Weight"]), ("/api/settings", ["About"]), ("/api/diet-lists", ["About"])])
 def test_a_part_that_did_not_load_is_named_not_left_out(path, titles):
     got, parts = made(food=make_food(**{path: core.Upstream(500, "boom")}))
     assert got["missing"] == titles and not {t for t in titles} & {p["title"] for p in parts.values()}

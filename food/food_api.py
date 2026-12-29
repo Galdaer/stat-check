@@ -33,6 +33,7 @@ from starlette.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 import nutrition_butler
+import nutrition_lists
 import nutrition_logos
 import nutrition_checkin
 import nutrition_quests as questing
@@ -821,6 +822,12 @@ class SettingsIn(BaseModel):
     pinned_nutrients: Optional[list[str]] = Field(None, max_length=60)
     weight_note: Optional[bool] = None
     places_off: Optional[list[str]] = Field(None, max_length=200)  # restaurants they don't go to
+
+
+@app.get("/api/diet-lists")
+def diet_lists() -> dict:
+    """The diets that are a long list, and where each food on them starts."""
+    return {"lists": nutrition_lists.shown()}
 
 
 @app.put("/api/settings")

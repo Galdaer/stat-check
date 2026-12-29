@@ -447,6 +447,7 @@ def suggestions_screen(food: Callable, now: datetime, tandoor: str = "") -> dict
 def settings_screen(stat: Callable, food: Callable, now: datetime, account: str) -> dict:
     return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), "account": account, **together(
         food=lambda: food("GET", "/api/settings", None, None),
+        diets=lambda: food("GET", "/api/diet-lists", None, None),
         connections=lambda: food("GET", "/api/connections", None, None),
         target=lambda: targets(stat, food, now.date().isoformat()))}
 

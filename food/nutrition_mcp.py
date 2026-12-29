@@ -62,7 +62,8 @@ Foods in get_food_settings()["never_eat"] never go in anything you plan.
 Its diet lists what they avoid. "strict": nothing you plan, suggest, shop for
 or add may have it, and an ingredient you aren't sure of counts as having it.
 "prefer": avoid it where you can, and say so where you can't. Read it fresh,
-and never call a food safe.
+and never call a food safe. Keys such as "fodmap.garlic" or "histamine.wine"
+are single foods from a long list they chose, each with its own level.
 With its low_sodium on, plan, shop for and suggest the low-sodium or
 no-salt-added version of broth, stock, tamari and canned food (never at the
 cost of a strict diet rule), and say when a dish is still salty.
@@ -486,7 +487,7 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
         """Change their settings, only when they say so. Keys: water_goal_ml
         (null: worked out for them), sex, status ("pregnant", "breastfeeding" or null), birth_year, height_in, resting_kcal, gain_kcal, protein_low_g, protein_high_g, never_eat
         (the whole list), diet (the whole diet, {rule: "strict" or "prefer"}, with the
-        rules named in diet_rules; one left out is off, so confirm before dropping one), traces_ok, low_sodium, units ("us" or "metric", what the app shows;
+        rules named in diet_rules; one left out is off, so confirm before dropping one, and keep every fodmap. and histamine. key as it is unless they ask), traces_ok, low_sodium, units ("us" or "metric", what the app shows;
         these tools always use pounds, inches and mL), places_off (the whole list of restaurants they
         doesn't go to), pages_off (the whole list of pages
         the app hides), pinned_nutrients (the whole list of nutrient keys the app always shows), weight_note (the line about telling a doctor of weight lost without trying), supplements_daily (count every supplement

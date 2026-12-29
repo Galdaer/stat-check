@@ -29,6 +29,10 @@ class Food:
             self.sent.append((method, path, body))
         if path.endswith("/stores"):
             return {"stores": [{"id": "01234567", "name": "Kroger", "address": "1 Main St"}]}
+        if path == "/api/diet-lists":
+            return {"lists": [{"key": "fodmap", "name": "Low FODMAP", "about": ["A <b>list</b>."], "foods": [
+                {"key": "fodmap.garlic", "name": "Garlic", "start": "strict"}, {"key": "fodmap.okra", "name": "Okra", "start": "prefer"},
+                {"key": "fodmap.almond", "name": "Almonds", "start": "off"}]}]}
         if path.endswith("/test"):
             return {"ok": False, "said": "Kroger refused that."}
         return {"connections": [self.kroger], "can_save": True} if path == "/api/connections" else self.settings
@@ -140,6 +144,19 @@ class TestForms:
         assert '<option value="strict" selected>' in page
         post(browser, "/settings/diet", diet_gluten="off", diet_egg="strict", low_sodium="yes", never_eat="okra\r\n\r\n liver ")
         assert food.sent[0][2] == {"diet": {"egg": "strict"}, "traces_ok": False, "low_sodium": True, "never_eat": ["okra", "liver"]}
+
+    def test_a_long_list_starts_with_its_usual_choices_and_keeps_theirs(self, browser, food):
+        assert "<b>list" not in browser.get("/settings/diet").text
+        post(browser, "/settings/diet", diet_gluten="strict", start_fodmap="yes", **{"diet_fodmap.garlic": "prefer", "diet_fodmap.okra": "off"})
+        assert food.sent[0][2]["diet"] == {"gluten": "strict", "fodmap.garlic": "prefer", "fodmap.okra": "prefer"}
+
+    def test_saving_the_page_again_keeps_a_long_list(self, browser, food):
+        food.settings["diet"] = {"gluten": "strict", "fodmap.garlic": "strict"}
+        page = browser.get("/settings/diet").text
+        assert "Low FODMAP (on)" in page and "start_fodmap" not in page
+        form = {n: v for n, v in re.findall(r"<select[^>]*name=[\"']?(diet_[^\"' >]+)[\"']?.*?<option value=\"(\w+)\" selected>", page, re.S)}
+        post(browser, "/settings/diet", **form)
+        assert food.sent[0][2]["diet"] == food.settings["diet"]
 
     def test_pages(self, browser, food):
         post(browser, "/settings/pages", food="yes", water="yes")

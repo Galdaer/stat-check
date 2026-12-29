@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Callable, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
+
+from nutrition_lists import LISTS
 from said import Wrong
 
 
@@ -168,6 +170,7 @@ class Rule:
     # What packages and Kroger call it, and Open Food Facts' tags.
     listed: re.Pattern = NOTHING
     tags: tuple[str, ...] = ()
+    part_of: str = ""  # the long list this food is on (nutrition_lists)
 
 
 # A maker's "dairy-free" doesn't clear milk: lactose-free milk is still milk.
@@ -206,6 +209,21 @@ RULES: dict[str, Rule] = {
     "alcohol": Rule("No alcohol", "alcohol", (Test(ALCOHOL, NOT_DRINK, re.compile(r"\bnon[\s-]*alcoholic\b|" + _free("alcohol").pattern)),),
                     False, _any("vanilla, vanilla extract, extract, dijon, teriyaki, tiramisu")),
 }
+MAIN = tuple(RULES)  # the ones to offer one by one
+
+
+def _words(words: str) -> re.Pattern:
+    return _any(words) if words else NOTHING
+
+
+def _on_a_list(x: Any, f: Any) -> Rule:
+    # "Dairy-free Greek yogurt" and "vegan cheddar" aren't the dairy they're named after.
+    fine = re.compile(f"{_words(f.fine).pattern}|{SAID_DF.pattern}") if DAIRY.search(f.words) else _words(f.fine)
+    tests = RULES[f.like].tests if f.like else (Test(_any(f.words), fine, MARKED_GF if f.key == "wheat" else NOTHING),)
+    return Rule(f.name, f.name[0].lower() + f.name[1:], tests, False, _words(f.maybe), _words(f.maybe_fine), part_of=x.key)
+
+
+RULES.update({f"{x.key}.{f.key}": _on_a_list(x, f) for x in LISTS.values() for f in x.foods})
 LEVELS = ("strict", "prefer")
 # Restaurants' charts were read for these only (nutrition_places).
 CHARTED = {"gluten", "wheat", "dairy"}
@@ -215,7 +233,7 @@ def clean_diet(given: Mapping[str, Optional[str]]) -> dict[str, str]:
     """The setting as it is kept: known rules only, in RULES' order."""
     for rule, level in given.items():
         if rule not in RULES:
-            raise Wrong(f"there is no diet rule called {rule}; the rules are {', '.join(RULES)}")
+            raise Wrong(f"there is no diet rule called {rule}; the rules are {', '.join(MAIN)}, and those on a list")
         if level not in (*LEVELS, None, "off"):
             raise Wrong(f"{rule} should be strict, prefer or off")
     return {r: str(given[r]) for r in RULES if given.get(r) in LEVELS}
@@ -226,8 +244,10 @@ def at(diet: Mapping[str, str], level: str) -> list[str]:
 
 
 def said(rules: Iterable[str], joiner: str = "or") -> str:
-    """"gluten, dairy or egg"."""
-    nouns = [RULES[r].noun for r in rules]
+    """"gluten, dairy or egg". More than two foods of one long list go by the list's name."""
+    rules = list(rules)
+    many = {x for x in LISTS if sum(RULES[r].part_of == x for r in rules) > 2}
+    nouns = list(dict.fromkeys(LISTS[RULES[r].part_of].noun if RULES[r].part_of in many else RULES[r].noun for r in rules))
     return nouns[0] if len(nouns) == 1 else f"{', '.join(nouns[:-1])} {joiner} {nouns[-1]}" if nouns else ""
 
 

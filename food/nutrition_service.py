@@ -32,7 +32,7 @@ import nutrition_logos as logos
 import nutrition_quests as questing
 import nutrition_supplements as pills
 from nutrition_barcode import breaks, every_word, look_up, warnings
-from nutrition_diet import RULES, ask_label, at
+from nutrition_diet import MAIN, RULES, ask_label, at
 from nutrition_diet import recipe as diet_check
 import recipe_page
 from recipe_book import FIRST_ID
@@ -1276,7 +1276,7 @@ class NutritionService:
         his = {**home.settings(self.store), **{k: goal[k] for k in self.ABOUT if goal.get(k) is not None}}
         return {**his, "supplements_daily": bool(his["supplements_daily"]), "medicines_daily": self.records.daily(),
                 "targets_for": self._reference(his).name,
-                "diet_rules": [{"key": k, "name": r.name} for k, r in RULES.items()]}
+                "diet_rules": [{"key": k, "name": RULES[k].name} for k in MAIN]}
 
     ABOUT = ("sex", "birth_year", "height_in")
 

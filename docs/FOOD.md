@@ -87,6 +87,10 @@ Choose this before you log anything: nothing is moved between databases.
 
 ## Rules it keeps
 
+- Low FODMAP and low histamine are long lists, and each food on them has a level
+  of its own: always avoided, avoided when possible, or fine. Where a food starts
+  depends on how many published lists name it, which the settings show beside it.
+  They go by names, not amounts. The sources are in `food/nutrition_lists.py`.
 - An ingredient it can't place counts as a "no" for a strict diet, and it never
   calls a food safe.
 - Suggestions, quests and rewards never push eating less.
