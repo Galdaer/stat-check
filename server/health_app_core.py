@@ -14,7 +14,7 @@ import statistics
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 METRICS = {"hrv": "avgOvernightHrv", "rhr": "restingHeartRate",
            "sleep": "sleepScore", "steps": "totalSteps"}
@@ -253,14 +253,45 @@ NOW_READINGS = ("battery", "heart_rate", "stress", "steps")
 WIDGET_STATS = (*NOW_READINGS, "readiness", "sleep", "hrv", "rhr", "weight", "burned")
 
 
-def widget_screen(stat: Callable, food: Callable, now: datetime, asked: list[str]) -> dict:
+def _todo(got: dict, eaten: dict, today: str) -> dict:
+    """What's left to do today. Medicines are only numbers here: their names
+    have no place on a Home screen."""
+    quests, pills, kept = got["quests"], got["supplements"], got["records"]
+    if "error" not in quests:
+        log = quests.get("log")
+        every = [{k: q[k] for k in ("key", "kind", "title", "status", "so_far")} for q in quests["today"]]
+        every += [{"key": "log", "kind": "log", "title": "Log everything you eat", "status": log["status"], "so_far": None}] if log else []
+        quests = {"list": every}
+    if "error" not in pills:
+        had = {t["supplement_id"]: t["entry_id"] for t in pills["taken"]}
+        pills = {"all": [{"id": s["id"], "entry": had.get(s["id"])} for s in pills["supplements"]]}
+    if "error" not in kept:
+        out = {m["id"] for m in kept["missed"] if m["day"] == today}
+        kept = {"all": [{"id": m["id"], "taken": m["id"] not in out} for m in kept["medicines"] if not m.get("as_needed")]}
+    return {"quests": quests, "supplements": pills, "medicines": kept,
+            "meals": sorted({e["meal"] for e in eaten.get("entries", [])})}
+
+
+def _to_buy(got: dict) -> dict:
+    return got if "error" in got else {
+        "aisles": got["aisles"], "unplaced": got["unplaced"],
+        "items": [{k: i.get(k) for k in ("id", "name", "amount", "got", "spot")} for i in got["items"]]}
+
+
+def widget_screen(stat: Callable, food: Callable, now: datetime, asked: list[str], also: Iterable[str] = ()) -> dict:
     """What a Home screen widget shows, and no more than was asked for: it's
-    loaded far more often than a page. Each reading keeps its own time or date."""
+    loaded far more often than a page. Each reading keeps its own time or date.
+    also: "todo" and "shopping", for the widgets that show those."""
     today, wanted = now.date().isoformat(), [s for s in WIDGET_STATS if s in asked]
     jobs = {"food": lambda: food_day(food, today), "target": lambda: targets(stat, food, today),
             "water": lambda: food("GET", "/api/water", {"days": 1}, None)}
     if any(s in NOW_READINGS for s in wanted):
         jobs["now"] = lambda: stat("GET", "/health-now", {}, None)
+    if "todo" in also:
+        jobs |= {"quests": lambda: food("GET", "/api/quests", None, None), "records": lambda: food("GET", "/api/records", None, None),
+                 "supplements": lambda: food("GET", "/api/supplements", {"date": today}, None)}
+    if "shopping" in also:
+        jobs["shopping"] = lambda: food("GET", "/api/shopping", None, None)
     last = {"readiness": lambda: stat("GET", "/health-readiness", {}, None), "sleep": lambda: slept(stat, today),
             "hrv": lambda: reading(stat, name_of(stat, "hrv"), today), "rhr": lambda: reading(stat, METRICS["rhr"], today)}
     if {"weight", "burned"} & set(wanted):
@@ -288,7 +319,8 @@ def widget_screen(stat: Callable, food: Callable, now: datetime, asked: list[str
             "food": eaten if "error" in eaten else {"nutrients": eaten["nutrients"], "any": bool(eaten["entries"])},
             "target": aim if "error" in aim else {k: aim.get(k) for k in ("kcal", "units", "pages_off")},
             "water": got["water"] if "error" in got["water"] else {k: got["water"].get(k) for k in ("total_ml", "goal_ml")},
-            "stats": stats}
+            "stats": stats, **({"todo": _todo(got, eaten, today)} if "todo" in also else {}),
+            **({"shopping": _to_buy(got["shopping"])} if "shopping" in also else {})}
 
 
 def readiness_screen(stat: Callable, now: datetime) -> dict:

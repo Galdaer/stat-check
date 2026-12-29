@@ -163,6 +163,37 @@ class TestWidget:
                                 "weight": {"date": "2026-12-19", "value": 150.2}}
         assert got["water"] == {"total_ml": 900, "goal_ml": 2700}
 
+    def _also(self, *also, **answers):
+        def food(method, path, params, body):
+            got = {"/api/day": {"nutrients": [], "entries": [{"entry_id": 1, "meal": "lunch", "what": "Oats", "kcal": 1}]}, "/api/water": {},
+                   "/api/settings": {"resting_kcal": None, "gain_kcal": 0, "protein_low_g": None, "protein_high_g": None}, "/api/goal": {}, **answers}.get(path)
+            if got is None:
+                raise core.Upstream(0, "x")
+            return got
+        return core.widget_screen(food, food, NOW, [], also)
+
+    def test_what_is_left_today_names_no_medicine(self):
+        got = self._also("todo", **{
+            "/api/quests": {"today": [{"key": "water", "kind": "reach", "title": "Drink more", "status": "open", "so_far": 44, "points": 5}], "log": {"status": "won", "points": 5}},
+            "/api/supplements": {"supplements": [{"id": 1, "name": "Zinc"}, {"id": 2, "name": "D"}], "taken": [{"entry_id": 9, "supplement_id": 2}]},
+            "/api/records": {"medicines": [{"id": 3, "name": "Private"}, {"id": 4, "name": "Private"}, {"id": 5, "name": "Private", "as_needed": True}],
+                             "missed": [{"id": 3, "day": "2026-12-21"}, {"id": 4, "day": "2026-12-20"}]}})["todo"]
+        assert "Private" not in str(got) and got["meals"] == ["lunch"]
+        assert got["medicines"] == {"all": [{"id": 3, "taken": False}, {"id": 4, "taken": True}]}
+        assert got["supplements"] == {"all": [{"id": 1, "entry": None}, {"id": 2, "entry": 9}]}
+        assert [(q["title"], q["status"]) for q in got["quests"]["list"]] == [("Drink more", "open"), ("Log everything you eat", "won")]
+
+    def test_the_shopping_list_keeps_its_aisles(self):
+        spot = {"name": "Aisle 12", "aisle": 12, "sure": True}
+        got = self._also("shopping", **{"/api/shopping": {"aisles": True, "unplaced": 1, "total": 5, "items": [
+            {"id": 1, "name": "oats", "amount": "2 lb", "got": False, "spot": spot, "product": {"name": "x"}, "warn": None}]}})
+        assert got["shopping"] == {"aisles": True, "unplaced": 1, "items": [{"id": 1, "name": "oats", "amount": "2 lb", "got": False, "spot": spot}]}
+        assert "todo" not in got
+
+    def test_a_list_that_did_not_load_says_so(self):
+        got = self._also("todo", "shopping")
+        assert got["shopping"]["error"] == got["todo"]["quests"]["error"] == got["todo"]["medicines"]["error"] == "unavailable"
+
     def test_nothing_from_yesterday_passes_for_today(self):
         got, _ = self._ask("steps", "burned")
         assert got["stats"]["steps"]["error"] == got["stats"]["burned"]["error"] == "no_data"

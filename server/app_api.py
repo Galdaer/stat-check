@@ -192,8 +192,8 @@ def morning() -> dict:
     return core.morning(stat, food, now())
 
 @app.get("/api/widget")
-def widget(stats: str = Query("", max_length=200)) -> dict:
-    return core.widget_screen(stat, food, now(), stats.split(","))
+def widget(stats: str = Query("", max_length=200), also: str = Query("", max_length=40)) -> dict:
+    return core.widget_screen(stat, food, now(), stats.split(","), also.split(","))
 
 
 @app.get("/api/alerts")
