@@ -273,11 +273,10 @@ def _todo(got: dict, eaten: dict, today: str) -> dict:
 
 
 def _coming(got: dict, today: str) -> dict:
-    """Today's planned meals that aren't eaten, and how many were planned."""
+    """Today's planned meals, each with whether it's eaten."""
     if "error" in got:
         return got
-    planned = [m for m in got["meals"] if m["date"] == today]
-    return {"planned": len(planned), "meals": [{k: m.get(k) for k in ("meal", "name", "eat", "grams", "meal_kcal")} for m in planned if not m["eaten"]]}
+    return {"meals": [{k: m.get(k) for k in ("meal", "name", "meal_kcal", "eaten")} for m in got["meals"] if m["date"] == today]}
 
 
 def _to_buy(got: dict) -> dict:
