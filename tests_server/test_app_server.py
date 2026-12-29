@@ -193,8 +193,8 @@ class TestWidget:
     def test_the_shopping_list_keeps_its_aisles(self):
         spot = {"name": "Aisle 12", "aisle": 12, "sure": True}
         got = self._also("shopping", **{"/api/shopping": {"aisles": True, "unplaced": 1, "total": 5, "items": [
-            {"id": 1, "name": "oats", "amount": "2 lb", "got": False, "spot": spot, "product": {"name": "x"}, "warn": None}]}})
-        assert got["shopping"] == {"aisles": True, "unplaced": 1, "items": [{"id": 1, "name": "oats", "amount": "2 lb", "got": False, "spot": spot}]}
+            {"id": 1, "name": "oats", "amount": "2 lb", "got": False, "spot": spot, "product": {"name": "x"}, "warn": None, "store": "Costco", "elsewhere": True}]}})
+        assert got["shopping"] == {"aisles": True, "unplaced": 1, "items": [{"id": 1, "name": "oats", "amount": "2 lb", "got": False, "spot": spot, "store": "Costco", "elsewhere": True}]}
         assert "todo" not in got
 
     def test_a_list_that_did_not_load_says_so(self):

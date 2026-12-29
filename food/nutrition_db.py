@@ -295,6 +295,10 @@ CREATE TABLE IF NOT EXISTS shopping_list (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS shopping_list_open_idx ON shopping_list(key)
     WHERE got_at IS NULL AND removed_at IS NULL;
+-- Where they mean to buy it, in their words. Empty for anywhere.
+ALTER TABLE shopping_list ADD COLUMN IF NOT EXISTS store text NOT NULL DEFAULT '';
+-- Whose diet it has to fit: empty for theirs, 'guest' for nobody's, 'pet:' and an id from the pets setting.
+ALTER TABLE shopping_list ADD COLUMN IF NOT EXISTS for_whom text NOT NULL DEFAULT '';
 
 -- Keys saved from the app, encrypted (nutrition_keys.py).
 CREATE TABLE IF NOT EXISTS saved_keys (
@@ -979,11 +983,11 @@ class PostgresStore:
                              AND (got_at IS NULL OR got_at > now() - interval '1 day')
                              ORDER BY got_at IS NOT NULL, id""")
 
-    def add_shopping(self, key: str, name: str, amount: str, meals: str) -> Optional[int]:
+    def add_shopping(self, key: str, name: str, amount: str, meals: str, store: str = "", for_whom: str = "") -> Optional[int]:
         """None when it's on the list already."""
-        row = self._one("""INSERT INTO shopping_list (key, name, amount, meals) VALUES (%s, %s, %s, %s)
+        row = self._one("""INSERT INTO shopping_list (key, name, amount, meals, store, for_whom) VALUES (%s, %s, %s, %s, %s, %s)
                             ON CONFLICT (key) WHERE got_at IS NULL AND removed_at IS NULL
-                            DO NOTHING RETURNING id""", (key, name, amount, meals))
+                            DO NOTHING RETURNING id""", (key, name, amount, meals, store, for_whom))
         return int(row["id"]) if row else None
 
     def more_shopping(self, key: str, amount: str, meals: str) -> None:
@@ -994,10 +998,19 @@ class PostgresStore:
             names = row["meals"] if meals in row["meals"].split(", ") else ", ".join(m for m in (row["meals"], meals) if m)[:200]
             self._all("UPDATE shopping_list SET amount = %s, meals = %s WHERE id = %s RETURNING id", (both, names, row["id"]))
 
-    def last_product(self, key: str) -> Optional[dict]:
-        """The Kroger product they picked for this the last time."""
-        row = self._one("SELECT product FROM shopping_list WHERE key = %s AND product IS NOT NULL ORDER BY id DESC LIMIT 1", (key,))
+    def last_product(self, key: str, for_whom: str = "") -> Optional[dict]:
+        """The Kroger product they picked for this, for the same one, the last time."""
+        row = self._one("SELECT product FROM shopping_list WHERE key = %s AND for_whom = %s AND product IS NOT NULL ORDER BY id DESC LIMIT 1", (key, for_whom))
         return row["product"] if row else None
+
+    def last_line(self, key: str) -> Optional[dict]:
+        """Where they meant to buy this the last time, and whom for."""
+        return self._one("SELECT store, for_whom FROM shopping_list WHERE key = %s ORDER BY id DESC LIMIT 1", (key,))
+
+    def shopping_stores(self, days: int) -> list[str]:
+        """The stores named on the list lately, the latest first."""
+        return [r["store"] for r in self._all("""SELECT store, max(id) AS latest FROM shopping_list
+            WHERE store <> '' AND created_at > now() - make_interval(days => %s) GROUP BY store ORDER BY latest DESC""", (days,))]
 
     def times_bought(self, days: int) -> dict[str, int]:
         """How often each thing was ticked off the list."""
@@ -1010,7 +1023,7 @@ class PostgresStore:
                 WHERE GREATEST(got_at, removed_at) > now() - make_interval(days => %s)""", (days,))}
 
     def change_shopping(self, item_id: int, got: Optional[bool] = None, removed: bool = False,
-                        product: Optional[dict] = None) -> bool:
+                        product: Optional[dict] = None, store: Optional[str] = None, for_whom: Optional[str] = None) -> bool:
         from psycopg.types.json import Jsonb
 
         if got is False and self._one(
@@ -1025,6 +1038,12 @@ class PostgresStore:
         if product is not None:
             sets.append("product = %s")
             params.append(Jsonb(product) if product else None)
+        if store is not None:
+            sets.append("store = %s")
+            params.append(store)
+        if for_whom is not None:
+            sets.append("for_whom = %s")
+            params.append(for_whom)
         if not sets:
             return True
         return bool(self._all(f"""UPDATE shopping_list SET {', '.join(sets)}

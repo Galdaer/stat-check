@@ -803,6 +803,14 @@ def food_settings() -> dict:
     return run(get_service().food_settings)
 
 
+class PetIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: Optional[str] = Field(None, max_length=8)
+    name: str = Field(min_length=1, max_length=60)
+    kind: Literal["dog", "cat", "other"] = "other"
+    avoid: list[str] = Field([], max_length=40)
+
+
 class SettingsIn(BaseModel):
     # Only the fields sent change; null puts one back to its default.
     model_config = ConfigDict(extra="forbid")
@@ -826,6 +834,7 @@ class SettingsIn(BaseModel):
     store_brand: Optional[bool] = None
     quest_announce: Optional[bool] = None
     dog_name: Optional[str] = Field(None, max_length=60)
+    pets: Optional[list[PetIn]] = Field(None, max_length=12)  # all of them, not one
     strap_name: Optional[str] = Field(None, max_length=60)  # chest strap readings aren't workouts
     units: Optional[Literal["us", "metric"]] = None
     pages_off: Optional[list[str]] = Field(None, max_length=20)
@@ -911,6 +920,7 @@ def shopping() -> dict:
 class ShopIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     amount: str = Field("", max_length=120)
+    store: Optional[str] = Field(None, max_length=40)  # none said: the one it was for last time
 
 
 @app.post("/api/shopping")
@@ -965,8 +975,8 @@ def cart_shopping(body: CartIn) -> dict:
 
 
 @app.get("/api/shopping/prices")
-def shopping_prices(q: str = Query(min_length=1, max_length=120)) -> dict:
-    return run(get_service().shopping_prices, q)
+def shopping_prices(q: str = Query(min_length=1, max_length=120), for_whom: str = Query("", pattern=r"^(?:|guest|pet:[0-9a-f]{8})$")) -> dict:
+    return run(get_service().shopping_prices, q, for_whom)
 
 
 class SpotIn(BaseModel):
@@ -1026,12 +1036,14 @@ class ShopChangeIn(BaseModel):
     got: Optional[bool] = None
     removed: bool = False
     product: Optional[ProductIn] = None
+    store: Optional[str] = Field(None, max_length=40)  # empty for any store
+    for_whom: Optional[str] = Field(None, pattern=r"^(?:|guest|pet:[0-9a-f]{8})$")
 
 
 @app.patch("/api/shopping/{item_id}")
 def change_shopping(item_id: int, body: ShopChangeIn) -> dict:
     return run(get_service().change_shopping, item_id, body.got, body.removed,
-               body.product.model_dump() if body.product else None)
+               body.product.model_dump() if body.product else None, body.store, body.for_whom)
 
 
 class NoteIn(BaseModel):

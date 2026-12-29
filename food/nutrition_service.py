@@ -102,6 +102,8 @@ LABEL_KEYS = {"energy_kcal", "fat_g", "sat_fat_g", "sodium_mg", "carbs_g", "fibe
 READINGS_S = 30  # one page asks for the scale and the watch several times; a new weigh-in should show at once
 TANDOOR_CACHE_S = 600  # reading every recipe takes a request each
 BOUGHT_DAYS = 120
+NOBODY = never_match([])  # for a guest or a pet: nothing is off limits
+STORE_DAYS, STORES_SHOWN = 365, 12  # how long a store is offered after it was last used, and how many
 SPOT_DAYS, SPOTS_AT_ONCE = 30, 60  # how long an aisle is believed, and how many are asked about in one go
 PLAN_EATEN_DAYS = 60  # what was eaten from the plan is remembered for this long
 PLAN_FOODS_DAYS = 120  # how long a past plan keeps what its plain foods were
@@ -1969,12 +1971,17 @@ class NutritionService:
         his = self.food_settings()
         never = never_match(his["never_eat"])
         rows, known, kroger = self.store.shopping(), self._spots(), bool(self.kroger and self.kroger.ready)
-        items = [{**home.show_item(r, never, his["diet"]), "spot": self._spot(r, known) if kroger else None} for r in rows]
+        def shown(r: dict) -> dict:
+            w = home.whose(r["name"], r.get("for_whom") or "", his)
+            mine = w["who"] == "you"
+            return {**home.show_item(r, never if mine else NOBODY, his["diet"] if mine else {}), "for_whom": r.get("for_whom") or "", "who": w["who"], "for_names": w["names"]}
+        items = [{**shown(r), "spot": self._spot(r, known) if kroger and not home.elsewhere(r["store"]) else None} for r in rows]
         priced = [i["product"]["cost"] * (i["product"].get("packages") or 1) for i in items if not i["got"] and i["product"] and i["product"].get("cost")]
         return {"items": items, "label": ask_label(his["diet"]), "total": round(sum(priced), 2) if priced else None, "priced": len(priced),
                 "to_buy": sum(not i["got"] for i in items), "prices": kroger, "aisles": kroger,
-                "unplaced": sum(i["spot"] is None and not i["got"] and r["key"] not in known for i, r in zip(items, rows)) if kroger else 0,
-                "cart": self.cart is not None}
+                "unplaced": sum(i["spot"] is None and not i["got"] and not i["elsewhere"] and r["key"] not in known for i, r in zip(items, rows)) if kroger else 0,
+                "cart": self.cart is not None, "stores": self.store.shopping_stores(STORE_DAYS)[:STORES_SHOWN],
+                "pets": [{"id": p["id"], "name": p["name"]} for p in his["pets"]], "gluten_free": his["diet"].get("gluten") == "strict"}
 
     def _spots(self) -> dict[str, dict]:
         """What was found out about where things are in the store that's chosen now, by shopping key. Stores move things around."""
@@ -1996,7 +2003,7 @@ class NutritionService:
             raise NotReady("Kroger isn't connected.")
         store, known = self.kroger.store, self._spots()
         ask = {r["name"]: r["key"] for r in self.store.shopping()
-               if r["got_at"] is None and r["key"] not in known and self._spot(r, known) is None}
+               if r["got_at"] is None and not home.elsewhere(r["store"]) and r["key"] not in known and self._spot(r, known) is None}
         if ask:
             found = self.kroger.spots(list(ask)[:SPOTS_AT_ONCE])
             with self._carting:
@@ -2004,13 +2011,30 @@ class NutritionService:
                     **self._spots(), **{ask[n]: {"on": today().isoformat(), "spot": s} for n, s in found.items()}}})
         return self.shopping()
 
-    def _to_buy(self, key: str, name: str, amount: str, meals: str) -> Optional[int]:
-        """A new line on the list, with the Kroger product they picked last time."""
-        before = self.store.last_product(key)
-        new = self.store.add_shopping(key, name, amount, meals)
+    def _to_buy(self, key: str, name: str, amount: str, meals: str, store: Optional[str] = None) -> Optional[int]:
+        """A new line on the list, with the store and Kroger product they picked last time."""
+        last = self.store.last_line(key) or {}
+        # A pet's stays the pet's. Something bought once for a guest is theirs again.
+        whom = last.get("for_whom") or ""
+        whom = whom if whom in {f"pet:{p['id']}" for p in self.food_settings()["pets"]} else ""
+        before = self.store.last_product(key, whom)
+        new = self.store.add_shopping(key, name, amount, meals, (last.get("store") or "") if store is None else self._store_named(store), whom)
         if new is not None and before:
             self.store.change_shopping(new, product={**{k: v for k, v in before.items() if k not in ("carted", "packages")}, "again": True})
         return new
+
+    def _rules(self, name: str, for_whom: str) -> tuple[dict[str, str], Callable[[str], bool], Optional[list[str]]]:
+        """What a product for this line has to fit: a diet, foods never eaten, and a pet's own list."""
+        his = self.food_settings()
+        w = home.whose(name, for_whom, his)
+        return (his["diet"], never_match(his["never_eat"]), None) if w["who"] == "you" else ({}, NOBODY, w["avoid"])
+
+    def _store_named(self, said: str) -> str:
+        """The way they wrote it before, so Costco and costco are one store."""
+        name = " ".join(str(said).split())
+        if len(name) > 40:
+            raise Wrong("a store's name can be 40 letters at most")
+        return next((s for s in self.store.shopping_stores(STORE_DAYS) if s.casefold() == name.casefold()), name)
 
     def add_shopping(self, items: list[dict]) -> dict:
         added = []
@@ -2019,7 +2043,7 @@ class NutritionService:
             if not name:
                 raise Wrong("an item needs a name")
             amount = " ".join(str(i.get("amount") or "").split())[:120]
-            if self._to_buy(home.food_key(name), name, amount, "") is not None:
+            if self._to_buy(home.food_key(name), name, amount, "", i.get("store")) is not None:
                 added.append(name)
         return {"added": added, **self.shopping()}
 
@@ -2139,10 +2163,18 @@ class NutritionService:
                 "no_recipe": sorted({m["name"] for m in meals if not m["tandoor_id"] and m["name"]}), **self.shopping()}
 
     def change_shopping(self, item_id: int, got: Optional[bool] = None, removed: bool = False,
-                        product: Optional[dict] = None) -> dict:
-        if product and self.kroger:
-            product = {**product, "store": self.kroger.store, "ok_for": at(self.food_settings()["diet"], "strict")}
-        if not self.store.change_shopping(int(item_id), got, removed, product):
+                        product: Optional[dict] = None, store: Optional[str] = None,
+                        for_whom: Optional[str] = None) -> dict:
+        row = next((r for r in self.store.shopping() if int(r["id"]) == int(item_id)), None)
+        if for_whom is not None:
+            if for_whom not in ("", "guest", *(f"pet:{p['id']}" for p in self.food_settings()["pets"])):
+                raise Wrong("That pet isn't on your list any more.")
+            if row and for_whom != (row.get("for_whom") or "") and product is None and not (row.get("product") or {}).get("carted"):
+                product = {}  # it was picked by someone else's rules
+        if product and self.kroger and row:
+            diet, _, avoid = self._rules(row["name"], for_whom if for_whom is not None else row.get("for_whom") or "")
+            product = {**product, "store": self.kroger.store, "ok_for": sorted(picking.must(diet, avoid))}
+        if not self.store.change_shopping(int(item_id), got, removed, product, None if store is None else self._store_named(store), for_whom):
             raise Missing("That isn't on the list any more.")
         return self.shopping()
 
@@ -2158,6 +2190,8 @@ class NutritionService:
                 row = rows.get(int(w["id"]))
                 if row is None:
                     raise Wrong("Your list has changed. Check it and try again.")
+                if home.elsewhere(row["store"]):
+                    raise Wrong(f"{row['name']} is for {row['store']}, not Kroger.")
                 if not row.get("product"):
                     raise Wrong(f"Pick a Kroger product for {row['name']} first.")
                 if not row["product"].get("carted"):
@@ -2186,13 +2220,13 @@ class NutritionService:
         row = next((r for r in self.store.shopping() if int(r["id"]) == int(item_id)), None)
         if row is None:
             raise Missing("That isn't on the list any more.")
-        q, his = q.strip(), self.food_settings()
+        q, (diet, never, avoid) = q.strip(), self._rules(row["name"], row.get("for_whom") or "")
         if len(searched(q)) < 3:
             raise Wrong("Type at least 3 letters.")
         found = self.kroger.found({q: None})
         if q not in found:
             raise NotReady("Kroger didn't answer. Try again in a minute.")
-        got, left = picking.look(found[q], q, row["amount"] or "", his["diet"], never_match(his["never_eat"]), self._weigher())
+        got, left = picking.look(found[q], q, row["amount"] or "", diet, never, self._weigher(), avoid)
         return {"found": got, "left_out": left}
 
     def pick_products(self) -> dict:
@@ -2202,16 +2236,17 @@ class NutritionService:
         if not self.kroger or not self.kroger.ready:
             raise NotReady("Kroger isn't connected.")
         his, weigh = self.food_settings(), self._weigher()
-        rows = [r for r in self.store.shopping() if r["got_at"] is None and not (r.get("product") or {}).get("carted")
+        rows = [r for r in self.store.shopping() if r["got_at"] is None and not home.elsewhere(r["store"]) and not (r.get("product") or {}).get("carted")
                 and not ((r.get("product") or {}).get("upc") and not r["product"].get("again"))][:SPOTS_AT_ONCE]
-        names = {r["key"]: home.less_salt(r["name"]) if his["low_sodium"] else r["name"] for r in rows}
+        names = {r["key"]: home.less_salt(r["name"]) if his["low_sodium"] and home.whose(r["name"], r.get("for_whom") or "", his)["who"] == "you" else r["name"] for r in rows}
         found = self.kroger.found({names[r["key"]]: (r.get("product") or {}).get("upc") for r in rows}) if rows else {}
-        never, bought = never_match(his["never_eat"]), self.store.times_bought(BOUGHT_DAYS)
+        bought = self.store.times_bought(BOUGHT_DAYS)
         out = []
         for r in rows:
             line = {"name": names[r["key"]], "amount": r["amount"] or "", "usual": (r.get("product") or {}).get("upc"),
                     "ok_for": (r.get("product") or {}).get("ok_for"), "bought": bought.get(r["key"], 0)}
-            got = picking.choose(line, found[line["name"]], his["diet"], never, weigh, his) if line["name"] in found else \
+            diet, never, avoid = self._rules(r["name"], r.get("for_whom") or "")
+            got = picking.choose(line, found[line["name"]], diet, never, weigh, his, avoid) if line["name"] in found else \
                 {"status": "none", "product": None, "packages": 1, "why": [], "check": ["Kroger didn't answer for this one."], "number": None, "others": []}
             out.append({"id": r["id"], "name": r["name"], "amount": line["amount"], "meals": r["meals"] or "", **got})
         return {"picks": out, "label": ask_label(his["diet"]),
@@ -2232,22 +2267,22 @@ class NutritionService:
                 self.store.change_shopping(row["id"], removed=True)
         return self.shopping()
 
-    def shopping_prices(self, q: str) -> dict:
+    def shopping_prices(self, q: str, for_whom: str = "") -> dict:
         if not self.kroger or not self.kroger.ready:
             raise NotReady("Kroger isn't connected.")
-        his, out, left = self.food_settings(), [], 0
-        never, found = never_match(his["never_eat"]), self.kroger.found({q: None})
+        (diet, never, avoid), out, left = self._rules(q, for_whom), [], 0
+        found = self.kroger.found({q: None})
         if q not in found:
             raise NotReady("Kroger didn't answer. Try again in a minute.")
         for p in found[q]:
             if not (shown := for_the_list(p)):
                 continue
-            ask = None if never(shown["name"]) else picking.check(p, q, his["diet"])
+            ask = None if never(shown["name"]) else picking.check(p, q, diet, avoid)
             if ask is None:
                 left += 1
             else:
-                out.append({**shown, "check": ask})
-        return {"q": q, "products": out[:12], "left_out": left}
+                out.append({**picking.card(p, diet, ask), "check": ask})
+        return {"q": q, "products": out, "left_out": left}
 
     def set_suggestion_pref(self, key: str, name: str, pref: Optional[str]) -> dict:
         """pref: "hidden", "favorite" or None to clear it."""

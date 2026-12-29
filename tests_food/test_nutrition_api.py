@@ -777,11 +777,11 @@ class MemoryStore:
         rows = [r for r in self.shop.values() if r["removed_at"] is None]
         return sorted(rows, key=lambda r: (r["got_at"] is not None, r["id"]))
 
-    def add_shopping(self, key, name, amount, meals):
+    def add_shopping(self, key, name, amount, meals, store="", for_whom=""):
         if any(r["key"] == key and r["got_at"] is None for r in self.shopping()):
             return None
         sid = len(self.shop) + 1
-        self.shop[sid] = {"id": sid, "key": key, "name": name, "amount": amount, "meals": meals, "product": None,
+        self.shop[sid] = {"id": sid, "key": key, "name": name, "amount": amount, "meals": meals, "product": None, "store": store, "for_whom": for_whom,
                           "got_at": None, "removed_at": None}
         return sid
 
@@ -789,8 +789,14 @@ class MemoryStore:
         row = next(r for r in self.shopping() if r["key"] == key and r["got_at"] is None)
         row["amount"], row["meals"] = " + ".join(filter(None, (row["amount"], amount))), ", ".join(filter(None, (row["meals"], meals)))
 
-    def last_product(self, key):
-        return next((r["product"] for r in reversed(self.shop.values()) if r["key"] == key and r["product"]), None)
+    def last_product(self, key, for_whom=""):
+        return next((r["product"] for r in reversed(self.shop.values()) if r["key"] == key and r["for_whom"] == for_whom and r["product"]), None)
+
+    def last_line(self, key):
+        return next((r for r in reversed(self.shop.values()) if r["key"] == key), None)
+
+    def shopping_stores(self, days):
+        return list(dict.fromkeys(r["store"] for r in reversed(self.shop.values()) if r["store"]))
 
     def times_bought(self, days):
         out = {}
@@ -802,7 +808,7 @@ class MemoryStore:
     def recently_off_shopping(self, days):
         return {r["key"] for r in self.shop.values() if r["got_at"] or r["removed_at"]}
 
-    def change_shopping(self, sid, got=None, removed=False, product=None):
+    def change_shopping(self, sid, got=None, removed=False, product=None, store=None, for_whom=None):
         row = self.shop.get(sid)
         if not row or row["removed_at"]:
             return False
@@ -811,7 +817,11 @@ class MemoryStore:
         if removed:
             row["removed_at"] = datetime(2026, 12, 22)
         if product is not None:
-            row["product"] = product
+            row["product"] = product or None
+        if store is not None:
+            row["store"] = store
+        if for_whom is not None:
+            row["for_whom"] = for_whom
         return True
 
     def saved_keys(self):

@@ -124,6 +124,16 @@ ask("POST", f"records/naps/{nap}/back")
 ask("GET", "records")
 ask("POST", "shopping", {"name": "Eggs", "amount": "12"})
 ask("GET", "shopping")
+rope = next(i["id"] for i in ask("POST", "shopping", {"name": "Paper towels", "store": "Costco"})["items"] if i["name"] == "Paper towels")
+ask("PATCH", f"shopping/{rope}", {"store": "costco"})
+ask("PATCH", f"shopping/{rope}", {"removed": True})
+assert next(i["store"] for i in ask("POST", "shopping", {"name": "Paper towels"})["items"] if i["name"] == "Paper towels") == "Costco"
+ask("PATCH", f"shopping/{rope + 1}", {"store": ""})
+ask("PATCH", f"shopping/{rope + 1}", {"for_whom": "guest"})
+pet = ask("PUT", "settings", {"pets": [{"id": "0a1b2c3d", "name": "Rex", "kind": "dog", "avoid": ["chicken"]}]})["pets"][0]["id"]
+ask("PATCH", f"shopping/{rope + 1}", {"for_whom": f"pet:{pet}"})
+ask("PATCH", f"shopping/{rope + 1}", {"removed": True})
+assert ask("POST", "shopping", {"name": "Paper towels"})["items"][-1]["for_names"] == ["Rex"]
 ask("PUT", "settings", {"never_eat": ["mushroom"], "pinned_nutrients": ["iron_mg"]})
 ask("PUT", "settings", {"diet": {"gluten": "strict", "dairy": "strict"}})
 ask("PUT", "settings", {"pinned_nutrients": ["x"]})

@@ -986,6 +986,7 @@ def shopping() -> dict:
 class ShopIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     amount: str = Field("", max_length=120)
+    store: Optional[str] = Field(None, max_length=40)
 
 
 @app.post("/api/shopping")
@@ -1053,14 +1054,16 @@ def cart_shopping(body: CartIn) -> dict:
 
 
 @app.get("/api/shopping/prices")
-def shopping_prices(q: str = Query(min_length=1, max_length=120)) -> dict:
-    return change(food, "GET", "/api/shopping/prices", {"q": q}, None)
+def shopping_prices(q: str = Query(min_length=1, max_length=120), for_whom: str = Query("", max_length=12)) -> dict:
+    return change(food, "GET", "/api/shopping/prices", {"q": q, "for_whom": for_whom}, None)
 
 
 class ShopChangeIn(BaseModel):
     got: Optional[bool] = None
     removed: bool = False
     product: Optional[dict] = None  # one of the prices, checked by the food service
+    store: Optional[str] = Field(None, max_length=40)
+    for_whom: Optional[str] = Field(None, pattern=r"^(?:|guest|pet:[0-9a-f]{8})$")
 
 
 @app.patch("/api/shopping/{item_id}")

@@ -71,3 +71,32 @@ def test_what_it_says_and_never_twice(monkeypatch, answer, said):
         with pytest.raises(nk.CartError, match=said):
             nk.fill_cart("http://k/cart", "key", [], "PICKUP")
     assert len(calls) == 1
+
+
+def test_what_is_for_another_store_stays_away_from_kroger(shop):
+    got = shop.change_shopping(1, store="Costco")
+    oats = got["items"][0]
+    assert (oats["store"], oats["elsewhere"], oats["product"], got["total"], got["stores"]) == ("Costco", True, None, None, ["Costco"])
+    with pytest.raises(ValueError, match="Costco"):
+        shop.cart_shopping([{"id": 1, "quantity": 1}], "PICKUP")
+    assert shop.sent == []
+    back = shop.change_shopping(1, store="")["items"][0]  # the pick was only out of sight
+    assert back["product"]["upc"] == OATS["upc"] and not back["elsewhere"]
+
+
+def test_a_store_is_remembered_and_spelled_one_way(shop):
+    shop.change_shopping(1, store="  Trader   Joe's ")
+    shop.change_shopping(2, store="trader joe's")
+    assert [i["store"] for i in shop.shopping()["items"]] == ["Trader Joe's"] * 2
+    shop.change_shopping(1, got=True)
+    shop.add_shopping([{"name": "oats"}, {"name": "rice", "store": "Kroger"}])
+    new = {i["name"]: i for i in shop.shopping()["items"] if not i["got"]}
+    assert new["oats"]["store"] == "Trader Joe's" and new["rice"]["store"] == "Kroger" and not new["rice"]["elsewhere"]
+    with pytest.raises(ValueError):
+        shop.change_shopping(1, store="x" * 41)
+
+
+@pytest.mark.parametrize("store, away", [("", False), ("Kroger", False), ("kroger ", False), ("Fry's", False), ("Smith\u2019s", False), ("Costco", True), ("Pharmacy", True)])
+def test_krogers_own_stores(store, away):
+    import nutrition_home
+    assert nutrition_home.elsewhere(store) is away

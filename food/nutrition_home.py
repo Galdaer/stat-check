@@ -46,7 +46,7 @@ NUMBERS = {  # key: (lowest, highest)
 DEFAULTS: dict[str, Any] = {"water_goal_ml": None, "sex": None, "status": None, "birth_year": None, "height_in": None,
                             "resting_kcal": None, "gain_kcal": None,
                             "protein_low_g": None, "protein_high_g": None, "never_eat": [], "traces_ok": False,
-                            "supplements_daily": False, "quest_announce": False, "low_sodium": False, "strap_name": None, "bulk_percent": 20, "bulk_extra": 5, "store_brand": False, "dog_name": None, "units": "us", "pages_off": [], "pinned_nutrients": [], "weight_note": True,
+                            "supplements_daily": False, "quest_announce": False, "low_sodium": False, "strap_name": None, "bulk_percent": 20, "bulk_extra": 5, "store_brand": False, "dog_name": None, "pets": [], "units": "us", "pages_off": [], "pinned_nutrients": [], "weight_note": True,
                             "places_off": [], "own_places": [],
                             # nutrition_db writes this at the first start: off for a new
                             # install, both strict for one from before the setting. So a
@@ -63,6 +63,42 @@ MADE_UP = re.compile(r"\b(?:prepared|brewed|reconstituted|ready-to-drink)\b", re
 
 def settings(store: Any) -> dict:
     return {**DEFAULTS, **{k: v for k, v in store.food_settings().items() if k in DEFAULTS}}
+
+
+PET_KINDS = ("dog", "cat", "other")
+PET_THINGS = re.compile(r"""(?<!hot )(?<!corn )\b(?P<kind>dogs?|pupp(?:y|ies)|cats?|kittens?|kitty|pets?|birds?|fish|hamster|rabbit|guinea pig)(?:'s|\u2019s)?\s+(?:\w+\s+){0,2}?
+    (?:food|treats?|chews?|kibble|litter|biscuits?|bones?|toys?|pellets?|seed)\b|\b(?:kibble|milk-?\s?bones?|dentastix|greenies)\b""", re.I | re.X)
+
+
+def clean_pets(given: list[dict]) -> list[dict]:
+    """The whole list: who they are and what they can't have."""
+    out: list[dict] = []
+    for p in given[:12]:
+        name = " ".join(str(p.get("name") or "").split())[:30]
+        if not name:
+            raise Wrong("a pet needs a name")
+        if any(o["name"].casefold() == name.casefold() for o in out):
+            raise Wrong(f"{name} is on the list twice")
+        avoid = {n.casefold(): n for n in (" ".join(str(a).split())[:40] for a in p.get("avoid") or []) if n}
+        out.append({"id": p["id"] if re.fullmatch(r"[0-9a-f]{8}", str(p.get("id") or "")) else secrets.token_hex(4), "name": name,
+                    "kind": p.get("kind") if p.get("kind") in PET_KINDS else "other", "avoid": sorted(avoid.values(), key=str.casefold)[:40]})
+    return out
+
+
+def whose(name: str, for_whom: str, his: Mapping[str, Any]) -> dict:
+    """Whose rules a line of the list goes by: {"who": "you" | "guest" | "pet", "names", "avoid"}.
+    Dog food is for the dog without being told, and goes by what every dog here can't have."""
+    if for_whom == "guest":
+        return {"who": "guest", "names": [], "avoid": None}
+    pets = [p for p in his["pets"] if for_whom == f"pet:{p['id']}"]
+    if not pets:
+        found = PET_THINGS.search(name)
+        if not found:
+            return {"who": "you", "names": [], "avoid": None}
+        said = (found["kind"] or "pet").casefold()
+        kind = "dog" if said.startswith(("dog", "pup")) or not found["kind"] else "cat" if said.startswith(("cat", "kit")) else None if said.startswith("pet") else "other"
+        pets = [p for p in his["pets"] if kind in (None, p["kind"])]
+    return {"who": "pet", "names": [p["name"] for p in pets], "avoid": sorted({a for p in pets for a in p["avoid"]}, key=str.casefold)}
 
 
 def set_settings(store: Any, given: dict) -> dict:
@@ -108,6 +144,8 @@ def set_settings(store: Any, given: dict) -> dict:
             clean[key] = bool(value)
         elif key == "strap_name":  # "" hides nothing; null goes by the usual names
             clean[key] = " ".join(str(value).split())[:60]
+        elif key == "pets":
+            clean[key] = clean_pets(value)
         elif key == "dog_name":
             clean[key] = " ".join(str(value).split())[:24] or None
         else:
@@ -509,11 +547,24 @@ def less_salt(name: str) -> str:
     return f"no-salt-added {name}" if CANNED.search(name) else name
 
 
+# The names Kroger's own stores go by. What's to be bought anywhere else isn't looked up or priced at Kroger.
+KROGERS = {"kroger", "krogers", "kroger marketplace", "bakers", "city market", "dillons", "food 4 less", "foods co", "fred meyer", "frys", "gerbes", "harris teeter",
+           "jay c", "king soopers", "marianos", "metro market", "pay less", "pick n save", "qfc", "ralphs", "smiths"}
+
+
+def elsewhere(store: str) -> bool:
+    """Is it for a store that isn't Kroger's?"""
+    return bool(store) and " ".join(re.sub(r"[^\w\s]", "", store.casefold()).split()) not in KROGERS
+
+
 def show_item(row: dict, never: Callable[[str], bool], diet: Mapping[str, str]) -> dict:
     strict, prefer = (next(iter(diet_check(row["name"], "", at(diet, level))["has"]), None) for level in ("strict", "prefer"))
     warn = "On your never-eat list" if never(row["name"]) else \
         f"Usually has {RULES[strict].noun}, so pick a version without" if strict else \
         f"Usually has {RULES[prefer].noun}, which you'd rather avoid" if prefer else None
-    return {"warn": warn,
+    store = row.get("store") or ""
+    away = elsewhere(store)
+    return {"warn": warn, "store": store, "elsewhere": away,
             "id": row["id"], "name": row["name"], "amount": row["amount"] or "", "meals": row["meals"] or "",
-            "got": row["got_at"] is not None, "product": row.get("product"), "carted": (row.get("product") or {}).get("carted")}
+            "got": row["got_at"] is not None, "product": None if away else row.get("product"),
+            "carted": (row.get("product") or {}).get("carted")}

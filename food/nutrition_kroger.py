@@ -7,9 +7,13 @@ sale's end date.
 
 For each strict rule (nutrition_diet), a product is shown only if its
 ingredient list is there and names nothing that breaks it, and no allergen of
-that kind is marked contained, possible or undeclared. Strict gluten also needs
-the maker's gluten-free claim. "Gluten free crackers" with whey in them are
-common, so no single one of these is enough.
+that kind is marked contained or possible. Strict gluten also needs the maker's
+word: a gluten-free claim, or "free from cereals", which is how the product
+data standard (GS1) writes grains with gluten. "Gluten free crackers" with whey
+in them are common, so no single one of these is enough.
+
+"Undeclared" is no sign either way. GS1 defines it as not intentionally
+included; some makers use it for not saying.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ NUTRIENTS = {"ENER-": ("energy_kcal", None), "PRO-": ("protein_g", "GRM"), "CHO-
              "K": ("potassium_mg", "MGM"), "CA": ("calcium_mg", "MGM"), "FE": ("iron_mg", "MGM"),
              "VITD": ("vit_d_ug", "MC")}
 CLEAR_LEVELS = {"free from", "not intentionally nor inherently included"}
+NO_SIGN = CLEAR_LEVELS | {"undeclared"}
 # "Cocoa butter" and "almond milk" have no dairy in them.
 NOT_DAIRY = re.compile(r"\b(?:cocoa|cacao|shea|peanut|almond|cashew|sunflower(?: seed)?|nut|seed|coconut|apple|mango)"
                        r"\s+butter|\b(?:almond|coconut|soy|oat|rice|cashew)\s*milk|\bcoconut cream|\bcream of tartar")
@@ -70,13 +75,20 @@ def breaks(product: dict, rule: str) -> bool:
     if rule not in ("gluten", "dairy") and find(rule, text):
         return True
     return any(RULES[rule].listed.search(a.get("name") or "")
-               and (a.get("levelOfContainmentName") or "").casefold() not in CLEAR_LEVELS
+               and (a.get("levelOfContainmentName") or "").casefold() not in NO_SIGN
                for a in product.get("allergens") or [])
+
+
+def says_gluten_free(product: dict) -> bool:
+    return ("Gluten Free" in (product.get("manufacturerDeclarations") or [])
+            or bool(re.search(r"\bgluten[\s-]*free\b", product.get("description") or "", re.I))
+            or any(re.match(r"cereals\b", a.get("name") or "", re.I) and (a.get("levelOfContainmentName") or "").casefold() == "free from"
+                   for a in product.get("allergens") or []))
 
 
 def clears(product: dict, diet: Mapping[str, str]) -> bool:
     strict = at(diet, "strict")
-    if "gluten" in strict and "Gluten Free" not in (product.get("manufacturerDeclarations") or []):
+    if "gluten" in strict and not says_gluten_free(product):
         return False
     facts = (product.get("nutritionInformation") or [{}])[0]
     if strict and not (facts.get("ingredientStatement") or "").strip():

@@ -561,8 +561,9 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
     @mcp.tool(annotations={**WRITE, "idempotentHint": True})
     def add_shopping(items: list[dict]) -> dict:
         """Add to their shopping list: [{"name": "Star anise", "amount": "1
-        jar"}], one food to an item. What's on the list already isn't added
-        twice."""
+        jar"}], one food to an item. Add "store" ("Costco") only if they said
+        where; otherwise it's the store they used for it last time. What's on
+        the list already isn't added twice."""
         return call(service().add_shopping, items)
 
     @mcp.tool(annotations={**WRITE, "idempotentHint": True})
@@ -573,9 +574,10 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
         return call(service().shop_for_plan, days)
 
     @mcp.tool(annotations={**WRITE, "idempotentHint": True})
-    def change_shopping(item_id: int, got: Optional[bool] = None, removed: bool = False) -> dict:
-        """Tick an item off (got=true), untick it, or take it off the list."""
-        return call(service().change_shopping, item_id, got, removed)
+    def change_shopping(item_id: int, got: Optional[bool] = None, removed: bool = False, store: Optional[str] = None) -> dict:
+        """Tick an item off (got=true), untick it, take it off the list, or say
+        which store it's for (store="" for any store)."""
+        return call(service().change_shopping, item_id, got, removed, None, store)
 
     @mcp.tool(annotations={**WRITE, "idempotentHint": True})
     def read_app_notes() -> dict:

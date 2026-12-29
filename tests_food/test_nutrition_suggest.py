@@ -304,7 +304,10 @@ def _product(ingredients="Dates, Almonds, Sea Salt", gf=True, allergens=(), prom
     (False, _product("Corn, Natural Flavor (Milk)")),
     (False, _product("Rice, Barley Malt")),
     (False, _product(allergens=[("Milk and its derivates", "May contain")])),
-    (False, _product(allergens=[("Wheat and Their Derivatives", "Undeclared")])),
+    (True, _product(allergens=[("Wheat and Their Derivatives", "Undeclared")])),  # not intentionally included, in GS1's words
+    (True, _product(gf=False, allergens=[("Cereals and Their Derivatives", "Free from")])),
+    (False, _product(gf=False, allergens=[("Wheat and Their Derivatives", "Free from")])),  # barley isn't wheat
+    (False, _product(gf=False, allergens=[("Cereals and Their Derivatives", "Undeclared")])),
     (False, _product(allergens=[("Cereals and Their Derivatives", "Contains")])),
 ])
 def test_kroger_product_clears(ok, product):

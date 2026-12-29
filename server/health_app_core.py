@@ -289,7 +289,7 @@ def _coming(got: dict, today: str) -> dict:
 def _to_buy(got: dict) -> dict:
     return got if "error" in got else {
         "aisles": got["aisles"], "unplaced": got["unplaced"],
-        "items": [{k: i.get(k) for k in ("id", "name", "amount", "got", "spot")} for i in got["items"]]}
+        "items": [{k: i.get(k) for k in ("id", "name", "amount", "got", "spot", "store", "elsewhere")} for i in got["items"]]}
 
 
 def widget_screen(stat: Callable, food: Callable, now: datetime, asked: list[str], also: Iterable[str] = ()) -> dict:

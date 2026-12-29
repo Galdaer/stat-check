@@ -178,7 +178,7 @@ def test_from_the_list_to_the_list(svc):  # noqa: F811
 
 def test_their_own_search(svc):  # noqa: F811
     svc.kroger = Shop({"wonton wraps": [
-        thing(1, "Wonton Wraps", "12 oz", 3, "Bakery", "Wheat flour, water."), thing(2, "Rice Wraps", "12 oz", 4, "International", "Rice flour, water."),
+        thing(1, "Wonton Wraps", "12 oz", 3, "Bakery", "Wheat flour, water."), thing(2, "Rice Wraps", "12 oz", 4, "International", "Rice flour, water, spices."),
         thing(3, "Limes", "1 ct", .5), thing(4, "Shrimp Wraps", "12 oz", 5, "International", "Rice."), thing(5, "Gone Wraps", "12 oz", 1, "International", "Rice.", stock=pick.GONE)]})
     svc.set_food_settings({"diet": STRICT, "never_eat": ["shrimp"]})
     [item] = svc.add_shopping([{"name": "wrappers", "amount": "24 oz"}])["items"]

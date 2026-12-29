@@ -7,8 +7,9 @@ is the right kind of food; then their diet; then the lowest price for as much
 as the list needs. A bigger package only wins for food that keeps and that
 they buy often.
 
-"fits" means Kroger's lists clear it (nutrition_kroger.clears) or it is one
-plain food, such as limes. Anything else is "ask": it's offered with what to
+"fits" means Kroger's lists clear it (nutrition_kroger.clears), it is one plain
+food, such as limes, or every ingredient on its list is known to be fine, such
+as rice with added vitamins. Anything else is "ask": it's offered with what to
 check, and never chosen for them. Names and lists can't rule out
 cross-contact, so nothing here may say "safe".
 """
@@ -17,12 +18,13 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from nutrition_diet import at, ingredient, said
 from nutrition_home import LESS_SALT
-from nutrition_kroger import breaks, clears, for_the_list
+from nutrition_kroger import breaks, clears, for_the_list, says_gluten_free
 from nutrition_match import read, tokens
+from nutrition_suggest import never_match
 
 MOST = 20  # packages, as the cart allows
 SPARE, SPARE_CUT = 0.05, 0.2  # 16.5 oz of rice doesn't need a second bag, nor 3 lb of roast a second 2.8 lb one
@@ -146,12 +148,67 @@ def plain(product: dict, name: str, strict: list[str]) -> bool:
     return all(ingredient(t, "", strict)["verdict"] == "ok" for t in (name, listed or name, product.get("description") or ""))
 
 
-def check(product: dict, name: str, diet: Mapping[str, str]) -> Optional[list[str]]:
-    """What they'd have to check, [] when nothing is, None when it breaks a strict rule."""
+# What's added to food in small amounts, and the oils a "vegetable oil" is made of, by their full names.
+ADDED = re.compile("(?:" + "|".join((
+    r"(?:reduced )?iron", r"(?:ferric|ferrous) (?:phosphate|orthophosphate|sulfate|fumarate)", r"niacin(?:amide)?", r"thiamine?(?: (?:mono)?(?:nitrate|hydrochloride))?", "riboflavin",
+    "folic acid", "folate", r"(?:ascorbic|citric|lactic|malic|phosphoric|sorbic) acid", r"vitamin [a-e]\d{0,2}(?: palmitate)?", r"(?:mixed )?tocopherols", "zinc oxide",
+    "pyridoxine hydrochloride", "cyanocobalamin", r"calcium (?:carbonate|chloride|phosphate|sulfate)", r"potassium (?:chloride|sorbate|salt|iodate|iodide)", "dextrose", "iodized salt",
+    r"sodium (?:bicarbonate|benzoate|citrate|acid pyrophosphate|phosphates?|erythorbate|ascorbate|nitrite)", r"(?:xanthan|guar|gellan|locust bean|carob bean|acacia) gum", "pectin", "agar",
+    r"annatto(?: (?:color|extract))?", r"(?:high oleic |hydrogenated |expeller pressed )?(?:vegetable|soybean|soy bean|cottonseed|canola|rapeseed|palm|palm kernel|sunflower|safflower|corn)(?: oil)?(?: blend)?")) + ")", re.I)
+# Can be made from barley or wheat, or stand for a mix, without the list saying so.
+VAGUE = re.compile(r"\b(?:yeast|starch|dextrins?|flavou?rs?|flavou?rings?|seasonings?|spices?|enzymes?|cultures?|oats?|oatmeal|malt)\b", re.I)
+NAMED_STARCH = re.compile(r"\b(?:corn|potato|tapioca|rice|cassava|arrowroot|pea)\s+starch(?:es)?\b", re.I)
+# How a list is worded, not what's in it.
+WORDING = re.compile(r"^\s*ingredients?\s*:|\bcured\s+with\b|\((?:to|for)\s[^)]*\)|\bto\s+prevent\s+separation\b|\bcontains?\s+one\s+or\s+more\s+of(?:\s+the\s+following)?\b"
+                     r"|\b(?:contains?\s+)?(?:less\s+than\s+)?\d+(?:\.\d+)?\s*%(?:\s+or\s+less)?(?:\s+of(?:\s+the\s+following)?)?|\bless\s+than\s+(?=\d)", re.I)
+
+
+def known_list(product: dict, strict: list[str]) -> bool:
+    """Is every single thing on its ingredient list known to be fine?"""
+    text = WORDING.sub(" , ", (product.get("nutritionInformation") or [{}])[0].get("ingredientStatement") or "")
+    parts = [" ".join(x.split()).strip(" .*") for x in re.split(r"[,;:()\[\]{}&]|\band/or\b|\band\b|\bor\b|\.\s", text, flags=re.I)]
+    parts = [x for x in parts if x]
+    return bool(parts) and all(ADDED.fullmatch(x) or not VAGUE.search(NAMED_STARCH.sub(" ", x)) and ingredient(x, "", strict)["verdict"] == "ok" for x in parts)
+
+
+def note(product: dict, diet: Mapping[str, str]) -> Optional[str]:
+    """Said beside one that fits by its ingredients alone."""
+    if "gluten" not in at(diet, "strict") or says_gluten_free(product) or FRESH & set(product.get("categories") or []):
+        return None
+    return "No gluten in the ingredients, but it isn't labeled gluten-free, so traces are possible."
+
+
+def pet_check(product: dict, avoid: Iterable[str]) -> Optional[list[str]]:
+    """The same for a pet, which has its own foods to stay away from and none of theirs."""
+    avoid = list(avoid)
+    if not avoid:
+        return []
+    facts, bad = (product.get("nutritionInformation") or [{}])[0], [(a, never_match([a])) for a in avoid]
+    listed = " ".join((facts.get("ingredientStatement") or "").split())
+    held = " , ".join(a.get("name") or "" for a in product.get("allergens") or [] if (a.get("levelOfContainmentName") or "").casefold() in ("contains", "may contain"))
+    # One thing at a time: "chicken" and "meal" from two different things aren't chicken meal.
+    parts = [product.get("description") or "", *re.split(r"[,;()\[\]]", listed), *held.split(" , ")]
+    if any(hit(x) for x in parts if x.strip() for _, hit in bad):
+        return None
+    return [] if listed else [f"Kroger doesn't list its ingredients, so check the package for {' or '.join(avoid)}."]
+
+
+def card(product: dict, diet: Mapping[str, str], ask: list[str]) -> Optional[dict]:
+    """A product as a list of choices shows it, with what those are sorted and narrowed by."""
+    shown = for_the_list(product)
+    return shown and {**shown, "own_brand": bool(STORE_BRANDS.match(product.get("brand") or "")), "labeled": says_gluten_free(product),
+                      "note": None if ask else note(product, diet)}
+
+
+def check(product: dict, name: str, diet: Mapping[str, str], avoid: Optional[Iterable[str]] = None) -> Optional[list[str]]:
+    """What they'd have to check, [] when nothing is, None when it breaks a strict rule.
+    avoid: it's for a pet, and this is what the pet can't have."""
+    if avoid is not None:
+        return pet_check(product, avoid)
     strict = at(diet, "strict")
     if any(breaks(product, r) for r in strict):
         return None
-    if not strict or clears(product, diet) or plain(product, name, strict):
+    if not strict or clears(product, diet) or plain(product, name, strict) or known_list(product, strict):
         return []
     return [f"Kroger doesn't clearly say it has no {said(strict)}. Check the label."]
 
@@ -171,7 +228,7 @@ def _measure_of(row: dict) -> Optional[str]:
 
 
 def look(products: list[dict], q: str, amount: str, diet: Mapping[str, str], never: Callable[[str], bool],
-         weigh: Callable[[str], Optional[float]]) -> tuple[list[dict], int]:
+         weigh: Callable[[str], Optional[float]], avoid: Optional[Iterable[str]] = None) -> tuple[list[dict], int]:
     """What their own search found, in Kroger's order, each with what to check, and how many were left out
     for their diet or the foods they never eat. It's for them to choose, so it can be any kind of food."""
     want, out, left = need(amount, q, weigh), [], 0
@@ -180,16 +237,21 @@ def look(products: list[dict], q: str, amount: str, diet: Mapping[str, str], nev
         stock = ((p.get("items") or [{}])[0].get("inventory") or {}).get("stockLevel")
         if not shown or not shown["cost"] or stock == GONE:
             continue
-        ask = None if never(shown["name"]) else check(p, q, diet)
+        ask = None if never(shown["name"]) else check(p, q, diet, avoid)
         if ask is None:
             left += 1
             continue
-        out.append({"product": shown, "packages": min(packages(want, package(p), shown["by_weight"]) or 1, MOST), "check": ask})
+        out.append({"product": card(p, diet, ask), "packages": min(packages(want, package(p), shown["by_weight"]) or 1, MOST), "check": ask})
     return out, left
 
 
+def must(diet: Mapping[str, str], avoid: Optional[Iterable[str]]) -> set[str]:
+    """What a product was held to, to tell whether their OK still stands."""
+    return set(at(diet, "strict")) if avoid is None else {f"pet: {a.casefold()}" for a in avoid}
+
+
 def choose(line: dict, products: list[dict], diet: Mapping[str, str], never: Callable[[str], bool],
-           weigh: Callable[[str], Optional[float]], rules: Mapping[str, Any]) -> dict:
+           weigh: Callable[[str], Optional[float]], rules: Mapping[str, Any], avoid: Optional[Iterable[str]] = None) -> dict:
     """line: {"name", "amount", "usual": upc or None, "ok_for": the strict rules they
     picked that one under, "bought": times}.
     rules: {"bulk_percent", "bulk_extra", "store_brand"}.
@@ -202,12 +264,12 @@ def choose(line: dict, products: list[dict], diet: Mapping[str, str], never: Cal
         stock = ((p.get("items") or [{}])[0].get("inventory") or {}).get("stockLevel")
         if not shown or not shown["cost"] or stock == GONE or never(shown["name"]) or not (usual or p["productId"] in kind):
             continue
-        ask = check(p, line["name"], diet)
+        ask = check(p, line["name"], diet, avoid)
         if ask is None:
             continue
         n = packages(want, holds := package(p), shown["by_weight"])
-        rows.append({"product": shown, "holds": holds, "raw": p, "usual": usual, "sure": n is not None and n <= MOST, "low": stock == "LOW",
-                     "packages": min(n or 1, MOST), "check": [] if usual and set(at(diet, "strict")) <= set(line.get("ok_for") or []) else ask, "total": round(shown["cost"] * min(n or 1, MOST), 2)})
+        rows.append({"product": card(p, diet, ask), "holds": holds, "raw": p, "usual": usual, "sure": n is not None and n <= MOST, "low": stock == "LOW",
+                     "packages": min(n or 1, MOST), "check": [] if usual and must(diet, avoid) <= set(line.get("ok_for") or []) else ask, "total": round(shown["cost"] * min(n or 1, MOST), 2)})
     if not rows:
         return {"status": "none", "product": None, "packages": 1, "why": [], "check": [], "number": None, "others": []}
     order = {id(r): n for n, r in enumerate(rows)}
