@@ -60,6 +60,21 @@ HEART_VITALS_FIELD_AND_POSTURE = {
     "bp_pulse_standing": ("pulse", "standing"),
 }
 
+# Weight and what else a scale measures, from whichever source has it: metric ->
+# (field in BodyComposition, and what one of its units is in the metric's), or None
+# when only the FitDays scale gives it. FitDaysStats uses the metric's own name.
+# Must match COMPOSITION in food/nutrition_totals.py; tests_food checks.
+SCALE, COMPOSITION, TYPED_WEIGHTS = "FitDaysStats", "BodyComposition", "WeighIns"
+_LB_IN_GRAMS = 1 / 453.59237
+BODY_METRICS: dict[str, Optional[tuple[str, float]]] = {
+    "weight_lb": ("weight", _LB_IN_GRAMS), "bmi": ("bmi", 1), "body_fat_pct": ("bodyFat", 1), "body_water_pct": ("bodyWater", 1),
+    "muscle_mass_lb": ("muscleMass", _LB_IN_GRAMS), "bone_mass_lb": ("boneMass", _LB_IN_GRAMS), "visceral_fat": ("visceralFat", 1),
+    "bmr_kcal": ("bmr", 1), "skeletal_muscle_pct": None, "protein_pct": None, "muscle_rate_pct": None,
+}
+MEASUREMENT_BY_METRIC.update(dict.fromkeys(BODY_METRICS, TYPED_WEIGHTS))
+# Health Connect and connected devices (phone_health.DEVICE, wearables.DEVICE).
+CONNECTED = ("health-connect", "open-wearables")
+
 # VO2_Max and FitnessAge are written by garmin-fetch-data with a literal
 # 00:00:00Z timestamp representing "the summary value for this UTC date" -
 # not a real event time. Applying the local-timezone clause to these would
@@ -67,7 +82,9 @@ HEART_VITALS_FIELD_AND_POSTURE = {
 # in UTC. DailyStats and SleepSummary have real timestamps and DO need
 # local-day bucketing (GROUP BY time(1d) defaults to UTC and would
 # misattribute overnight data to the wrong calendar day).
-UTC_MIDNIGHT_MEASUREMENTS = {"VO2_Max", "FitnessAge", "LifestyleJournal"}
+# FitDaysStats has the scale's own local clock written as if it were UTC (scale.py),
+# so its UTC date is the day it was.
+UTC_MIDNIGHT_MEASUREMENTS = {"VO2_Max", "FitnessAge", "LifestyleJournal", "FitDaysStats"}
 
 # Expected data cadence per measurement, used for staleness/sparsity checks.
 # Garmin measurements sync automatically and should have near-daily
@@ -78,6 +95,7 @@ EXPECTED_CADENCE_DAYS = {
     "VO2_Max": 7,  # Garmin computes this roughly weekly, not daily
     "FitnessAge": 1,
     BP_MEASUREMENT: None,  # logged by hand: gaps are normal, no gap checks
+    TYPED_WEIGHTS: None,
 }
 
 # How many days old the latest point can be before flagging staleness.
@@ -87,6 +105,7 @@ STALENESS_THRESHOLD_DAYS = {
     "VO2_Max": 14,
     "FitnessAge": 2,
     BP_MEASUREMENT: 14,
+    TYPED_WEIGHTS: 14,
 }
 
 # Optional extension module, named by HEALTH_API_EXTENSION, for metrics
@@ -183,6 +202,25 @@ def classify_resting_hr_range(latest_value: float, historical_min: float) -> Opt
     return None
 
 
+def body_daily(metric: str, days: int, offset_days: int = 0) -> list[tuple[str, float]]:
+    """A day's weight, or something else a scale measures. The FitDays scale comes
+    first, and Health Connect or a connected device fills the days it has none.
+    A watch's own are only used without that scale: people type weights there too,
+    and two scales rarely agree. A weight typed into the app is averaged with the
+    day's other one, as the app does."""
+    got = dict(db.daily_mean(SCALE, metric, days, offset_days, "UTC"))
+    if BODY_METRICS[metric] is not None:
+        field, each = BODY_METRICS[metric]
+        has_scale = bool(got) or bool(db.series(SCALE, "weight_lb", limit=1))
+        for tags in ([{"Device": d} for d in CONNECTED] if has_scale else [None]):
+            for day, value in db.daily_mean(COMPOSITION, field, days, offset_days, LOCAL_TZ, tags):
+                got.setdefault(day, value * each)
+    if metric == "weight_lb":
+        for day, value in db.daily_mean(TYPED_WEIGHTS, "weight_lb", days, offset_days, LOCAL_TZ):
+            got[day] = (got[day] + value) / 2 if day in got else value
+    return sorted(got.items())
+
+
 def query_daily(
     metric: str,
     measurement: str,
@@ -198,7 +236,9 @@ def query_daily(
     bucket_tz = "UTC" if measurement in UTC_MIDNIGHT_MEASUREMENTS else LOCAL_TZ
     spec = METRIC_QUERIES.get(metric, {})
     tags = spec.get("tags")
-    if "ratio" in spec:
+    if metric in BODY_METRICS and not spec:  # an extension's own metric of that name wins
+        rows = body_daily(metric, days, offset_days)
+    elif "ratio" in spec:
         # Ratio of the two fields' daily means, for days that have both.
         numerator, denominator = spec["ratio"]
         top = dict(db.daily_mean(measurement, numerator, days, offset_days, bucket_tz, tags))

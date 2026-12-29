@@ -195,7 +195,7 @@ curl -X POST http://localhost:8011/health-weight-goal -H 'Content-Type: applicat
   -d '{"kind": "gain", "rate_pct_per_week": 0.25, "sex": "female", "birth_year": 1990, "height": 170, "strength_training": true}'
 ```
 
-It uses kilograms and centimeters, or pounds and inches with `"units": "imperial"`. Weigh-ins come from Garmin Connect if you have a scale there; otherwise send your own as `"weigh_ins": [{"date": "2026-12-20", "weight": 65.2}]`. Send complete days of eating as `"food_days": [{"date": "2026-12-20", "kcal": 2300}]` and, after about four weeks of both, your own results correct the estimate. The rules and studies are above.
+It uses kilograms and centimeters, or pounds and inches with `"units": "imperial"`. Weigh-ins come from your scale, watch or app if they are in Stat Check already; otherwise send your own as `"weigh_ins": [{"date": "2026-12-20", "weight": 65.2}]`. Send complete days of eating as `"food_days": [{"date": "2026-12-20", "kcal": 2300}]` and, after about four weeks of both, your own results correct the estimate. The rules and studies are above.
 
 It's for healthy adults. It won't set a goal to lose weight from or to an underweight BMI, and it isn't for pregnancy, eating disorders or any condition that changes what you should eat.
 

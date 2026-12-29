@@ -69,6 +69,10 @@ They show up as metrics such as `nutrition_sodium_mg` and
 (`HEALTH_API_EXTENSION`), merge in the
 three dictionaries from `api/food_metrics.py`.
 
+Weight is one too, as `weight_lb`, with `body_fat_pct`, `muscle_mass_lb` and the
+rest of what a scale measures. It comes from the scale, Health Connect, a connected
+device or weights typed into the app, whichever there is.
+
 ## One PostgreSQL for everything
 
 If garmin-grafana already keeps your watch data in PostgreSQL, the food

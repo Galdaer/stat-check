@@ -54,12 +54,18 @@ stamp = int(datetime(2026, 7, 17, 9, 15, tzinfo=timezone.utc).timestamp()) * 10*
 db.write_points("FitDaysStats", [(stamp, {}, {"weight_lb": 170.5, **{k: 20.5 for k in totals.BODY_FIELDS}})])
 out["scale"] = [[r["day"].isoformat(), r["time"], r["weight_lb"], r["body"]] for r in totals.scale_rows(date(2026, 7, 1))]
 
+totals.share_weights({day(9): 171.0, day(4): 169.0}, day(60), TZ)
+totals.share_weights({day(9): 171.0, day(3): 168.0}, day(60), TZ)
+db.write_points("BodyComposition", [(midnight[n] + 7 * 3600 * 10**9, {"Device": who}, {"weight": lb * totals.GRAMS_PER_LB})
+                                    for n, who, lb in ((2, "health-connect", 167.0), (1, "Garmin", 190.0))])
+
 from fastapi.testclient import TestClient  # noqa: E402
 
 import api  # noqa: E402
 
 client = TestClient(api.app)
 for path in ("/health-metric?metric=nutrition_sodium_mg&days=30", "/health-metric?metric=nutrition_caffeine_mg&days=30",
+             "/health-metric?metric=weight_lb&days=30",
              "/health-correlation?metric_a=nutrition_sodium_mg&metric_b=restingHeartRate&days=40"):
     r = client.get(path)
     out[path] = [r.status_code, r.json()]

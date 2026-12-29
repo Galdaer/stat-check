@@ -57,6 +57,17 @@ def delete_days(days: list[date], tz: str, measurement: str = MEASUREMENT) -> No
             db.delete_point(measurement, day_timestamp_ns(d, tz), {})
 
 
+TYPED_WEIGHTS = "WeighIns"
+
+
+def share_weights(typed: dict[date, float], since: date, tz: str) -> None:
+    """Weights typed into the app, a day each, for the analyses. Everything since
+    then is made to match, so one missed while the database was away catches up."""
+    kept = {t.astimezone(ZoneInfo(tz)).date(): float(r["weight_lb"]) for t, r in _since(TYPED_WEIGHTS, ["weight_lb"], since)}
+    delete_days([d for d in kept if d >= since and d not in typed], tz, TYPED_WEIGHTS)
+    write([(day_timestamp_ns(d, tz), {}, {"weight_lb": float(lb)}) for d, lb in typed.items() if kept.get(d) != float(lb)], TYPED_WEIGHTS)
+
+
 def _since(measurement: str, columns: list[str], since: date) -> list[tuple[datetime, dict]]:
     if not connected():
         return []

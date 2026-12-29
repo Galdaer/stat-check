@@ -152,7 +152,8 @@ class NutritionService:
                  wake: Optional[Callable[[], str]] = None, awake: Callable[[], bool] = lambda: False,
                  logo_key: Callable[[], str] = lambda: "",
                  checkin_write: Optional[Callable[[date, Optional[str]], None]] = None,
-                 sensor: Optional[Callable[[date], bool]] = None):
+                 sensor: Optional[Callable[[date], bool]] = None,
+                 weights_write: Optional[Callable[[dict[date, float], date], None]] = None):
         self.store = store
         self.fdc = fdc
         self.totals_write = totals_write
@@ -168,6 +169,7 @@ class NutritionService:
         self.announce = announce  # says a sentence through Butler; None = not set up
         self.logo_key = logo_key  # Logo.dev, or empty for the restaurants' own icons
         self.wake, self.awake = wake, awake  # starts a Claude run for a note from the app, and whether that's set up
+        self.weights_write = weights_write  # shares the weights typed in here with the analyses; None = not set up
         self.checkin_write = checkin_write  # copies a day's check-in beside the watch data, or takes it out; None = not set up
         self._relatives: Optional[Relatives] = None  # built the first time a food has a gap
         self._alike: dict[int, tuple[int, list[dict]]] = {}  # food -> (its gaps, the USDA foods like it)
@@ -928,6 +930,7 @@ class NutritionService:
     def warm_up(self) -> None:
         """Read the recipes before anyone asks, and what they have for today's
         quests, so the first page after a start isn't missing its hints."""
+        self._share_weights()
         try:
             self._originals()
         except Exception as e:  # noqa: BLE001 - Tandoor is optional
@@ -2610,12 +2613,24 @@ class NutritionService:
             if abs(weight_lb - last["lb"]) > (0.08 if abs((last["day"] - d).days) <= 60 else 0.2) * last["lb"]:
                 return {"saved": False, "question": f"{self._say_weight(weight_lb)}? You were {self._say_weight(last['lb'])} on "
                                                     f"{last['day']:%b} {last['day'].day}."}
-        return {"saved": True, "id": self.store.add_weigh_in(d, float(weight_lb), client_key),
-                "date": d.isoformat(), "weight_lb": weight_lb}
+        entry = self.store.add_weigh_in(d, float(weight_lb), client_key)
+        self._share_weights()
+        return {"saved": True, "id": entry, "date": d.isoformat(), "weight_lb": weight_lb}
+
+    def _share_weights(self) -> None:
+        """Typed weights, beside the watch data. Saving one never fails over this: the next one, or a restart, catches up."""
+        if self.weights_write is None:
+            return
+        since = today() - timedelta(days=730)
+        try:
+            self.weights_write(dict(goals.daily([(_as_date(r["day"]), float(r["weight_lb"])) for r in self.store.weigh_ins(since)])), since)
+        except Exception as e:  # noqa: BLE001
+            log.warning("typed weights not shared with the analyses: %s", type(e).__name__)
 
     def undo_weight(self, entry_id: int) -> dict:
         if not self.store.delete_weigh_in(int(entry_id)):
             raise Missing(f"No weight with id {entry_id}")
+        self._share_weights()
         return {"removed": int(entry_id)}
 
     # barcodes -----------------------------------------------------------

@@ -92,6 +92,18 @@ class TestService:
         with pytest.raises(LookupError):
             svc.undo_weight(a["id"])
 
+    def test_typed_weights_go_to_the_analyses_and_never_stop_a_save(self, svc):
+        told = []
+        svc.weights_write = lambda typed, since: told.append(typed)
+        a = svc.log_weight(160, ago(2).isoformat())
+        svc.undo_weight(a["id"])
+        assert told == [{ago(2): 160.0}, {}]
+
+        def broken(*_):
+            raise OSError
+        svc.weights_write = broken
+        assert svc.log_weight(160)["saved"]
+
     def test_odd_weights_are_asked_about(self, svc):
         got = svc.log_weight(185)
         assert not got["saved"] and got["question"] == "185 lb? You were 158 lb on Dec 20."

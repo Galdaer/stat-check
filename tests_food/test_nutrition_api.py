@@ -215,6 +215,22 @@ class TestDailyTotals:
         day_totals.delete_days([date(2026, 12, 21)], "UTC")
         assert day_totals.scale_rows(date(2026, 1, 1)) == [] == day_totals.burn_rows(date(2026, 1, 1), "UTC")
 
+    def test_typed_weights_are_made_to_match(self, monkeypatch):
+        wrote, gone = [], []
+        at = lambda d: day_totals.day_timestamp_ns(date(2026, 12, d), "America/Chicago")  # noqa: E731
+        monkeypatch.setattr(day_totals, "connected", lambda: True)
+        monkeypatch.setattr(day_totals.db, "select_rows", lambda *a, **k: [{"time_ns": at(1), "weight_lb": 150.0}, {"time_ns": at(2), "weight_lb": 151.0}])
+        monkeypatch.setattr(day_totals.db, "write_points", lambda m, points: wrote.append((m, points)))
+        monkeypatch.setattr(day_totals.db, "delete_point", lambda m, ns, tags: gone.append((m, ns)))
+        day_totals.share_weights({date(2026, 12, 1): 150.0, date(2026, 12, 3): 149}, date(2026, 1, 1), "America/Chicago")
+        assert wrote == [("WeighIns", [(at(3), {}, {"weight_lb": 149.0})])] and gone == [("WeighIns", at(2))]
+
+    def test_stat_check_knows_the_same_body_measurements(self):
+        text = (REPO_ROOT / "api/statcheck/data.py").read_text()
+        for metric, column in {"weight_lb": "weight", **day_totals.COMPOSITION}.items():
+            assert f'"{metric}": ("{column}", ' in text, metric
+        assert f'"{day_totals.TYPED_WEIGHTS}"' in text and all(f'"{d}"' in text for d in day_totals.CONNECTED)
+
     def test_stat_check_knows_every_nutrient(self):
         import food_metrics
 

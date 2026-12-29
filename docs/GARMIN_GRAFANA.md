@@ -89,7 +89,7 @@ The example compose file publishes the API on `127.0.0.1` only. If anything else
 
 ## Custom metrics
 
-If you write other measurements to the same database (a smart scale, say), you can make them queryable like the built-in metrics. Put a Python module on the API's path and name it in `HEALTH_API_EXTENSION`:
+Weight and body composition are built in, as `weight_lb`, `body_fat_pct` and others. If you write other measurements to the same database, you can make them queryable like the built-in metrics. Put a Python module on the API's path and name it in `HEALTH_API_EXTENSION`:
 
 ```python
 # my_metrics.py

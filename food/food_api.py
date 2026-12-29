@@ -185,6 +185,7 @@ _service = NutritionService(
     burned=lambda since: day_totals.burn_rows(since, LOCAL_TZ),
     announce=butler if HA_URL and HA_TOKEN and HA_SAY_SCRIPT else None,
     wake=_wake_claude, awake=lambda: _keys.ready("claude"), logo_key=lambda: _keys.get("logos")["key"], checkin_write=_copy_checkin,
+    weights_write=lambda typed, since: day_totals.share_weights(typed, since, LOCAL_TZ),
     sensor=day_totals.has_glucose,
 )
 if os.environ.get("KROGER_CART_URL") and os.environ.get("KROGER_CART_KEY"):

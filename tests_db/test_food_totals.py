@@ -37,5 +37,7 @@ def test_both_databases_agree():
     assert sodium[days["again"]] == 900 and not set(days["taken out"]) & set(sodium) and len(sodium) == 38
     assert postgres["before anything"] == [[], []] and postgres["check-in"] == [[3, None]]
     assert len(postgres["burned"]) >= 30 and postgres["scale"][0][:3] == ["2026-07-17", "09:15", 170.5]
+    weights = postgres["/health-metric?metric=weight_lb&days=30"][1]["points"]
+    assert [p["value"] for p in weights] == [171, 168, 167]  # typed, typed, a phone; the scale's is older and the watch's left out
     asked = {k: v for k, v in postgres.items() if k.startswith("/")}
-    assert len(asked) == 3 and all(v[0] == 200 for v in asked.values()), asked
+    assert len(asked) == 4 and all(v[0] == 200 for v in asked.values()), asked

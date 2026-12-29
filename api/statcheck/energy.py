@@ -131,10 +131,8 @@ class WeightGoalResponse(BaseModel):
     interpretation: str
 
 
-def _garmin_weigh_ins() -> list[tuple[date, float]]:
-    """garmin-grafana stores weigh-ins from Garmin Connect in grams."""
-    points = db.daily_mean("BodyComposition", "weight", 400, 0, data.LOCAL_TZ)
-    return [(date.fromisoformat(day), grams / 1000 / weight_goal.KG) for day, grams in points if grams]
+def _weigh_ins() -> list[tuple[date, float]]:
+    return [(date.fromisoformat(day), lb) for day, lb in data.body_daily("weight_lb", 400) if lb]
 
 
 def _goal_words(plan: dict) -> str:
@@ -176,7 +174,7 @@ def post_health_weight_goal(req: WeightGoalRequest):
         "height_in": req.height / inch, "activity": req.activity, "trains": req.strength_training,
         "target_lb": None if req.target_weight is None else req.target_weight / lb,
     }
-    given = _garmin_weigh_ins() if req.weigh_ins is None else [(w.date, w.weight / lb) for w in req.weigh_ins]
+    given = _weigh_ins() if req.weigh_ins is None else [(w.date, w.weight / lb) for w in req.weigh_ins]
     if any(not 50 <= w <= 1000 for _, w in given):
         raise HTTPException(status_code=422, detail="A weigh-in is too low or too high to be right. Check `units`.")
     if req.resting_kcal is not None and not 700 <= req.resting_kcal <= 4000:
