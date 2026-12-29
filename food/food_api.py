@@ -139,6 +139,10 @@ class LiveKroger:
         k = self._now()
         return k.found(wanted) if k else {}
 
+    def numbered(self, upcs: list[str]) -> list[dict]:
+        k = self._now()
+        return k.numbered(upcs) if k else []
+
 
 def _tandoor_now() -> Any:
     """Tandoor once it's connected, and the built-in recipe book until then."""

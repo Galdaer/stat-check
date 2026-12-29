@@ -1,5 +1,7 @@
 """Finding the Kroger product a receipt's short name stands for. All made up."""
+import re
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 from test_nutrition_api import svc  # noqa: F401
@@ -74,3 +76,11 @@ def test_a_receipts_lines(svc, monkeypatch):  # noqa: F811
 def test_without_kroger(svc):  # noqa: F811
     with pytest.raises(nutrition_service.NotReady):
         svc.receipt_products([{"name": "KRO CHEESE"}])
+
+
+def test_the_live_kroger_has_all_that_is_asked_of_it():
+    """The other tests use a stand-in, so a name missing from the real one shows only here."""
+    food = Path(nutrition_service.__file__).parent
+    asked = set(re.findall(r"self\.kroger\.(\w+)", (food / "nutrition_service.py").read_text()))
+    live = (food / "food_api.py").read_text().split("class LiveKroger:")[1].split("\n\n\n")[0]
+    assert "numbered" in asked and asked <= set(re.findall(r"def (\w+)\(", live))
