@@ -2718,6 +2718,32 @@ class NutritionService:
         return {"food_id": food_id, "name": food["description"], "serving": serving, "per_serving": per,
                 "liquid": is_liquid(food["description"], serving["description"])}
 
+    def change_intake(self, entry_id: int, amount: float, confirmed: bool = False) -> dict:
+        """Correct how much was eaten: portions of something cooked, or grams of
+        a food. The entry stays the same one, so a planned meal it was logged
+        for still counts as eaten, and leftovers go up or down with it."""
+        row, amount = self.store.get_intake(int(entry_id)), float(amount)
+        if row is None:
+            raise Missing(f"No active log entry with id {entry_id}")
+        if not 0 < amount <= 20000 or (row["batch_id"] is not None and amount > 100):
+            raise Wrong("that amount can't be right")
+        if not confirmed:
+            if row["batch_id"] is not None:
+                batch = self.store.get_batch(int(row["batch_id"]))
+                # What this entry took is there to eat again.
+                left = batch["portions"] - batch["portions_logged"] + float(row["portions"])
+                asked = self._odd(("recipe", int(batch["recipe_id"])), batch["recipe_name"], "portions", amount,
+                                  self.batch_portion(batch).scaled(amount), left)
+            else:
+                asked = self._question(food_id=int(row["food_id"]), grams=amount)
+            if asked:
+                return {"changed": False, "question": asked}
+        if self.store.change_intake(int(entry_id), amount) is None:
+            raise Missing(f"No active log entry with id {entry_id}")
+        day = _as_date(row["eaten_on"])
+        return {"changed": True, "entry_id": int(entry_id), "eaten_on": day.isoformat(),
+                "influx_written": self.sync_days([day])}
+
     def undo_intake(self, entry_id: int) -> dict:
         row = self.store.delete_intake(int(entry_id))
         if row is None:
@@ -2746,6 +2772,7 @@ class NutritionService:
                 batch, per_portion = batch_cache[bid]
                 t = per_portion.scaled(float(r["portions"]))
                 label = f"{r['portions']:g} portion(s) of {batch['recipe_name']} (batch {bid})"
+                drink = False
             else:
                 fid = int(r["food_id"])
                 food = foods.get(fid, {"nutrients": {}, "description": "?"})
@@ -2754,11 +2781,12 @@ class NutritionService:
                                          table)[fid]
                 t = food_totals(nutrients, float(r["grams"]))
                 label = f"{float(r['grams']):g} g {food['description']}"
+                drink = is_liquid(food["description"], " ".join(p.get("description") or "" for p in food.get("portions") or []))
             totals.setdefault(day, Totals()).add(t)
             entries.setdefault(day, []).append({
                 "entry_id": r["id"], "meal": r.get("meal"), "what": label,
                 "kcal": round(t.amounts.get("energy_kcal", 0.0)),
-                "amounts": {k: round(v, 3) for k, v in t.amounts.items()},
+                "amounts": {k: round(v, 3) for k, v in t.amounts.items()}, "liquid": drink,
             })
         return totals, entries
 
@@ -2843,7 +2871,7 @@ class NutritionService:
         totals, entries = self._day_totals(d, d)
         if not by_food:
             for e in entries.get(d, []):
-                del e["amounts"]
+                del e["amounts"], e["liquid"]
         taken = self._taken(d, d).get(d, [])
         t, ref = totals.get(d, Totals()), self._reference()
         return {

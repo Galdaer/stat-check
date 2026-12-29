@@ -132,6 +132,12 @@ def food_amount(what: str) -> str:
     return f"{m[1]} portion" + ("" if float(m[1]) == 1 else "s")
 
 
+def food_measure(what: str) -> dict:
+    """The same amount as a number, so it can be shown in their units and changed."""
+    m = re.match(r"^([\d.]+) (portion\(s\) of|g) ", what)
+    return {} if not m else {"grams" if m[2] == "g" else "portions": float(m[1])}
+
+
 def known(nutrient: dict, day: dict) -> float:
     """How much of the day's food says how much of this it has, by calories: what they
     logged and the planned meals still to come. With nothing logged, nothing is missing."""
@@ -154,7 +160,8 @@ def food_day(food: Callable, day: str) -> dict:
             "supplements": raw.get("supplements", []), "planned": raw.get("planned"),
             "entries": [{"id": e.get("entry_id"), "meal": e.get("meal") or "other", "name": tidy_food(e["what"]),
                          "amount": food_amount(e["what"]), "kcal": e["kcal"],
-                         "amounts": e.get("amounts", {})} for e in raw["entries"]]}
+                         "amounts": e.get("amounts", {}), "liquid": e.get("liquid", False),
+                         **food_measure(e["what"])} for e in raw["entries"]]}
 
 
 def targets(stat: Callable, food: Callable, today: str) -> dict:

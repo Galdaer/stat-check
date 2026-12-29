@@ -1390,6 +1390,18 @@ def save_barcode(code: str, body: BarcodeIn) -> dict:
                body.serving_grams, body.nutrients_per_serving)
 
 
+class AmountIn(BaseModel):
+    amount: float = Field(gt=0, le=20000)
+    confirmed: bool = False
+
+
+@app.patch("/api/intake/{entry_id}")
+def change_intake(entry_id: int, body: AmountIn) -> dict:
+    """Portions of something cooked, or grams. {"changed": false, "question"}
+    means it looks wrong and nothing changed; send it again with confirmed=true."""
+    return run(get_service().change_intake, entry_id, body.amount, body.confirmed)
+
+
 @app.delete("/api/intake/{entry_id}")
 def undo_intake(entry_id: int) -> dict:
     return run(get_service().undo_intake, entry_id)

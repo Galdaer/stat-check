@@ -662,6 +662,18 @@ class PostgresStore:
             (entry_id,),
         )
 
+    def get_intake(self, entry_id: int) -> Optional[dict]:
+        return self._one("SELECT * FROM intake_log WHERE id = %s AND deleted_at IS NULL", (entry_id,))
+
+    def change_intake(self, entry_id: int, amount: float) -> Optional[dict]:
+        """Portions of something cooked, or grams of a food."""
+        return self._one(
+            """UPDATE intake_log SET portions = CASE WHEN batch_id IS NULL THEN NULL ELSE %s END,
+                      grams = CASE WHEN food_id IS NULL THEN NULL ELSE %s END
+                WHERE id = %s AND deleted_at IS NULL RETURNING *""",
+            (amount, amount, entry_id),
+        )
+
     def intake_between(self, start: date, end: date) -> list[dict]:
         return self._all(
             """SELECT * FROM intake_log

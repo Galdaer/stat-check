@@ -381,6 +381,16 @@ def eaten(body: EatenIn) -> dict:
     return change(food, "POST", "/api/intake/items", None, body.model_dump(exclude_none=True))
 
 
+class AteIn(BaseModel):
+    amount: float = Field(gt=0, le=20000)  # portions of something cooked, or grams
+    confirmed: bool = False
+
+
+@app.patch("/api/eaten/{entry_id}")
+def ate_instead(entry_id: int, body: AteIn) -> dict:
+    return change(food, "PATCH", f"/api/intake/{entry_id}", None, body.model_dump())
+
+
 @app.delete("/api/eaten/{entry_id}")
 def not_eaten(entry_id: int) -> dict:
     return change(food, "DELETE", f"/api/intake/{entry_id}", None, None)

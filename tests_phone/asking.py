@@ -89,6 +89,14 @@ ask("GET", f"foods/{milk}/label")
 ask("PUT", f"foods/{milk}/label", {"name": "Oat milk", "serving_description": "1 cup", "serving_grams": 240, "nutrients_per_serving": {"energy_kcal": 70, "carbs_g": 3}})
 ask("GET", "barcode/0051500255162")
 ask("GET", "foods/-99999/label")
+on = ask("GET", "food")["today"]
+had = ask("POST", "eaten", {"key": key(3), "items": [{"food_id": milk, "grams": 240}], "eaten_on": on, "meal": "drink", "confirmed": True})["entry_ids"][0]
+assert ask("PATCH", f"eaten/{had}", {"amount": 120.5, "confirmed": True})["changed"]
+ask("PATCH", f"eaten/{had}", {"amount": 0})
+mine = [e for e in ask("GET", "food")["days"][-1]["entries"] if e["id"] == had]
+assert [(e["grams"], e["liquid"]) for e in mine] == [(120.5, True)]
+ask("DELETE", f"eaten/{had}")
+ask("PATCH", f"eaten/{had}", {"amount": 5, "confirmed": True})  # gone
 pots = ask("GET", "leftovers")["batches"]
 assert pots, "the made-up food has leftovers"
 pot = pots[0]["batch_id"]

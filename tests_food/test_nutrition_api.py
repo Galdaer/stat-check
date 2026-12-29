@@ -646,6 +646,15 @@ class MemoryStore:
         row["deleted"] = True
         return row
 
+    def get_intake(self, eid):
+        row = self.log.get(eid)
+        return None if row is None or row["deleted"] else dict(row)
+
+    def change_intake(self, eid, amount):
+        row = self.log[eid]
+        row["portions" if row["batch_id"] else "grams"] = amount
+        return row
+
     def intake_between(self, start, end):
         return [e for e in self.log.values() if not e["deleted"] and start <= e["eaten_on"] <= end]
 
@@ -907,6 +916,31 @@ class TestServiceFlow:
         self._butter_chicken(svc)
         svc.get_food(1001)
         assert sorted(svc.fdc.fetched) == [1001, 1002, 1004, 1005]
+
+    def test_changing_how_much_was_eaten(self, svc):
+        batch = self._butter_chicken(svc)
+        e1 = svc.log_intake("2026-12-20", "dinner", batch_id=batch["batch_id"], portions=2)["entry_id"]
+        was = svc.get_day("2026-12-20", by_food=True)["entries"][0]["kcal"]
+        assert svc.change_intake(e1, 1)["changed"] is True
+        assert svc.list_batches()[0]["portions_left"] == 5
+        now = svc.get_day("2026-12-20", by_food=True)["entries"]
+        assert [e["entry_id"] for e in now] == [e1] and now[0]["kcal"] == pytest.approx(was / 2, abs=1)
+        assert "liquid" not in svc.get_day("2026-12-20")["entries"][0]
+        # All six are there to have, counting the one already logged; a seventh isn't.
+        assert svc.change_intake(e1, 7)["changed"] is False
+        assert svc.list_batches()[0]["portions_left"] == 5
+        e2 = svc.log_intake("2026-12-21", food_id=1001, grams=94)["entry_id"]
+        assert svc.change_intake(e2, 9000)["changed"] is False
+        assert svc.change_intake(e2, 120)["eaten_on"] == "2026-12-21"
+        assert svc.store.log[e2]["grams"] == 120
+        for wrong in (0, -1, 30000):
+            with pytest.raises(ValueError):
+                svc.change_intake(e2, wrong)
+        with pytest.raises(ValueError):
+            svc.change_intake(e1, 101, confirmed=True)
+        svc.undo_intake(e2)
+        with pytest.raises(LookupError):
+            svc.change_intake(e2, 50)
 
     def test_log_undo_and_portions_left(self, svc):
         batch = self._butter_chicken(svc)

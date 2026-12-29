@@ -405,6 +405,8 @@ class TestLoggingFood:
                "entries": [{"entry_id": 7, "meal": "lunch", "what": "79 g Rice", "kcal": 103, "amounts": {}}]}
         got = core.food_day(lambda *a: raw, "2026-12-20")
         assert (got["finished"], got["counts"], got["entries"][0]["id"]) == (None, False, 7)
+        assert (got["entries"][0]["grams"], got["entries"][0]["liquid"]) == (79, False)
+        assert core.food_measure("1.5 portion(s) of Chili (batch 2)") == {"portions": 1.5}
 
     def test_usda_shorthand_is_put_in_words(self):
         raw = {"description": "Blueberries, raw", "per_100g": {"energy_kcal": {"amount": 57}},
