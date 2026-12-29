@@ -74,16 +74,22 @@ def has_glucose(since: date) -> bool:
 COMPOSITION = {"body_fat_pct": "bodyFat", "body_water_pct": "bodyWater", "muscle_mass_lb": "muscleMass", "bone_mass_lb": "boneMass",
                "bmi": "bmi", "visceral_fat": "visceralFat", "bmr_kcal": "bmr"}
 GRAMS_PER_LB = 453.59237
+CONNECTED = {"health-connect", "open-wearables"}  # phone_health.DEVICE and wearables.DEVICE
 
 
 def weigh_ins(since: date, tz: str) -> list[dict]:
-    """The FitDays scale's readings, or without that scale, whatever else has weighed them."""
-    return scale_rows(since) or composition_rows(since, tz)
+    """The FitDays scale's readings, and whatever Health Connect or a connected device has for days without one.
+    Garmin's are only used without that scale: people type weights there too, and two scales rarely agree."""
+    scale, other = scale_rows(since), composition_rows(since, tz)
+    if not scale:
+        return other
+    days = {r["day"] for r in scale}
+    return sorted([*scale, *(r for r in other if r["day"] not in days and r.get("device") in CONNECTED)], key=lambda r: (r["day"], r["time"]))
 
 
 def composition_rows(since: date, tz: str) -> list[dict]:
     """As scale_rows, from the table a watch's app, Health Connect and the rest write to."""
-    rows = {t: {"weight_lb": float(r["weight"]) / GRAMS_PER_LB} for t, r in _since("BodyComposition", ["weight"], since) if r["weight"]}
+    rows = {t: {"weight_lb": float(r["weight"]) / GRAMS_PER_LB, "device": r.get("Device")} for t, r in _since("BodyComposition", ["weight", "Device"], since) if r["weight"]}
     if not rows:
         return []
     # One by one: on PostgreSQL, naming a column that doesn't exist yet empties the whole answer.
@@ -91,7 +97,7 @@ def composition_rows(since: date, tz: str) -> list[dict]:
         for t, r in _since("BodyComposition", [column], since):
             if t in rows and r[column] is not None:
                 rows[t][key] = float(r[column]) / (GRAMS_PER_LB if key.endswith("_lb") else 1)
-    return [{"day": at.date(), "time": f"{at:%H:%M}", "weight_lb": round(r["weight_lb"], 2), "bmi": r.get("bmi"),
+    return [{"day": at.date(), "time": f"{at:%H:%M}", "weight_lb": round(r["weight_lb"], 2), "bmi": r.get("bmi"), "device": r["device"],
              "body": {k: round(r[k], 1) if k in r else None for k in BODY_FIELDS}}
             for t, r in sorted(rows.items()) for at in [t.astimezone(ZoneInfo(tz))]]
 
@@ -101,9 +107,16 @@ def scale_rows(since: date) -> list[dict]:
     "weight_lb", "bmi", "body"}], where body is what else it measured. Its
     pipeline stores the scale's own local clock as UTC, so the UTC date is
     the local day."""
-    return [{"day": t.date(), "time": f"{t:%H:%M}", "weight_lb": float(r["weight_lb"]), "bmi": body.get("bmi"), "body": body}
-            for t, r in _since("FitDaysStats", ["weight_lb", *BODY_FIELDS], since) if r["weight_lb"] is not None
-            for body in [{k: r.get(k) for k in BODY_FIELDS}]]
+    rows = {t: {"weight_lb": float(r["weight_lb"])} for t, r in _since("FitDaysStats", ["weight_lb"], since) if r["weight_lb"] is not None}
+    if not rows:
+        return []
+    # One by one, as above: heart rate is only there when the scale took it, so that column may not exist.
+    for key in BODY_FIELDS:
+        for t, r in _since("FitDaysStats", [key], since):
+            if t in rows:
+                rows[t][key] = r[key]
+    return [{"day": t.date(), "time": f"{t:%H:%M}", "weight_lb": r["weight_lb"], "bmi": r.get("bmi"), "body": {k: r.get(k) for k in BODY_FIELDS}}
+            for t, r in sorted(rows.items())]
 
 
 def burn_rows(since: date, tz: str) -> list[dict]:

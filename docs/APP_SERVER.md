@@ -69,6 +69,10 @@ from your phone. In order of preference:
   code.
 - A name passed on by a reverse proxy (`Remote-User`) is ignored. Only the login
   counts.
+- `POST /api/scale` saves weigh-ins an app has read from a scale's own app
+  (FitDays), and `POST /api/scale/export` reads the file FitDays exports without
+  saving it. The same weigh-in sent twice fills in what was missing and never
+  changes a number. See [`scale.py`](../scale.py).
 - `/settings` in a browser changes the same things as an app's Settings, plus the
   time zone. It asks for the password, and the second step if that is on, and
   signs you out after an hour.

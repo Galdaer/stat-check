@@ -7,6 +7,7 @@
 !garmin_key.py
 !ultrahuman.py
 !phone_health.py
+!scale.py
 !collector.py
 !backup.py
 !demo/generate_demo_data.py

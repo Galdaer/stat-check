@@ -157,7 +157,7 @@ def test_scale_rows_keep_the_scales_own_clock(monkeypatch):
 def test_without_that_scale_the_shared_weight_table_is_used(monkeypatch):
     monkeypatch.setenv("INFLUXDB_URL", "http://influx")
     at = int(datetime.fromisoformat("2026-12-21T03:30:00+00:00").timestamp()) * 10**9
-    row = {"weight": 80000.0, "bodyFat": 20.0, "muscleMass": 60800.0, "bmr": 1700.0}
+    row = {"Device": "health-connect", "weight": 80000.0, "bodyFat": 20.0, "muscleMass": 60800.0, "bmr": 1700.0}
 
     def rows(measurement, columns, **_k):  # a column nobody has written yet empties the answer, as on PostgreSQL
         return [{"time_ns": at, **{c: row[c] for c in columns}}] if measurement == "BodyComposition" and set(columns) <= set(row) else []
@@ -166,6 +166,14 @@ def test_without_that_scale_the_shared_weight_table_is_used(monkeypatch):
     assert (got["day"], got["time"], got["weight_lb"], got["bmi"]) == (date(2026, 12, 20), "22:30", 176.37, None)
     assert {k: v for k, v in got["body"].items() if v is not None} == {"body_fat_pct": 20.0, "muscle_mass_lb": 134.0, "bmr_kcal": 1700.0}
     assert [p["key"] for p in nutrition_body.body([got])["parts"]] == ["body_fat_pct", "muscle_mass_lb", "bmr_kcal"]
+
+
+def test_another_source_fills_the_days_the_scale_has_none(monkeypatch):
+    day = date(2026, 7, 1)
+    monkeypatch.setattr(nutrition_totals, "scale_rows", lambda _s: [{"day": day, "time": "08:00", "weight_lb": 150.0}])
+    monkeypatch.setattr(nutrition_totals, "composition_rows", lambda _s, _tz: [{"day": day, "time": "09:00", "weight_lb": 151.0, "device": "health-connect"},
+        {"day": date(2026, 6, 30), "time": "09:00", "weight_lb": 152.0, "device": "health-connect"}, {"day": date(2026, 6, 29), "time": "09:00", "weight_lb": 153.0, "device": "Some Garmin"}])
+    assert [(r["day"].day, r["weight_lb"]) for r in nutrition_totals.weigh_ins(day, "UTC")] == [(30, 152.0), (1, 150.0)]
 
 
 def reading(day, lb, fat, muscle):

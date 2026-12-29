@@ -6,6 +6,7 @@ keys, so a phone never sees them. See docs/APP_SERVER.md.
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import re
@@ -24,6 +25,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 import health_app_core as core
 import report as reports
 import phone_health
+import scale
 from accounts import Accounts, Refused, Unavailable, new_secret
 from garmin_link import GarminLink
 from health_app_guard import Guard
@@ -1060,7 +1062,7 @@ def phone(fn, *args):
         raise HTTPException(409, "Your server is showing made-up data. Stop that first.")
     try:
         return fn(*args)
-    except phone_health.Refused as e:
+    except (phone_health.Refused, scale.Refused) as e:
         raise HTTPException(409, e.said) from None
     except OSError:
         raise HTTPException(500, "Your server has nowhere to keep that. Give it a data volume.") from None
@@ -1083,6 +1085,32 @@ class OnIn(BaseModel):
 def turn_phone_health(body: OnIn) -> dict:
     phone(phone_health.turn, body.on)
     return phone_health_state()
+
+
+class ExportIn(BaseModel):
+    """The file FitDays exports, in base64."""
+    model_config = ConfigDict(extra="forbid")
+    file: str = Field(min_length=100, max_length=14_000_000)
+
+
+@app.post("/api/scale/export")
+def read_scale_export(body: ExportIn) -> dict:
+    """What's in it. Nothing is saved until they say so."""
+    try:
+        data = base64.b64decode(body.file, validate=True)
+    except ValueError:
+        raise HTTPException(422, scale.NOT_ONE) from None
+    return {"rows": phone(scale.read_export, data)}
+
+
+@app.post("/api/scale")
+def save_weigh_ins(body: scale.WeighInsIn) -> dict:
+    got = phone(scale.save, body, now())
+    try:  # or they'd show up to half a minute later
+        food("POST", "/api/readings/again", None, None)
+    except core.Upstream as e:
+        logger.warning("the food service wasn't told of a weigh-in (%s)", type(e).__name__)
+    return got
 
 
 @app.post("/api/phone-health")

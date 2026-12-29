@@ -271,6 +271,13 @@ def ready() -> dict:
     return {"database": run(_store.ping)}
 
 
+@app.post("/api/readings/again")
+def readings_again() -> dict:
+    """New weigh-ins are in, so they're read again."""
+    get_service().forget_readings()
+    return {}
+
+
 @app.get("/api/foods/search")
 def search_foods(q: str, limit: int = Query(10, ge=1, le=50)) -> dict:
     return run(get_service().search_foods, q, None, limit)

@@ -126,6 +126,21 @@ print(json.dumps({'sent': sent['body'], 'before': '154.' in before, 'after': '15
     assert got == {"sent": {"stored": 1}, "before": False, "after": True}
 
 
+def test_a_weigh_in_from_a_scales_app_is_saved_once_beside_other_weights(tmp_path):
+    got = inside(tmp_path, """
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+now = datetime.now(ZoneInfo('America/Chicago')); today = now.date().isoformat(); before = (now - timedelta(days=1))
+ask('PUT', 'phone-health', {'on': True})
+ask('POST', 'phone-health', {'first': before.date().isoformat(), 'last': today, 'weight': [[int(before.timestamp()) - 3600, 70.0]]})
+row = {'date': today + 'T00:05', 'weight_lb': 150.2, 'body_fat_pct': 20.1, 'muscle_mass_lb': 114.0}  # no heart rate, so that column is never made
+first = ask('POST', 'scale', {'rows': [row]}); page = json.dumps(ask('GET', 'goal')['body'])
+print(json.dumps({'first': first['body'], 'again': ask('POST', 'scale', {'rows': [row]})['body'], 'both': ['150.2' in page, '154.' in page], 'fat': '20.1' in page,
+    'bad': ask('POST', 'scale', {'rows': [{**row, 'weight_lb': 5}]})['status'], 'file': ask('POST', 'scale/export', {'file': 'YWJj' * 40})['body']}))""")
+    assert got == {"first": {"added": 1, "filled": 0, "same": 0}, "again": {"added": 0, "filled": 0, "same": 1}, "both": [True, True], "fat": True, "bad": 422,
+                   "file": {"detail": "That isn't an export of weigh-ins from FitDays."}}
+
+
 def test_a_bad_backup_changes_nothing_and_says_so(tmp_path):
     first = inside(tmp_path, """
 import os
