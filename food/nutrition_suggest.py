@@ -175,7 +175,7 @@ def value(amounts: dict[str, float], short: Gaps) -> tuple[float, list[str]]:
     daily = short.daily
     fills = {k: min(amounts.get(k, 0.0), need) / daily[k] for k, need in short.items()}
     best = sorted((k for k in fills if fills[k] >= WORTH_SAYING), key=lambda k: -fills[k])[:2]
-    why = [f"{_amount(amounts[k], NUTRIENT_UNITS[k].replace('ug', 'µg'))} "
+    why = [f"{_amount(amounts[k], NUTRIENT_UNITS[k].replace('ug', 'mcg'))} "
            f"{_label(k)}, {100 * amounts[k] / daily[k]:.0f}% of a day" for k in best]
     # Calories count too, so a real meal outranks a rice cake.
     worth = KCAL_WORTH.get(short.goal or "", 0.5)
@@ -225,7 +225,7 @@ def card(key: str, title: str, amounts: Optional[dict[str, float]], short: Gaps,
 def still_short(short: Gaps) -> list[dict]:
     """The gaps left after everything planned, largest share of a day first."""
     share = {k: need / short.daily[k] for k, need in short.items()}
-    return [{"key": k, "label": _label(k), "short": _amount(short[k], NUTRIENT_UNITS[k].replace("ug", "µg"))}
+    return [{"key": k, "label": _label(k), "short": _amount(short[k], NUTRIENT_UNITS[k].replace("ug", "mcg"))}
             for k in sorted(share, key=lambda k: -share[k]) if share[k] >= WORTH_SAYING][:4]
 
 
