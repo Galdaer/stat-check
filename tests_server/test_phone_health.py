@@ -115,6 +115,26 @@ def test_ninety_days_then_the_last_few(home):
     assert w.step(DAY, TZ) is False
 
 
+def test_an_empty_first_read_is_not_the_history(home, monkeypatch):
+    p.turn(True)
+    monkeypatch.setattr(w, "store", lambda *a: 0)
+    p.take(sent(), TZ, NOW)
+    assert p.state(DAY)["from"] == "2025-12-10"  # their watch's app had nothing there yet
+    monkeypatch.setattr(w, "store", lambda *a: 5)
+    p.take(sent(), TZ, NOW)
+    assert p.state(DAY)["from"] == "2026-03-08"
+
+
+def test_all_of_it_is_read_again_each_week(home):
+    p.turn(True)
+    p.take(sent(), TZ, NOW)
+    assert p.state(DAY + timedelta(days=6))["from"] == "2026-03-09" and p.state(DAY + timedelta(days=7))["from"] == "2025-12-17"
+    now = dict(kept.read()["wearables_now"])
+    del now["whole"]
+    kept.change(wearables_now=now)  # turned on before this was kept
+    assert p.state(DAY)["from"] == "2025-12-10"
+
+
 def test_only_while_it_is_on_and_only_recent_days(home):
     with pytest.raises(p.Refused, match="turned off"):
         p.take(sent(), TZ, NOW)

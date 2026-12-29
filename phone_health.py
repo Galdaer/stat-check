@@ -20,6 +20,7 @@ from wearables import STAGES, Points, _ns
 
 DEVICE = "health-connect"  # the Device tag on everything written here
 FIRST, AGAIN, REVISED, MOST = 90, 2, 7, 15  # days: at first, each time, once a day, and in one go
+WHOLE_EVERY = 7  # days between looks through all of it
 
 Moment = Annotated[int, Field(ge=1_500_000_000, le=4_000_000_000)]  # seconds
 
@@ -200,13 +201,19 @@ def _on() -> bool:
     return wearables.saved().get("brand") == "phone"
 
 
+def _whole_due(now: dict, today: date) -> bool:
+    """Whether to read everything again: until something has come, and then once a
+    week. Another app can add older days long after this was turned on."""
+    return not now.get("finished") or not now.get("whole") or (today - date.fromisoformat(now["whole"])).days >= WHOLE_EVERY
+
+
 def state(today: date) -> dict:
     """For the app: whether this is on, the day to send from, and how it is going."""
     if not _on():
         other = wearables.saved()
         return {"on": False, "why_not": "Another watch or ring is connected on your server. Disconnect it there first." if other else ""}
     now = kept.read().get("wearables_now") or {}
-    back = FIRST if not now.get("finished") else REVISED if now.get("revised") != today.isoformat() else AGAIN
+    back = FIRST if _whole_due(now, today) else REVISED if now.get("revised") != today.isoformat() else AGAIN
     return {"on": True, "why_not": "", "from": (today - timedelta(days=back)).isoformat(), "most_days": MOST, "beside_garmin": wearables.garmin_here(), "last": now.get("sent")}
 
 
@@ -229,6 +236,10 @@ def take(sent: SentIn, tz: ZoneInfo, now: Optional[datetime] = None) -> int:
     stored = wearables.store(collect(sent, tz, wearables.garmin_here(), wearables.taken(tz, DEVICE), now), tz, DEVICE)
     if _on():
         before = kept.read().get("wearables_now") or {}
-        done = {"finished": True, "state": "collecting", "revised": today.isoformat()} if sent.last >= today else {}
-        kept.change(wearables_now={**before, **done, "sent": now.replace(microsecond=0).isoformat()})
+        any_yet = bool(stored or before.get("any"))
+        # The last part always ends today. With nothing in any of them, the history isn't here yet.
+        done = {"finished": True, "state": "collecting", "revised": today.isoformat()} if sent.last >= today and any_yet else {}
+        if done and _whole_due(before, today):
+            done["whole"] = today.isoformat()
+        kept.change(wearables_now={**before, **done, "any": any_yet, "sent": now.replace(microsecond=0).isoformat()})
     return stored
