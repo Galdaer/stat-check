@@ -79,6 +79,7 @@ from your phone. In order of preference:
 - **Alerts**, on the same pages, sends a message to your phone through the ntfy app or
   a webhook, such as Home Assistant's, when a chest strap reading didn't count or Stat
   Check keeps starting again. It's off until you fill it in.
+- **Alerts in the app** need no other service. `GET /api/alerts?kinds=strap,illness,unusual,pressure,quiet` lists what is worth telling, and the app looks every few hours and tells each thing once.
 - Forgot the password, or lost the authenticator? This sets a new password, turns
   the second step off and signs every phone out:
 

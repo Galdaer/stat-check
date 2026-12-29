@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 import health_app_core as core
+import notices
 import report as reports
 import phone_health
 import scale
@@ -189,6 +190,10 @@ def log() -> dict:
 @app.get("/api/morning")
 def morning() -> dict:
     return core.morning(stat, food, now())
+
+@app.get("/api/alerts")
+def phone_alerts(kinds: str = Query("", max_length=100)) -> dict:
+    return notices.notices(stat, food, now(), kinds.split(","))
 
 @app.get("/api/records")
 def records() -> dict:
