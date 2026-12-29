@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 import health_app_core as core
+import report as reports
 import phone_health
 from accounts import Accounts, Refused, Unavailable, new_secret
 from garmin_link import GarminLink
@@ -141,6 +142,14 @@ def effects() -> dict:
 def recovery(activity: str = Path(pattern=r"^\d{1,20}$")) -> dict:
     """How far heart rate fell in the minute after a workout's highest."""
     return change(stat, "GET", "/health-heart-rate-recovery", {"activity_id": activity}, None)
+
+
+@app.get("/api/report")
+def doctor_report(days: int = 90) -> dict:
+    """What to bring to an appointment. The app draws the pages."""
+    if days not in reports.LENGTHS:
+        raise HTTPException(422, "days must be 30, 90, 180 or 365")
+    return reports.report(stat, food, now(), days)
 
 
 @app.get("/api/breathing")

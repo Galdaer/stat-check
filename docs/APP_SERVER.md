@@ -55,6 +55,8 @@ from your phone. In order of preference:
 - `GET /app/api/devices` lists the phones that are signed in, and
   `DELETE /app/api/devices/<id>` removes one, for example a lost phone.
 - `PUT /app/api/password` changes the password and signs out every other phone.
+- `GET /app/api/report?days=90` is a summary to bring to an appointment: medicines, symptoms,
+  blood tests, home readings and averages, for 30, 90, 180 or 365 days. An app draws it as a PDF.
 - `/app/api/phone-health` takes readings a phone app has from its own health store,
   such as Android's Health Connect. `PUT {"on": true}` turns it on, `GET` says which
   day to send from, and `POST` takes up to 15 days at a time. The fields are in
