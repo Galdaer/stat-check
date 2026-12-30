@@ -18,12 +18,16 @@
 
 ![Four pages of the app: a pixel castle with today's readings, heart rate variability drawn as a mountain range, a day of planned meals, and a recipe with its photo](docs/images/app-coming-soon.png)
 
+![Four more pages: a day's calories over a kitchen table, a well that fills as you drink, a blood pressure chart with a dragon at the high end, and Kroger products picked for a shopping list](docs/images/app-coming-soon-2.png)
+
 **Stat Castle** puts all of this on an Android phone. Your readings are up front, your trends are mountains, and small daily
 quests build up a castle and its village.
 
-- **Food:** log meals, scan barcodes, photograph labels, and see every vitamin and mineral.
+- **Food and water:** log meals and drinks, scan barcodes, photograph labels, and see your vitamins and minerals.
 - **Kitchen:** recipes with a cook mode, a week's meal plan, your pantry, and a shopping list.
-- **Your body:** sleep, heart, readiness, weight, and a report for your doctor.
+- **Kroger:** it suggests products for your list that fit your diet, with prices. Nothing goes in your cart until you add it.
+- **Your body:** sleep, heart, blood pressure, readiness and weight.
+- **Health records:** medicines, symptoms, blood tests and glucose, with a report to take to your doctor.
 - **Your choice of home:** connect it to your own Stat Check, or keep everything on the phone with no server.
 
 It isn't out yet. To hear when it is, choose **Watch**, then **Custom** and **Releases**, at the top of this page. The app itself isn't
