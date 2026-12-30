@@ -16,7 +16,7 @@ from nutrition_dri import reference  # noqa: E402
 from test_nutrition_api import FakeFdc, MemoryStore, svc  # noqa: E402, F401
 
 ME = reference("male", 40)
-MON, TUE = date(2026, 12, 21), date(2026, 12, 22)
+MON, TUE, WED = date(2026, 12, 21), date(2026, 12, 22), date(2026, 12, 23)
 
 
 def n(key, amount, coverage=1.0, target=None):
@@ -63,6 +63,13 @@ class TestWinning:
     def test_skipping_food_never_wins(self):
         assert q.won(self.LIMIT, {"added_sugars_g": 5, "energy_kcal": 900}, True, True) is False
         assert q.won(self.LIMIT, {"added_sugars_g": 30, "energy_kcal": 2000}, True, True) is True
+
+    def test_what_undoes_a_win(self):
+        water, reach = ({"kind": k, "key": k2, "goal": 25, "floor": None} for k, k2 in (("water", "water"), ("reach", "fiber_g")))
+        assert q.undone(water, {"water": 24.9}) and not q.undone(water, {"water": 25}) and q.undone(reach, {})
+        assert not q.undone(self.LIMIT, {"added_sugars_g": 90, "energy_kcal": 1900}), "a snack logged later never costs points"
+        assert q.undone(self.LIMIT, {"added_sugars_g": 5, "energy_kcal": 1899})
+        assert not q.undone({"kind": "log", "key": "log", "goal": 1, "floor": None}, {})
 
     def test_a_limit_waits_for_the_day_to_end(self):
         assert q.won(self.LIMIT, {"added_sugars_g": 5, "energy_kcal": 2500}, True, False) is None
@@ -250,16 +257,44 @@ class TestService:
         svc.set_food_settings({"dog_name": " "})
         assert svc.quests()["dog"] is None
 
-    def test_points_survive_a_correction(self, svc, monkeypatch):  # noqa: F811
+    def test_a_correction_takes_a_win_back(self, svc, monkeypatch):  # noqa: F811
         self.at(monkeypatch, MON)
         food = self.food(svc)
         self.eat(svc, food, 700, MON)
         self.at(monkeypatch, TUE)
         svc.quests()
         self.eat(svc, food, 1200, TUE)
-        points = svc.quests()["points"]
-        svc.undo_intake(max(svc.store.log))
-        assert svc.quests()["points"] == points
+        won = svc.quests()
+        eaten = max(svc.store.log)
+        svc.undo_intake(eaten)
+        less = svc.quests()
+        fiber = next(x for x in less["today"] if x["key"] == "fiber_g")
+        assert fiber["status"] == "open" and less["points"] < won["points"]
+        self.eat(svc, food, 1200, TUE, ("dinner",))
+        assert svc.quests()["points"] == won["points"], "won again once it's really reached"
+
+    def test_a_drink_logged_twice(self, svc, monkeypatch):  # noqa: F811
+        said = []
+        svc.announce = said.append
+        svc.store.set_food_setting("quest_announce", True)
+        self.at(monkeypatch, TUE)
+        svc.store.add_quests(TUE, [{"kind": "log", "key": "log", "title": "Log", "goal": 1, "was": None, "floor": None, "points": 5},
+                                   q._quest("water", "water", 40, None), {**q._quest("water", "water", 20, None), "points": 25}])
+        oz = [0.0]
+        monkeypatch.setattr(svc, "_amounts", lambda d: {"water": oz[0]})
+        oz[0] = 48
+        up = svc.quests()
+        assert (up["points"], up["level"]) == (35, 2) and "level 2" in said[-1]
+        oz[0] = 24
+        down = svc.quests()
+        assert [x["status"] for x in down["today"]] == ["open", "won"] and down["points"] == 25
+        oz[0] = 12
+        assert (svc.quests()["level"], svc.quests()["points"]) == (1, 0), "the level goes back too"
+        assert len(said) == 1, "nothing is said aloud about it"
+        self.at(monkeypatch, WED)
+        assert {x["status"] for x in svc.store.quests(TUE, TUE) if x["kind"] == "water"} == {"open"}
+        svc.quests()
+        assert {x["status"] for x in svc.store.quests(TUE, TUE) if x["kind"] == "water"} == {"missed"}
 
     def test_quiet_unless_turned_on(self, svc, monkeypatch):  # noqa: F811
         said = []

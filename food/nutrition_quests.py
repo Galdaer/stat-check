@@ -6,8 +6,9 @@ Rules that matter:
   only if the day's calories held up as well.
 - A nutrient the foods mostly don't report is never a quest: it may not be low.
 - Small steps: part of the way to the target, not all of it at once.
-- Points only go up. Logging a whole day earns some even when every quest
-  was missed, so leaving a food out of the log never pays.
+- Logging more never costs a point, and a whole day logged earns some even
+  when every quest was missed, so leaving a food out never pays. A win is taken
+  back only when a correction leaves too little logged for it (undone).
 No database or network here.
 """
 
@@ -138,6 +139,16 @@ def won(q: dict, amounts: dict[str, float], complete: bool, over: bool) -> Optio
     if round(a, 2) >= q["goal"]:
         return True
     return False if over else None
+
+
+def undone(q: dict, amounts: dict[str, float]) -> bool:
+    """Whether a won quest no longer stands, such as after a drink logged twice was
+    removed. Only too little undoes it: going over a limit with something
+    logged later doesn't, or it would pay to leave that out."""
+    if q["kind"] == "log":
+        return False
+    key, least = ("energy_kcal", q["floor"] or 0.0) if q["kind"] == "limit" else (q["key"], q["goal"])
+    return round(amounts.get(key, 0.0), 2) < least
 
 
 def also_needs(q: dict, amounts: Optional[dict[str, float]]) -> str:

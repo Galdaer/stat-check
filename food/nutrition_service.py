@@ -1656,8 +1656,8 @@ class NutritionService:
             return True
 
     def _judge(self) -> list[dict]:
-        """Bring today's quests and the last few days' up to date. Returns the
-        ones just won."""
+        """Bring today's quests and the last few days' up to date, wins that no
+        longer stand included. Returns the ones just won."""
         d = today()
         start = d - timedelta(days=3)
         rows = self.store.quests(start, d)
@@ -1671,10 +1671,12 @@ class NutritionService:
         fresh = []
         for q in rows:
             day = _as_date(q["day"])
-            if q["status"] == "won":
-                continue
             if day not in amounts:
                 amounts[day] = self._amounts(day)
+            if q["status"] == "won":
+                if questing.undone(q, amounts[day]):  # its points, and a level they brought, go with it
+                    self.store.take_back_quest(day, q["slot"], "missed" if day < d or marks.get(day) is True else "open")
+                continue
             got = questing.won(q, amounts[day], counted.get(day, False), day < d or marks.get(day) is True)
             status = {True: "won", False: "missed", None: "open"}[got]
             if self.store.judge_quest(day, q["slot"], status) and status == "won":

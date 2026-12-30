@@ -142,8 +142,7 @@ CREATE TABLE IF NOT EXISTS day_marks (
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
 -- Quests for a day, kept from the first time the day is looked at so they
--- don't change under them. status stays 'won' once won. slot 0 is for logging
--- the whole day.
+-- don't change under them. slot 0 is for logging the whole day.
 CREATE TABLE IF NOT EXISTS quests (
     day         date NOT NULL,
     slot        integer NOT NULL,
@@ -716,9 +715,12 @@ class PostgresStore:
                              (day, slot, q["kind"], q["key"], q["title"], q["goal"], q["was"], q["floor"], q["points"]))
 
     def judge_quest(self, day: date, slot: int, status: str) -> bool:
-        """Whether this call changed it. A won quest never changes again."""
+        """Whether this call changed it. A won quest changes only by take_back_quest."""
         return bool(self._one("""UPDATE quests SET status = %s WHERE day = %s AND slot = %s AND status <> 'won'
                                  AND status <> %s RETURNING slot""", (status, day, slot, status)))
+
+    def take_back_quest(self, day: date, slot: int, status: str) -> None:
+        self._all("UPDATE quests SET status = %s WHERE day = %s AND slot = %s AND status = 'won' RETURNING slot", (status, day, slot))
 
     def quest_points(self) -> int:
         return int(self._all("SELECT coalesce(sum(points), 0) AS n FROM quests WHERE status = 'won'")[0]["n"])

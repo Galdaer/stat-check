@@ -460,6 +460,9 @@ class MemoryStore:
         q["status"] = status
         return True
 
+    def take_back_quest(self, day, slot, status):
+        self.questlog[(day, slot)]["status"] = status
+
     def quest_points(self):
         return sum(q["points"] for q in self.questlog.values() if q["status"] == "won")
 
