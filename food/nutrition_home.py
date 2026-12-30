@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from typing import Any, Callable, Mapping, Optional
 
 from nutrition_core import NUTRIENT_KEYS
-from nutrition_diet import RULES, at, clean_diet
+from nutrition_diet import FISH, RULES, SHELLFISH, at, clean_diet
 from nutrition_dri import STATUS
 from nutrition_log import is_liquid as named_as_a_drink
 from nutrition_units import UNITS
@@ -29,6 +29,7 @@ ML_PER_OZ = 29.5735
 GENERAL_WATER_ML = {"male": 3000, "female": 2200, None: 2600, "pregnant": 2300, "breastfeeding": 3100}
 MAX_DRINK_ML = 3000
 THAW_DAYS = 2  # a frozen pound or two needs a day or two in the fridge
+FISH_THAW_DAYS = 1  # fish thaws overnight, and keeps only a day or two after
 PLAN_DAYS = 7
 SETTLED_DAYS = 3  # what they ticked or took off isn't added again by the plan
 
@@ -436,7 +437,7 @@ def thaw(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict], to
     frozen = [p for p in pantry if "freezer" in p["location"].casefold() and p["amount"] > 0 and not cooks_from_frozen(p["food"])]
     for m in meals:
         days = (date.fromisoformat(m["date"]) - today).days
-        if not 0 <= days <= THAW_DAYS or m.get("eaten"):
+        if not 0 <= days <= THAW_DAYS or m.get("eaten"):  # the longest any food needs
             continue
         # A meal that is only named, such as "Egg muffins", can itself be what's frozen.
         raw = [] if m.get("tandoor_id") in cooked else needs.get(m.get("tandoor_id") or 0, [])
@@ -444,6 +445,8 @@ def thaw(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict], to
         for p in frozen:
             fresh = any(q is not p and "freezer" not in q["location"].casefold() and same_food(q["food"], p["food"])
                         for q in pantry)
+            if days > FISH_THAW_DAYS and (FISH.search(p["food"].casefold()) or SHELLFISH.search(p["food"].casefold())):
+                continue
             if m["date"] <= (done or {}).get(str(p["entry_id"]), ""):
                 continue
             if p["entry_id"] not in out and not fresh and any(same_food(p["food"], w) for w in wanted):

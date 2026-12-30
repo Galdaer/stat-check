@@ -3,7 +3,8 @@ Every food, amount and target here is made up."""
 
 import json
 import re
-from datetime import date
+import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -401,11 +402,13 @@ class TestWeek:
         with pytest.raises(ValueError, match="hasn't happened"):
             full.eat_planned("ate-000002", out, "2026-12-23")
 
-    def test_thaw_reminder_until_it_is_done(self, full):
+    def test_thaw_reminder_until_it_is_done(self, full, monkeypatch):
         item, = full.thaw()["items"]
         assert item["text"] == "For Fish tacos, dinner tomorrow. The freezer has 1 lb."
         # Done covers that meal, not the next one with the same fish.
-        item, = full.thaw_done(item["entry_id"])["items"]
+        assert full.thaw_done(item["entry_id"])["items"] == [], "fish for the day after waits a day"
+        monkeypatch.setattr(sys.modules[type(full).__module__], "today", lambda: TODAY + timedelta(days=1))
+        item, = full.thaw()["items"]
         assert item["on"] == "2026-12-24" and item["location"] == "Freezer"
         assert full.thaw_done(item["entry_id"])["items"] == [] == full.week()["thaw"]
         assert "thaw_done" not in full.food_settings()
@@ -802,6 +805,13 @@ def test_two_drinks_in_the_same_moment_keep_one_order():
         def intake_between(self, start, end): return []
         def water_between(self, start, end): return [{"id": i, "drunk_on": end, "ml": 250, "name": None, "created_at": "2026-12-22T09:00:00"} for i in (4, 5)]
     assert [d["id"] for d in home.water(Store(), None, TODAY)["drinks"]] == [5, 4]
+
+
+@pytest.mark.parametrize("food,days", [("salmon filets", 1), ("Cod", 1), ("raw shrimp", 1), ("chicken thighs", 2), ("ground beef", 2)])
+def test_fish_waits_until_the_day_before(food, days):
+    pantry = [{"entry_id": 1, "food": food, "amount": 1, "location": "Freezer"}]
+    told = [n for n in range(5) if home.thaw([{"date": (TODAY + timedelta(days=n)).isoformat(), "meal": "Dinner", "name": food, "tandoor_id": None}], {}, pantry, TODAY, set())]
+    assert told == list(range(days + 1))
 
 
 def test_thaw_leaves_out_what_is_already_in_the_fridge():
