@@ -7,7 +7,7 @@ most, and then a new one is needed.
 This writes under the names the other way in uses (garmin-grafana's collector,
 collector.py), with the same times and tags, so changing from one to the other
 updates a day instead of doubling it. The Personal API leaves some things out:
-the sleep stages in order, steps and stress through the day, and the lifestyle
+the sleep stages in order, heart rate, steps and stress through the day, and the lifestyle
 journal.
 """
 

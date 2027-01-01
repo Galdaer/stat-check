@@ -20,7 +20,7 @@ every few minutes.
 
 - **With a key from Garmin.** This is Garmin's own [Personal API](https://developer.garmin.com/gc-developer-program/personal/personal-api/):
   official, free, and for your own use of your own data. You make the key on Garmin's website and paste it in. It lasts a year at
-  most, and Garmin emails you before it expires. It leaves out the night's sleep stages in order, steps and stress through the day,
+  most, and Garmin emails you before it expires. It leaves out the night's sleep stages in order, heart rate, steps and stress through the day,
   and the lifestyle journal, so the daily rhythm analysis and the journal comparisons have nothing to work with.
 - **With your Garmin password,** which brings those too. It goes to Garmin once and isn't kept. The first 90 days usually take 10 to
   20 minutes.

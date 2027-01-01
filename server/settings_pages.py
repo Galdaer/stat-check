@@ -342,7 +342,7 @@ class SettingsPages:
                 f"<ol><li>Open <a href='{garmin_key.MAKE_ONE}' target=_blank rel=noreferrer>Personal API Key</a> on Garmin's website and sign in.</li>"
                 "<li>Choose Create Key and how long it should last. A year is the most.</li><li>Garmin shows it once. Copy it and paste it here.</li></ol>"
                 + form + text("key", "Garmin key", "", "type=password autocomplete=off maxlength=4000 required", "Garmin emails you about a week before it expires.")
-                + f"<button name=do value=key>{'Save the new key' if keyed else 'Connect'}</button><small>Left out by Garmin: the night's sleep stages in order, steps and stress "
+                + f"<button name=do value=key>{'Save the new key' if keyed else 'Connect'}</button><small>Left out by Garmin: the night's sleep stages in order, heart rate, steps and stress "
                   "through the day, and the lifestyle journal. Garmin says a key is for your own use of your own data.</small></form>"
                 f"<h2>With your Garmin password</h2><p>This brings the parts a key leaves out.</p>{form}"
                 + text("email", "Garmin Connect email", "", "type=email autocomplete=off required")
