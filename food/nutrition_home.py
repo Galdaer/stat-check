@@ -29,6 +29,9 @@ ML_PER_OZ = 29.5735
 GENERAL_WATER_ML = {"male": 3000, "female": 2200, None: 2600, "pregnant": 2300, "breastfeeding": 3100}
 MAX_DRINK_ML = 3000
 THAW_DAYS = 2  # a frozen pound or two needs a day or two in the fridge
+LEFTOVER_DAYS = 3  # how long what's cooked keeps in the fridge
+GRAMS = {"lb": 453.592, "lbs": 453.592, "pound": 453.592, "pounds": 453.592, "oz": 28.3495, "ounce": 28.3495, "ounces": 28.3495, "g": 1.0, "kg": 1000.0}
+WEIGHT = re.compile(r"(\d+(?:\.\d+)?)\s*(lbs?|pounds?|oz|ounces?|kg|g)\b", re.I)
 FISH_THAW_DAYS = 1  # fish thaws overnight, and keeps only a day or two after
 PLAN_DAYS = 7
 SETTLED_DAYS = 3  # what they ticked or took off isn't added again by the plan
@@ -428,8 +431,36 @@ def cooks_from_frozen(food: str) -> bool:
     return any(w in _FROM_FROZEN for w in words) and all(w in _FROM_FROZEN or w in _HOW_CUT for w in words)
 
 
+def grams_taken(need: dict) -> Optional[float]:
+    """What an ingredient weighs, when the recipe says: "1.5 lb", or 2 of "fillets, about 8 oz each"."""
+    amount, food = str(need.get("amount") or ""), str(need.get("food") or "")
+    said = WEIGHT.search(amount)
+    if said:
+        return float(said[1]) * GRAMS[said[2].lower()]
+    each, count = WEIGHT.search(food), re.match(r"\s*(\d+)\b", amount)
+    return float(count[1]) * float(each[1]) * GRAMS[each[2].lower()] if each and count and "each" in food.lower() else None
+
+
+def leftovers(meals: list[dict], makes: dict[int, float]) -> set:
+    """The planned meals eaten from an earlier cooking of the same recipe, by plan_id."""
+    have: dict[int, tuple[float, date]] = {}
+    out = set()
+    for m in sorted(meals, key=lambda m: m["date"]):
+        tid, on = m.get("tandoor_id"), date.fromisoformat(m["date"])
+        if not tid or not makes.get(tid):
+            continue
+        eats = float(m.get("servings") or 1)
+        left, cooked_on = have.get(tid, (0.0, on))
+        if left >= eats - 0.01 and (on - cooked_on).days <= LEFTOVER_DAYS:
+            out.add(m["plan_id"])
+            have[tid] = (left - eats, cooked_on)
+        else:
+            have[tid] = (float(makes[tid]) - eats, on)
+    return out
+
+
 def thaw(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict], today: date,
-         cooked: set[int], done: Optional[dict[str, str]] = None) -> list[dict]:
+         cooked: set[int], done: Optional[dict[str, str]] = None, left_over: set = frozenset()) -> list[dict]:
     """What to move from the freezer to the fridge for the next meals. A dish
     that's cooked already needs no raw ingredients thawed. done: by entry, the
     date of the last meal they said it's taken care of for."""
@@ -440,17 +471,24 @@ def thaw(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict], to
         if not 0 <= days <= THAW_DAYS or m.get("eaten"):  # the longest any food needs
             continue
         # A meal that is only named, such as "Egg muffins", can itself be what's frozen.
-        raw = [] if m.get("tandoor_id") in cooked else needs.get(m.get("tandoor_id") or 0, [])
-        wanted = [n["food"] for n in raw] + [m["name"]]
+        tid = m.get("tandoor_id")
+        raw = [] if tid in cooked or m.get("plan_id") in left_over else needs.get(tid or 0, [])
         for p in frozen:
-            fresh = any(q is not p and "freezer" not in q["location"].casefold() and same_food(q["food"], p["food"])
-                        for q in pantry)
+            fresh = any(q is not p and q["amount"] > 0 and "freezer" not in q["location"].casefold() and same_food(q["food"], p["food"])
+                        and (q.get("use_by") or m["date"]) >= m["date"] for q in pantry)
             if days > FISH_THAW_DAYS and (FISH.search(p["food"].casefold()) or SHELLFISH.search(p["food"].casefold())):
                 continue
-            if m["date"] <= (done or {}).get(str(p["entry_id"]), ""):
+            # Done is about the food and the meal, whichever bag it came out of.
+            if m["date"] <= max((done or {}).get(str(p["entry_id"]), ""), (done or {}).get(p["food"].casefold(), "")):
                 continue
-            if p["entry_id"] not in out and not fresh and any(same_food(p["food"], w) for w in wanted):
-                out[p["entry_id"]] = {**p, "for": m["name"], "on": m["date"], "meal": m["meal"]}
+            used = [n for n in raw if same_food(p["food"], n["food"])]
+            # A meal that's only a name can be what's frozen. A recipe's meal only when the bag is that very dish.
+            itself = (set(words(p["food"])) == set(words(m["name"]))) if tid else same_food(p["food"], m["name"])
+            listed = any(o["food"].casefold() == p["food"].casefold() for o in out.values())
+            if p["entry_id"] not in out and not listed and not fresh and (used or itself):
+                # The weight can be on another line of the same fish: "fillets salmon, about 8 oz each".
+                weights = [g for g in (grams_taken(n) for n in raw if used and set(words(p["food"])) <= set(words(n["food"]))) if g]
+                out[p["entry_id"]] = {**p, "for": m["name"], "on": m["date"], "meal": m["meal"], "takes_g": round(max(weights)) if weights else None}
     return list(out.values())
 
 

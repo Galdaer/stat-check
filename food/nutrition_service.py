@@ -1810,6 +1810,14 @@ class NutritionService:
         self.store.claim_reward(reward_id)
         return self.quests()
 
+    def _left_over(self, d: date, own: dict[int, dict]) -> set:
+        """Which meals from today on come out of an earlier cooking, looking back far enough to see it."""
+        meals = self.meal_plan(str(d - timedelta(days=home.LEFTOVER_DAYS)), home.LEFTOVER_DAYS + home.THAW_DAYS + 1)["meals"]
+        ids = {int(m["tandoor_id"]) for m in meals if m["tandoor_id"]}
+        makes = {int(o["id"]): float(o.get("servings") or 0) for o in self._originals() if int(o["id"]) in ids}
+        makes |= {t: float(r["servings"]) for t, r in own.items() if r.get("servings")}
+        return home.leftovers(meals, makes)
+
     def week(self, start: Optional[str] = None, days: int = home.PLAN_DAYS, amounts_too: bool = False) -> dict:
         """The meal plan with what each meal gives and still needs. For the app.
         amounts_too: with every nutrient of each meal, for the planner."""
@@ -1879,7 +1887,7 @@ class NutritionService:
                 "eaten_kcal": round(totals.get(d, Totals()).amounts.get("energy_kcal", 0)),
                 "thaw": home.thaw(meals, needs, stock["items"], d,
                                   {t for t in linked if sum(left.get(int(r), 0) for r in linked[t])},
-                                  self.store.food_settings().get("thaw_done")),
+                                  self.store.food_settings().get("thaw_done"), self._left_over(d, own)),
                 "meal_types": self._meal_types()}
 
     def thaw(self) -> dict:
@@ -1887,15 +1895,34 @@ class NutritionService:
         return {"items": [{**i, "text": home.thaw_text(i, today())} for i in self.week(days=home.THAW_DAYS + 1)["thaw"]]}
 
     def thaw_done(self, entry_id: int, all_of_it: bool = False) -> dict:
-        """They moved what the next meal needs, or everything. Only "everything"
-        changes the pantry: a part has no known amount."""
+        """They moved what the next meal needs, or everything, to the fridge. The pantry is
+        told, so nothing asks again. A part moves when its weight is known."""
         item = next((i for i in self.thaw()["items"] if i["entry_id"] == entry_id), None)
+        if item is None:
+            if all_of_it:
+                self.update_pantry([{"entry_id": entry_id, "location": "Fridge"}])
+            return self.thaw()
+        unit = home.GRAMS.get(str(item.get("unit") or "").casefold())
+        part = round(item["takes_g"] / unit, 2) if unit and item.get("takes_g") else None
+        # What was thawed for the meal is eaten at it. A whole bag moved has some over, which keeps a day or two.
         if all_of_it:
-            self.update_pantry([{"entry_id": entry_id, "location": "Fridge"}])
-        elif item:
-            kept = {k: v for k, v in (self.store.food_settings().get("thaw_done") or {}).items() if v >= today().isoformat()}
-            self.store.set_food_setting("thaw_done", {**kept, str(entry_id): item["on"]})
+            spare = 1 if home.FISH.search(item["food"].casefold()) or home.SHELLFISH.search(item["food"].casefold()) else 2
+            self.update_pantry([{"entry_id": entry_id, "location": "Fridge", "use_by": (date.fromisoformat(item["on"]) + timedelta(days=spare)).isoformat()}])
+        elif part is not None and part >= item["amount"] - 0.01:
+            self.update_pantry([{"entry_id": entry_id, "location": "Fridge", "use_by": item["on"]}])
+        elif part is not None:
+            self._move_part(item, part, item["on"])
+        kept = {k: v for k, v in (self.store.food_settings().get("thaw_done") or {}).items() if v >= today().isoformat()}
+        self.store.set_food_setting("thaw_done", {**kept, item["food"].casefold(): item["on"]})
         return self.thaw()
+
+    def _move_part(self, item: dict, part: float, use_by: str) -> None:
+        from tandoor_plan import stock_pantry
+
+        there = sum(i["amount"] for i in self.pantry()["items"] if i["location"].casefold() == "fridge" and i.get("use_by") == use_by
+                    and i["food"].casefold() == item["food"].casefold() and i.get("unit") == item.get("unit"))
+        stock_pantry(self._tandoor(), [{"food": item["food"], "unit": item["unit"], "amount": round(there + part, 2), "location": "Fridge", "use_by": use_by}], today())
+        self.update_pantry([{"entry_id": item["entry_id"], "amount": round(item["amount"] - part, 2)}])
 
     def _meal_types(self) -> list[str]:
         from tandoor_plan import meal_types

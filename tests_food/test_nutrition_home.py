@@ -408,10 +408,24 @@ class TestWeek:
         # Done covers that meal, not the next one with the same fish.
         assert full.thaw_done(item["entry_id"])["items"] == [], "fish for the day after waits a day"
         monkeypatch.setattr(sys.modules[type(full).__module__], "today", lambda: TODAY + timedelta(days=1))
+        full.stock_pantry([{"food": "cod", "amount": 2, "unit": "lb", "location": "Freezer", "use_by": "2027-06-01"}])
+        assert full.thaw()["items"] == [], "that lunch is leftovers from the first cooking"
+        monkeypatch.setattr(home, "LEFTOVER_DAYS", 0)  # as if it had to be cooked again
         item, = full.thaw()["items"]
         assert item["on"] == "2026-12-24" and item["location"] == "Freezer"
         assert full.thaw_done(item["entry_id"])["items"] == [] == full.week()["thaw"]
         assert "thaw_done" not in full.food_settings()
+
+    def test_done_moves_what_the_meal_takes_and_new_bags_dont_ask_again(self, full, monkeypatch):
+        full.stock_pantry([{"food": "cod", "amount": 4, "unit": "lb", "location": "Freezer"}])
+        item, = full.thaw()["items"]
+        monkeypatch.setattr(home, "grams_taken", lambda need: 453.592)
+        item, = full.thaw()["items"]
+        assert full.thaw_done(item["entry_id"])["items"] == []
+        held = {i["location"]: (i["amount"], i["use_by"]) for i in full.pantry("cod")["items"]}
+        assert held["Freezer"][0] == 3 and held["Fridge"] == (1, "2026-12-23")
+        full.stock_pantry([{"food": "cod", "amount": 2, "unit": "lb", "location": "Freezer", "use_by": "2027-06-01"}])
+        assert full.thaw()["items"] == []
 
     def test_all_of_it_moves_it_in_the_pantry(self, full):
         item, = full.thaw()["items"]
@@ -812,6 +826,26 @@ def test_fish_waits_until_the_day_before(food, days):
     pantry = [{"entry_id": 1, "food": food, "amount": 1, "location": "Freezer"}]
     told = [n for n in range(5) if home.thaw([{"date": (TODAY + timedelta(days=n)).isoformat(), "meal": "Dinner", "name": food, "tandoor_id": None}], {}, pantry, TODAY, set())]
     assert told == list(range(days + 1))
+
+
+def test_one_cooking_feeds_the_next_meals_and_needs_no_second_thaw():
+    salmon = {"tandoor_id": 9, "meal": "Dinner", "name": "Honey Garlic Salmon", "servings": 1}
+    meals = [{**salmon, "plan_id": i, "date": (TODAY + timedelta(days=i)).isoformat()} for i in range(3)]
+    assert home.leftovers(meals, {9: 2.0}) == {1}, "2 servings: tonight and tomorrow, then cook again"
+    assert home.leftovers(meals, {}) == set()
+    bags = [{"entry_id": 1, "food": "salmon filets", "amount": 64, "unit": "oz", "location": "Freezer"}]
+    need = {9: [{"food": "Salmon", "amount": "2 fillets"}, {"food": "fillets salmon, about 8 oz each", "amount": "2"}]}
+    assert home.thaw(meals[1:2], need, bags, TODAY, set(), {}, {1}) == []
+    assert home.thaw(meals[:1], need, bags, TODAY, set())[0]["takes_g"] == 454
+    # Done for a meal covers every bag of that food, and two bags are asked about once.
+    two = bags + [{**bags[0], "entry_id": 2, "amount": 16}]
+    assert len(home.thaw(meals[:1], need, two, TODAY, set())) == 1
+    assert home.thaw(meals[:1], need, two, TODAY, set(), {"salmon filets": TODAY.isoformat()}) == []
+    # What's thawed counts until its date, not for a meal after it.
+    thawed = bags + [{**bags[0], "entry_id": 3, "location": "Fridge", "use_by": (TODAY + timedelta(days=1)).isoformat()}]
+    assert home.thaw(meals[:1], need, thawed, TODAY, set()) == []
+    assert home.thaw([{**meals[0], "date": (TODAY + timedelta(days=1)).isoformat()}], need, thawed, TODAY + timedelta(days=1), set()) == []
+    assert home.thaw([{**meals[0], "date": (TODAY + timedelta(days=2)).isoformat()}], need, thawed, TODAY + timedelta(days=1), set())
 
 
 def test_thaw_leaves_out_what_is_already_in_the_fridge():
