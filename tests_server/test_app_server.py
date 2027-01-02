@@ -557,6 +557,14 @@ class TestHeart:
             if path == "/heart-vitals-history":
                 return {"readings": list(readings), **{f"rolling_avg_{k}_by_posture": {"sitting": v if readings else None}
                                                        for k, v in (("systolic", 122.0), ("diastolic", 78.0), ("category", None))}}
+            if path == "/health-stress":
+                return {"now": {"value": 31, "at": "x"}, "points": [1, 2], "daily": [{"date": "2026-12-24", "average": 28.5, "percent": {}}]}
+            if path == "/health-active-minutes":
+                return {"week": 90, "advised": 150, "daily": [{"date": "2026-12-23", "week": None}, {"date": "2026-12-24", "week": 90}]}
+            if path == "/health-workouts":
+                self.asked = params
+                return {"workouts": [{"date": "2026-12-20", "seconds": 600}, {"date": "2026-12-20", "seconds": 900}, {"date": "2026-01-02", "seconds": 1800},
+                                     {"date": "2026-01-01"}]}
             raise core.Upstream(500, "down")
         return stat
 
@@ -571,10 +579,28 @@ class TestHeart:
         got = core.heart_screen(self._stat(rows, 3.8335), self._food, NOW)
         assert got["rhr"]["latest"]["value"] == 49 and got["rhr"]["range"]["n"] == 7
         assert got["rhr"]["trend"]["error"]  # one part failing leaves the rest
+        assert got["stress"] == {"value": 31, "at": "x", "points": [{"date": "2026-12-24", "value": 28.5}]}
+        assert got["active"] == {"week": 90, "advised": 150, "points": [{"date": "2026-12-24", "value": 90}]}
+        assert got["breaths"]["points"] and got["oxygen"]["points"]
         assert got["mornings"]["week_ms"] == 46.2 and got["mornings"]["readings"][0]["misread_pct"] == 7.8
         assert got["pressure"]["latest"]["posture"] == "sitting" and got["pressure"]["sitting"] == 1 and got["pressure"]["enough"] is False
         assert [p["key"] for p in got["scale"]["parts"]] == ["heart_rate_bpm"]
         assert list(got["scale"]["history"]) == ["heart_rate_bpm"]
+
+    def test_workouts_are_listed_for_a_month_and_graphed_for_a_year(self):
+        got = core.heart_screen(self._stat(), self._food, NOW)
+        assert [w["seconds"] for w in got["workouts"]] == [600, 900]
+        assert got["workout_days"]["points"] == [{"date": "2026-01-02", "value": 30.0}, {"date": "2026-12-20", "value": 25.0}]
+
+    def test_the_activity_page_leaves_out_strap_readings(self):
+        got = core.moving_screen(self._stat(), lambda *a: {"strap_name": "HRV"}, NOW)
+        assert len(got["workouts"]) == 4 and self.asked == {"days": 30, "strap_name": "HRV"}
+
+    def test_blood_pressure_is_graphed_by_their_own_day(self):
+        rows = [{"timestamp": t, "systolic": s, "diastolic": 70} for t, s in
+                (("2026-07-08T02:00:00+00:00", 110), ("2026-07-07T20:00:00+00:00", 121), ("2026-07-08T20:00:00+00:00", 130))]
+        assert core._pressure_days(rows, ZoneInfo("America/New_York")) == [
+            {"date": "2026-07-07", "systolic": 116, "diastolic": 70}, {"date": "2026-07-08", "systolic": 130, "diastolic": 70}]
 
     def test_with_nothing_measured_yet(self):
         got = core.heart_screen(self._stat(), lambda *a: {"body": None}, NOW)

@@ -133,7 +133,7 @@ def stress() -> dict:
 
 @app.get("/api/moving")
 def moving() -> dict:
-    return core.moving_screen(stat, now())
+    return core.moving_screen(stat, food, now())
 
 
 @app.get("/api/effects")

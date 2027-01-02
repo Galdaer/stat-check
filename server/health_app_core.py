@@ -665,19 +665,44 @@ def log_screen(stat: Callable, food: Callable, now: datetime) -> dict:
 
 
 HEART_DAYS = 90
+HEART_YEAR = 365  # the heart page graphs up to a year
 
 
-def _nights(stat: Callable, name: str, today: str) -> dict:
-    points = points_of(stat, name, HEART_DAYS)
+def _nights(stat: Callable, name: str, today: str, days: int = HEART_DAYS) -> dict:
+    points = points_of(stat, name, days)
     latest = points[-1] if points else None
     return {"points": points, "latest": latest, "is_today": latest is not None and latest["date"] == today,
             "range": normal_range(points, latest["date"] if latest else today)}
 
 
-def moving_screen(stat: Callable, now: datetime) -> dict:
-    """Active minutes, heart rate through the day, and the shape of an average day."""
+def _workouts(stat: Callable, food: Callable, days: int) -> list[dict]:
+    """Newest first, without the recordings they name as chest strap readings."""
+    named = block(lambda: food("GET", "/api/settings", None, None)).get("strap_name")
+    return stat("GET", "/health-workouts", {"days": days, "strap_name": named}, None)["workouts"]
+
+
+def _workout_minutes(workouts: list[dict]) -> list[dict]:
+    """Minutes on each day with a workout, oldest first."""
+    days: dict[str, float] = {}
+    for w in workouts:
+        if w.get("seconds"):
+            days[w["date"]] = days.get(w["date"], 0) + w["seconds"] / 60
+    return [{"date": d, "value": round(v, 1)} for d, v in sorted(days.items())]
+
+
+def _pressure_days(rows: list[dict], tz) -> list[dict]:
+    """The average of each day's readings, oldest first."""
+    days: dict[str, list[dict]] = {}
+    for r in rows:
+        days.setdefault(datetime.fromisoformat(r["timestamp"]).astimezone(tz).date().isoformat(), []).append(r)
+    return [{"date": d, **{k: round(statistics.fmean(r[k] for r in rs)) for k in ("systolic", "diastolic")}} for d, rs in sorted(days.items())]
+
+
+def moving_screen(stat: Callable, food: Callable, now: datetime) -> dict:
+    """Active minutes, workouts, heart rate through the day, and the shape of an average day."""
     return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), **together(
         active=lambda: stat("GET", "/health-active-minutes", {"days": HEART_DAYS}, None),
+        workouts=lambda: _workouts(stat, food, 30),
         pulse=lambda: stat("GET", "/health-heart-rate-day", {"days": 30}, None),
         rhythm=lambda: stat("GET", "/health-circadian-rhythm", {"days": 28}, None))}
 
@@ -702,14 +727,20 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
 
     def nightly(metric: str) -> dict:
         name = name_of(stat, metric)
-        return {**_nights(stat, name, today),
+        return {**_nights(stat, name, today, HEART_YEAR),
                 "trend": block(lambda: stat("GET", "/health-trend", {"metric": name, "period_days": 28}, None))}
 
-    def last_night(name: str) -> dict:
-        return {k: v for k, v in _nights(stat, name, today).items() if k != "points"}
+    def stress() -> dict:
+        got = stat("GET", "/health-stress", {"days": HEART_DAYS}, None)  # as far back as it goes
+        return {**got["now"], "points": [{"date": x["date"], "value": x["average"]} for x in got["daily"]]}
+
+    def active() -> dict:
+        got = stat("GET", "/health-active-minutes", {"days": HEART_YEAR}, None)
+        return {**{k: v for k, v in got.items() if k != "daily"},
+                "points": [{"date": x["date"], "value": x["week"]} for x in got["daily"] if x["week"] is not None]}
 
     def mornings() -> dict:
-        got = stat("GET", "/health-morning-hrv", {"days": HEART_DAYS}, None)
+        got = stat("GET", "/health-morning-hrv", {"days": HEART_YEAR}, None)
         mean = got.get("ln_rmssd_7d_mean")
         return {"readings": [{**{k: r.get(k) for k in ("date", "start_local", "mean_hr", "rmssd_ms")},
                               "misread_pct": r.get("pct_beats_corrected"), "refused": r.get("skipped_reason")}
@@ -722,7 +753,7 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
         sitting = [r for r in rows if r["posture"] == "sitting"]
         last = max(rows, key=lambda r: r["timestamp"], default=None)
         return {"latest": last and {k: last[k] for k in ("timestamp", "posture", "systolic", "diastolic", "pulse")},
-                "sitting": len(sitting),
+                "sitting": len(sitting), "points": _pressure_days(sitting, now.tzinfo),
                 "systolic": got["rolling_avg_systolic_by_posture"].get("sitting"),
                 "diastolic": got["rolling_avg_diastolic_by_posture"].get("sitting"),
                 "enough": got["rolling_avg_category_by_posture"].get("sitting") is not None}
@@ -733,13 +764,16 @@ def heart_screen(stat: Callable, food: Callable, now: datetime) -> dict:
         return {"date": body.get("date"), "parts": [p for p in body.get("parts", []) if p["key"] in keys],
                 "history": {k: v for k, v in body.get("history", {}).items() if k in keys}}
 
-    return {"today": today, "loaded_at": now.isoformat(), **together(
-        stress=lambda: stat("GET", "/health-stress", {"days": 1}, None)["now"],
-        active=lambda: {k: v for k, v in stat("GET", "/health-active-minutes", {"days": 1}, None).items() if k != "daily"},
-        breaths=lambda: last_night("averageRespirationValue"), oxygen=lambda: last_night("averageSpO2Value"),
+    got = {"today": today, "loaded_at": now.isoformat(), **together(
+        stress=stress, active=active,
+        breaths=lambda: _nights(stat, "averageRespirationValue", today, HEART_YEAR),
+        oxygen=lambda: _nights(stat, "averageSpO2Value", today, HEART_YEAR),
         rhr=lambda: nightly("rhr"), hrv=lambda: nightly("hrv"), mornings=mornings, pressure=pressure, scale=scale,
-        workouts=lambda: stat("GET", "/health-workouts", {
-            "days": 30, "strap_name": block(lambda: food("GET", "/api/settings", None, None)).get("strap_name")}, None)["workouts"])}
+        workouts=lambda: _workouts(stat, food, HEART_YEAR))}
+    if isinstance(year := got["workouts"], list):
+        since = (now.date() - timedelta(days=30)).isoformat()
+        got |= {"workouts": [w for w in year if w["date"] >= since], "workout_days": {"points": _workout_minutes(year)}}
+    return got
 
 
 def records_screen(stat: Callable, food: Callable, now: datetime) -> dict:
