@@ -300,6 +300,25 @@ def verdicts_together(results: list[stats.Comparison]) -> list[stats.Verdict]:
     return [result.verdict(p_value) for result, p_value in zip(results, adjusted)]
 
 
+def food_log_behaviors(days: int) -> dict[str, dict[str, tuple[float, float, float]]]:
+    """behavior -> {day: (amount, the least that is a yes, what one of its units is)}"""
+    return {name: {d: (v, least, unit) for d, v in db.daily_mean("NutritionDaily", field, days, 0, data.LOCAL_TZ)}
+            for name, field, least, unit in FOOD_LOG_BEHAVIORS}
+
+
+def behavior_days(
+    behavior: str, days: int, eaten: dict[str, tuple[float, float, float]]
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Each logged day's status (1 yes, 0 no) and amount, from the journal and the food log."""
+    tags = {"behavior": behavior}
+    status_by_day = dict(db.daily_mean("LifestyleJournal", "status", days, 0, "UTC", tags))
+    amounts = dict(db.daily_mean("LifestyleJournal", "value", days, 0, "UTC", tags)) if status_by_day else {}
+    for day, (v, least, unit) in eaten.items():  # logged in either place is a yes
+        if v >= least or status_by_day.get(day, 0.0) < 0.5:
+            status_by_day[day], amounts[day] = float(v >= least), v / unit
+    return status_by_day, amounts
+
+
 @app.get("/health-lifestyle-effects", response_model=LifestyleEffectsResponse)
 def get_health_lifestyle_effects(
     days: int = Query(90, gt=0, le=730, description="How many days back to query"),
@@ -328,8 +347,7 @@ def get_health_lifestyle_effects(
     a correlation in your own data, not proof of cause."""
     since = timedelta(days=days)
     behaviors = sorted(db.distinct_tag_values(["LifestyleJournal"], "behavior", since=since))
-    logged = {name: {d: (v, least, unit) for d, v in db.daily_mean("NutritionDaily", field, days, 0, data.LOCAL_TZ)}
-              for name, field, least, unit in FOOD_LOG_BEHAVIORS}
+    logged = food_log_behaviors(days)
     behaviors = sorted({*behaviors, *(name for name, found in logged.items() if found)})
     if not behaviors:
         raise HTTPException(
@@ -352,13 +370,8 @@ def get_health_lifestyle_effects(
     results = []
     compared: list[tuple[LifestyleOutcome, stats.Comparison]] = []
     for behavior in behaviors:
-        tags = {"behavior": behavior}
-        status_by_day = dict(db.daily_mean("LifestyleJournal", "status", days, 0, "UTC", tags))
-        amounts = dict(db.daily_mean("LifestyleJournal", "value", days, 0, "UTC", tags)) if status_by_day else {}
         eaten = logged.get(behavior) or {}
-        for day, (v, least, unit) in eaten.items():  # logged in either place is a yes
-            if v >= least or status_by_day.get(day, 0.0) < 0.5:
-                status_by_day[day], amounts[day] = float(v >= least), v / unit
+        status_by_day, amounts = behavior_days(behavior, days, eaten)
         if not status_by_day:
             # InfluxDB's tag listing can ignore the time filter, so a
             # behavior last logged before the window still shows up here.

@@ -231,6 +231,7 @@ It's for healthy adults. It won't set a goal to lose weight from or to an underw
 | `GET /health-threshold-count` | On how many days a metric met your own threshold (e.g. "resting HR at most 55") |
 | `GET /health-active-rest-comparison` | An outcome (e.g. sleep score) on more-active vs less-active days, with an optional next-day lag |
 | `GET /health-lifestyle-effects` | For each Garmin Connect lifestyle-journal behavior (alcohol, caffeine, fasting, ...), next-night sleep score, HRV and resting HR after "yes" days vs "no" days. Alcohol and caffeine also come from the food log. Unlogged days count in neither group; thin groups are reported as not analyzable or low-confidence, and results are corrected for how many behaviors you log |
+| `GET /health-day-patterns` | What goes with what in your own days, in one answer: resting HR, HRV and sleep after active days, alcohol and caffeine; HRV against time asleep; steps and sleep on weekdays against weekends. Corrected for how many were compared, with the values to draw |
 | `GET /health-heart-rate-recovery` | Heart rate drop 60 seconds after peak effort in a recorded activity, or over the shorter window captured if the recording ends sooner. The newest workout by default, never a chest strap reading |
 | `GET /health-was-active-recently` | Whether a recorded activity overlaps the last N minutes (useful for home-automation rules) |
 | `GET /health-data-summary` | Markdown document: daily table, trend and outlier summary, methodology notes |

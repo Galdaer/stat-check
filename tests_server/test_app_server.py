@@ -625,18 +625,34 @@ def test_the_sleep_page_says_how_long_he_sleeps(monkeypatch):
     nights = [{"date": "2026-12-20", "deep": 3600, "rem": 3600, "light": 18000}, {"date": "2026-12-21", "deep": 3600, "rem": 3600, "light": 14400}]
     monkeypatch.setattr(core, "sleep_stages", lambda stat, days, start: nights)
     at = datetime(2026, 12, 22, 8)
-    assert core.sleep_screen(lambda *a: {}, at)["lately"] == {"nights": 2, "average_seconds": 23400, "enough": 1, "with_naps_seconds": None}
+    points = _points([25200, 28800])
+
+    def stat(method, path, params, body):
+        return {"points": points} if path == "/health-metric" else {}
+    assert core.sleep_screen(stat, at)["lately"] == {"nights": 2, "average_seconds": 23400, "enough": 1, "with_naps_seconds": None}
     # A nap on a day whose night wasn't recorded isn't counted, and no night changes.
     naps = [{"day": "2026-12-21", "minutes": 30}, {"day": "2026-12-19", "minutes": 90}]
-    got = core.sleep_screen(lambda *a: {}, at, lambda *a: {"naps": naps})
+    got = core.sleep_screen(stat, at, lambda *a: {"naps": naps})
     assert got["lately"] == {"nights": 2, "average_seconds": 23400, "enough": 1, "with_naps_seconds": 24300} and got["naps"]["naps"] == naps
 
     def down(*a):
         raise core.Upstream(503, "It's down.")
-    got = core.sleep_screen(lambda *a: {}, at, down)
+    got = core.sleep_screen(stat, at, down)
     assert "error" in got["naps"] and got["lately"]["with_naps_seconds"] is None
     nights.clear()
-    assert core.sleep_screen(lambda *a: {}, at)["lately"]["average_seconds"] is None
+    assert core.sleep_screen(stat, at)["lately"]["average_seconds"] is None
+
+
+def test_the_sleep_page_has_a_year_to_graph():
+    def stat(method, path, params, body):
+        if path != "/health-metric":
+            return {}
+        if params["metric"] == "sleepScore":
+            raise core.Upstream(404, "none")
+        assert params["days"] in (30, 365)
+        return {"points": _points([3600, 4000])}
+    got = core.sleep_screen(stat, NOW)
+    assert got["scores"]["error"] == "no_data" and len(got["asleep"]) == len(got["stages"]) == 2 and got["stages"][0]["deep"] == 3600
 
 
 def test_hrv_from_a_device_that_measures_the_other_kind():
@@ -668,6 +684,32 @@ def test_sleep_from_a_device_that_gives_no_score():
     assert trends["by_time"] and trends["points"][-1]["value"] == 7.5 and trends["range"]["mean"] == 7.5
     scored = stat({"sleepTimeSeconds", "sleepScore"})
     assert "by_time" not in core.slept(scored, "2026-12-21") and "by_time" not in core.trends_screen(scored, NOW, "sleep", 28)
+
+
+def test_patterns_and_the_days_they_come_from():
+    asked = []
+
+    def stat(method, path, params, body):
+        asked.append((path, params))
+        if path == "/health-day-patterns":
+            return {"patterns": [{"by": "weekday"}]}
+        if path == "/annotations":
+            return {"annotations": []}
+        if params["metric"] == "sleepScore":
+            raise core.Upstream(404, "none")
+        return {"points": _points([25200, 28800] * 5 + [27000])}
+    got = core.patterns_screen(stat, NOW, 56)
+    assert got["patterns"] == [{"by": "weekday"}] and got["notes"] == [] and ("/health-day-patterns", {"days": 56}) in asked
+    assert got["sleep"]["by_time"] and got["sleep"]["points"][-1]["value"] == 7.5
+    assert not got["steps"]["by_time"] and got["steps"]["points"][-1]["value"] == 27000
+    assert got["start"] == "2026-10-27" and all(p["date"] >= got["start"] for p in got["steps"]["points"])
+
+
+def test_one_part_missing_leaves_the_other_patterns():
+    def stat(method, path, params, body):
+        raise core.Upstream(404 if path == "/health-day-patterns" else 502, "none")
+    got = core.patterns_screen(stat, NOW, 90)
+    assert got["patterns"]["error"] == "no_data" and got["steps"]["error"] == "unavailable"
 
 
 def test_a_recipe_opens_from_its_own_server():

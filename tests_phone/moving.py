@@ -39,7 +39,7 @@ service.forget_readings()
 service._read_ideas(False)
 answers = {}
 pages = re.findall(r'@app\.get\("/api/([^"{]*)"\)', (ROOT / "server/app_api.py").read_text())
-pages += [f"trends?metric={m}&period=90" for m in ("hrv", "rhr", "sleep", "steps")] + [f"recipe/{n}" for n in range(1000000000, 1000000012)]
+pages += [f"trends?metric={m}&period=90" for m in ("hrv", "rhr", "sleep", "steps")] + ["patterns?period=90"] + [f"recipe/{n}" for n in range(1000000000, 1000000012)]
 for page in pages:
     status, got, _ = go("GET", page)
     answers[page] = [status, got if status != 422 else "refused"]

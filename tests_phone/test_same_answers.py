@@ -52,9 +52,10 @@ def differences(a, b, where=""):
     if isinstance(a, dict) and isinstance(b, dict) and a.keys() == b.keys():
         return [d for k in a if k not in WHEN for d in differences(a[k], b[k], f"{where}.{k}")]
     if where.endswith((".week.points", ".stress.points", ".pulse.points")):  # the last seven days, so the oldest can leave between the two
-        both = {x["at"] for x in a} & {x["at"] for x in b}
+        when = lambda x: x.get("at") or x["date"]  # a moment, or one value for each day
+        both = {when(x) for x in a} & {when(x) for x in b}
         assert len(both) >= max(len(a), len(b)) - 1
-        a, b = ([x for x in side if x["at"] in both] for side in (a, b))
+        a, b = ([x for x in side if when(x) in both] for side in (a, b))
     if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
         return [d for i, (x, y) in enumerate(zip(a, b)) for d in differences(x, y, f"{where}[{i}]")]
     if type(a) in (int, float) and type(b) in (int, float):

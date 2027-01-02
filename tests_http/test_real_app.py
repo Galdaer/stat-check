@@ -108,7 +108,7 @@ def test_every_get_endpoint_answers(client, path):
     "path",
     [
         "/health-trend", "/health-drift", "/health-correlation", "/health-outliers", "/health-weekend-pattern",
-        "/health-active-rest-comparison", "/health-lifestyle-effects", "/health-period-comparison",
+        "/health-active-rest-comparison", "/health-lifestyle-effects", "/health-day-patterns", "/health-period-comparison",
         "/health-readiness", "/health-heart-rate-recovery", "/health-circadian-rhythm", "/health-sample-entropy",
         "/annotations", "/health-data-summary", "/health-summary", "/health-metric",
     ],

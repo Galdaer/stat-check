@@ -596,7 +596,10 @@ def sleep_screen(stat: Callable, now: datetime, food: Optional[Callable] = None)
                 "with_naps_seconds": round((sum(asleep) + napped) / len(asleep)) if asleep and napped else None}
 
     return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), "naps": naps,
-            **together(lately=lately, night=lambda: stat("GET", "/health-sleep-night", {"unscored": True}, None),
+            **together(scores=lambda: points_of(stat, METRICS["sleep"], HEART_YEAR),
+                       asleep=lambda: points_of(stat, OTHERWISE["sleep"], HEART_YEAR),
+                       stages=lambda: sleep_stages(stat, HEART_YEAR, (now.date() - timedelta(days=HEART_YEAR)).isoformat()),
+                       lately=lately, night=lambda: stat("GET", "/health-sleep-night", {"unscored": True}, None),
                        regularity=lambda: stat("GET", "/health-sleep-regularity", {"days": 30}, None))}
 
 
@@ -631,6 +634,24 @@ def trends_screen(stat: Callable, now: datetime, metric: str, period: int) -> di
         got["points"] = [p for p in points if p["date"] >= start]
         got["start"] = start
     return {"today": today, "loaded_at": now.isoformat(), "metric": metric, "period": period, **got}
+
+
+def patterns_screen(stat: Callable, now: datetime, period: int) -> dict:
+    """What goes with what in their own days, and every day's steps and sleep."""
+    if period not in PERIODS:
+        raise ValueError("unknown period")
+    start = (now.date() - timedelta(days=period - 1)).isoformat()
+
+    def days(metric: str) -> dict:
+        name = name_of(stat, metric)
+        by_time = name == OTHERWISE.get(metric)
+        points = [p for p in points_of(stat, name, period) if p["date"] >= start]
+        return {"by_time": by_time, "points": [in_hours(p, "value") for p in points] if by_time else points}
+
+    return {"today": now.date().isoformat(), "loaded_at": now.isoformat(), "period": period, "start": start, **together(
+        patterns=lambda: stat("GET", "/health-day-patterns", {"days": period}, None)["patterns"],
+        steps=lambda: days("steps"), sleep=lambda: days("sleep"),
+        notes=lambda: stat("GET", "/annotations", {"days": period}, None)["annotations"])}
 
 
 def morning(stat: Callable, food: Callable, now: datetime) -> dict:

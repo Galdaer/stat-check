@@ -167,6 +167,13 @@ def trends(metric: Literal["hrv", "rhr", "sleep", "steps"] = "hrv", period: int 
     return core.trends_screen(stat, now(), metric, period)
 
 
+@app.get("/api/patterns")
+def patterns(period: int = 90) -> dict:
+    if period not in core.PERIODS:
+        raise HTTPException(422, "period must be 28, 56 or 90")
+    return core.patterns_screen(stat, now(), period)
+
+
 @app.get("/api/food")
 def food_days() -> dict:
     return core.food_screen(food, now(), stat)

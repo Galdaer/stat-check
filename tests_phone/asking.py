@@ -39,6 +39,8 @@ for path in routes:
 for metric in ("hrv", "rhr", "sleep", "steps"):
     for days in (28, 56, 90):
         ask("GET", f"trends?metric={metric}&period={days}")
+for days in (28, 56, 90): ask("GET", f"patterns?period={days}")
+ask("GET", "patterns?period=5")
 ask("GET", "trends?metric=no")
 ask("GET", "trends?period=5")
 for words in ("oat", "o", "100%25 nothing"):

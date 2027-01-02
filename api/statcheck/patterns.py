@@ -1,8 +1,8 @@
 """Correlations between metrics, outlier days and weekend patterns."""
 
 import statistics
-from datetime import datetime
-from typing import Literal, Optional
+from datetime import date, datetime, timedelta
+from typing import Callable, Literal, Optional
 
 from fastapi import HTTPException, Query
 from pydantic import BaseModel
@@ -10,6 +10,7 @@ from pydantic import BaseModel
 import stats
 
 from . import data
+from .comparisons import FOOD_LOG_BEHAVIORS, behavior_days, food_log_behaviors
 from .data import MEASUREMENT_BY_METRIC, MetricName, complete_days
 from .trends import compare_metric_days
 from .web import app
@@ -386,3 +387,141 @@ def get_health_weekend_pattern(
         difference_ci95_low=comparison.ci95_low,
         difference_ci95_high=comparison.ci95_high,
     )
+
+
+# Several patterns in one request, each judged knowing how many were tried.
+# Asked one at a time, a dozen questions would turn up something by luck about
+# every other time. Fewer days than this on either side isn't compared.
+PATTERN_MIN_DAYS = 7
+PATTERN_MIN_PAIRS = 14
+
+
+class PatternGroup(BaseModel):
+    name: str
+    mean: Optional[float] = None
+    values: list[float]
+
+
+class DayPattern(BaseModel):
+    # What the days are split by, and the metric compared.
+    by: Literal["active_day", "alcohol", "caffeine", "weekday", "sleepTimeSeconds", "sleepScore"]
+    metric: str
+    # "groups": the day after a "yes" day against the day after a "no" day.
+    # "pairs": both measured on the same day. "weekdays": weekends against weekdays.
+    kind: Literal["groups", "pairs", "weekdays"]
+    # higher/lower: after a "yes" day, when `by` is higher, or on weekends.
+    verdict: Literal["higher", "lower", "same", "inconclusive", "not_enough_days"]
+    day_count: int
+    difference: Optional[float] = None  # of the means: groups and weekdays
+    correlation_coefficient: Optional[float] = None  # pairs
+    # What to draw. Pairs are split at the median of `by`, lower half first.
+    groups: list[PatternGroup]
+
+
+class DayPatternsResponse(BaseModel):
+    days: int
+    compared: int
+    patterns: list[DayPattern]
+
+
+@app.get("/health-day-patterns", response_model=DayPatternsResponse)
+def get_health_day_patterns(days: int = Query(90, gt=0, le=730, description="How many days back to query")):
+    """Window: last `days` (default 90). Baseline: the other group of days. n:
+    `day_count` per pattern.
+
+    What goes with what in your own days, all in one answer: resting heart
+    rate, HRV and sleep after active days, and after alcohol or caffeine when
+    those are logged; HRV against time asleep; steps against the night before;
+    and steps and sleep on weekdays against weekends. Uses the tests of
+    /health-active-rest-comparison, /health-lifestyle-effects,
+    /health-correlation and /health-weekend-pattern, but corrects every
+    p-value for how many were compared (Benjamini and Hochberg 1995), so a
+    pattern can be clear there and "inconclusive" here. Only "higher" and
+    "lower" are findings. They are patterns, not proof that one thing causes
+    the other."""
+    def read(metric: str) -> dict[str, float]:
+        return {p.date: p.value for p in complete_days(metric, data.query_daily(metric, MEASUREMENT_BY_METRIC[metric], days))}
+
+    def first(*metrics: str) -> tuple[str, dict[str, float]]:
+        """The first of these that the device gives."""
+        for metric in metrics:
+            if got := read(metric):
+                return metric, got
+        return metrics[0], {}
+
+    steps = read("totalSteps")
+    asleep = read("sleepTimeSeconds")
+    hrv_name, hrv = first("avgOvernightHrv", "avgOvernightHrvSdnn")
+    sleep_name, sleep = first("sleepScore", "sleepTimeSeconds")
+    outcomes = [("restingHeartRate", read("restingHeartRate")), (hrv_name, hrv), (sleep_name, sleep)]
+
+    found: list[DayPattern] = []
+    # Each pattern that was compared, its p-value, and its verdict given an adjusted one.
+    judged: list[tuple[DayPattern, float, Callable[[float], str]]] = []
+
+    def group(name: str, values: dict[str, float]) -> PatternGroup:
+        return PatternGroup(name=name, values=[v for _, v in sorted(values.items())],
+                            mean=round(statistics.fmean(values.values()), 2) if values else None)
+
+    def compare(by: str, kind: str, metric: str, yes: dict[str, float], no: dict[str, float],
+                other_days: dict[str, float], groups: list[PatternGroup]) -> None:
+        pattern = DayPattern(by=by, metric=metric, kind=kind, verdict="not_enough_days",  # type: ignore[arg-type]
+                             day_count=len(yes) + len(no), groups=groups)
+        found.append(pattern)
+        if min(len(yes), len(no)) < PATTERN_MIN_DAYS:
+            return
+        result = compare_metric_days(metric, yes, no, other_days).result
+        pattern.difference = round(statistics.fmean(yes.values()) - statistics.fmean(no.values()), 2)
+        judged.append((pattern, result.p_value, result.verdict))
+
+    def after(by: str, yes_days: set[str], no_days: set[str]) -> None:
+        for metric, values in outcomes:
+            yes, no = ({d: values[d] for d in (_next_day(x) for x in xs) if d in values} for xs in (yes_days, no_days))
+            compare(by, "groups", metric, yes, no, {d: v for d, v in values.items() if d not in yes and d not in no},
+                    [group("yes", yes), group("no", no)])
+
+    def pair(by: str, metric: str, a: dict[str, float], b: dict[str, float]) -> None:
+        shared = sorted(a.keys() & b.keys())
+        middle = statistics.median([a[d] for d in shared]) if shared else 0.0
+        pattern = DayPattern(by=by, metric=metric, kind="pairs", verdict="not_enough_days", day_count=len(shared),  # type: ignore[arg-type]
+                             groups=[group("lower", {d: b[d] for d in shared if a[d] <= middle}),
+                                     group("higher", {d: b[d] for d in shared if a[d] > middle})])
+        found.append(pattern)
+        if len(shared) < PATTERN_MIN_PAIRS:
+            return
+        got = stats.correlate_days(a, b, 0, stats.lag1_autocorrelation([a]) * stats.lag1_autocorrelation([b]))
+        if got is None:  # a constant series
+            pattern.verdict = "inconclusive"
+            return
+        pattern.correlation_coefficient = round(got.r, 3)
+
+        def verdict(p_value: float) -> str:
+            if p_value < stats.ALPHA and classify_correlation_strength(got.r) != "none":
+                return "higher" if got.r > 0 else "lower"
+            return "same" if max(abs(x) for x in got.ci95) < CORRELATION_NEGLIGIBLE_R else "inconclusive"
+
+        judged.append((pattern, got.p_value, verdict))
+
+    _, moved = first("activeKilocalories", "totalSteps")
+    middle = statistics.median(moved.values()) if moved else 0.0
+    after("active_day", {d for d, v in moved.items() if v > middle}, {d for d, v in moved.items() if v <= middle})
+    eaten = food_log_behaviors(days)
+    for name, *_ in FOOD_LOG_BEHAVIORS:
+        status, _ = behavior_days(name, days, eaten[name])
+        after(name.lower(), {d for d, v in status.items() if v >= 0.5}, {d for d, v in status.items() if v < 0.5})
+    pair("sleepTimeSeconds", hrv_name, asleep, hrv)
+    pair(sleep_name, "totalSteps", sleep, steps)
+    for metric, values in (("totalSteps", steps), (sleep_name, sleep)):
+        on = [{d: v for d, v in values.items() if date.fromisoformat(d).weekday() == k} for k in range(7)]
+        compare("weekday", "weekdays", metric, on[5] | on[6], on[0] | on[1] | on[2] | on[3] | on[4], {},
+                [group(name, x) for name, x in zip(("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"), on)])
+
+    if not any(p.day_count for p in found):
+        raise HTTPException(status_code=404, detail=f"No data found in the last {days} days.")
+    for (pattern, _, verdict), p_value in zip(judged, stats.adjust_p_values([p for _, p, _ in judged])):
+        pattern.verdict = verdict(p_value)  # type: ignore[assignment]
+    return DayPatternsResponse(days=days, compared=len(judged), patterns=found)
+
+
+def _next_day(day: str) -> str:
+    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()

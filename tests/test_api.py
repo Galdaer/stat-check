@@ -7,7 +7,7 @@ zero-division, lag sign conventions)."""
 
 import math
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -677,6 +677,79 @@ class TestLifestyleEffects:
         with pytest.raises(Exception) as exc_info:
             api.get_health_lifestyle_effects(days=30, lag_days=1, outcome_metric=None)
         assert getattr(exc_info.value, "status_code", None) == 404
+
+
+class TestDayPatterns:
+    def _patch(self, monkeypatch, series, journal=None, food=None):
+        journal, food = journal or {}, food or {}
+        monkeypatch.setattr(api.data, "query_daily", lambda metric, *a, **k: _points(sorted(series.get(metric, {}).items())))
+        monkeypatch.setattr(api.db, "daily_mean", lambda measurement, field, days, offset=0, tz="UTC", tags=None:
+                            sorted((journal.get(tags["behavior"], {}) if tags and field == "status" else food.get(field, {})).items()))
+
+    def _days(self, seed=1, n=84):
+        rng = random.Random(seed)
+        dates = _recent_dates(n + 1)[:-1]  # whole days only
+        return rng, dates
+
+    def _by(self, got):
+        return {(p.by, p.metric): p for p in got.patterns}
+
+    def test_finds_what_is_there_and_which_way_it_goes(self, monkeypatch):
+        rng, dates = self._days()
+        active = {d: rng.choice([200, 600]) + rng.random() for d in dates}
+        asleep = {d: rng.gauss(27000, 3000) for d in dates}
+        series = {
+            "activeKilocalories": active, "sleepTimeSeconds": asleep,
+            "restingHeartRate": {b: 56 + 4 * (active[a] > 400) + rng.gauss(0, 1) for a, b in zip(dates, dates[1:])},
+            "avgOvernightHrv": {d: 20 + v / 1000 + rng.gauss(0, 1) for d, v in asleep.items()},
+            "sleepScore": {d: rng.gauss(75, 5) for d in dates},
+            "totalSteps": {d: 9000 - 4000 * (date.fromisoformat(d).weekday() >= 5) + rng.gauss(0, 500) for d in dates}}
+        self._patch(monkeypatch, series)
+        got = api.get_health_day_patterns(days=90)
+        by = self._by(got)
+        heart = by["active_day", "restingHeartRate"]
+        assert heart.verdict == "higher" and 3 < heart.difference < 5
+        assert [g.name for g in heart.groups] == ["yes", "no"] and heart.day_count == sum(len(g.values) for g in heart.groups) == 83
+        pair = by["sleepTimeSeconds", "avgOvernightHrv"]
+        assert pair.verdict == "higher" and pair.correlation_coefficient > 0.8 and pair.groups[0].mean < pair.groups[1].mean
+        week = by["weekday", "totalSteps"]
+        assert week.verdict == "lower" and [g.name for g in week.groups][-2:] == ["Sat", "Sun"] and week.difference < -3000
+        assert by["alcohol", "sleepScore"].verdict == "not_enough_days" and got.compared == 7
+
+    def test_luck_is_rarely_called_clear(self, monkeypatch):
+        wrong = 0
+        for seed in range(40):
+            rng, dates = self._days(seed)
+            self._patch(monkeypatch, {m: {d: rng.gauss(50, 5) for d in dates} for m in (
+                "activeKilocalories", "sleepTimeSeconds", "restingHeartRate", "avgOvernightHrv", "sleepScore", "totalSteps")})
+            wrong += any(p.verdict in ("higher", "lower") for p in api.get_health_day_patterns(days=90).patterns)
+        assert wrong <= 5  # without the correction, about 12 of 40
+
+    def test_alcohol_counts_from_the_food_log(self, monkeypatch):
+        rng, dates = self._days()
+        drank = {d: 28.0 * (i % 3 == 0) for i, d in enumerate(dates)}
+        sleep = {b: 80 - 15 * (drank[a] > 0) + rng.gauss(0, 2) for a, b in zip(dates, dates[1:])}
+        self._patch(monkeypatch, {"sleepScore": sleep}, food={"alcohol_g": drank})
+        found = self._by(api.get_health_day_patterns(days=90))["alcohol", "sleepScore"]
+        assert found.verdict == "lower" and [len(g.values) for g in found.groups] == [28, 55]
+
+    def test_a_device_without_a_score_or_calories_uses_what_it_has(self, monkeypatch):
+        rng, dates = self._days()
+        self._patch(monkeypatch, {m: {d: rng.gauss(50, 5) for d in dates} for m in ("totalSteps", "sleepTimeSeconds", "avgOvernightHrvSdnn")})
+        by = self._by(api.get_health_day_patterns(days=90))
+        assert by["active_day", "sleepTimeSeconds"].day_count == 83 and by["sleepTimeSeconds", "avgOvernightHrvSdnn"].day_count == 84
+        assert by["active_day", "restingHeartRate"].verdict == "not_enough_days"
+
+    def test_a_value_that_never_changes_shows_no_pattern(self, monkeypatch):
+        _, dates = self._days()
+        self._patch(monkeypatch, {m: dict.fromkeys(dates, 50.0) for m in ("totalSteps", "sleepScore", "sleepTimeSeconds", "avgOvernightHrv")})
+        assert not [p for p in api.get_health_day_patterns(days=90).patterns if p.verdict in ("higher", "lower")]
+
+    def test_no_data_raises_404(self, monkeypatch):
+        self._patch(monkeypatch, {})
+        with pytest.raises(Exception) as exc_info:
+            api.get_health_day_patterns(days=90)
+        assert exc_info.value.status_code == 404
 
 
 class TestAnnotationEndDate:
