@@ -28,7 +28,7 @@ if FROM and not PHONE:
 elif not FROM:
     demo_data.fill(TZ)
     demo_data.fill_food()
-    for body in ({"diet": {"gluten": "strict"}, "never_eat": ["mush, \"room\""]}, {"pages_off": ["strap"]}):
+    for body in ({"diet": {"gluten": "strict"}, "never_eat": ["mush, \"room\""]}, {"pages_off": ["strap"]}, {"boxes_off": ["water.week", "trends.day-steps"]}):
         assert go("PUT", "settings", body)[0] == 200
     assert go("POST", "water", {"key": "key-00000001", "ml": 500})[0] == 200
     assert go("POST", "records/symptoms", {"what": "Headache,\n\"bad\" \u00e9", "how_bad": 2, "key": "key-00000002"})[0] == 200

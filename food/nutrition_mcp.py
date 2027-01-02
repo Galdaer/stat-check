@@ -492,7 +492,7 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
         rules named in diet_rules; one left out is off, so confirm before dropping one, and keep every fodmap. and histamine. key as it is unless they ask), traces_ok, low_sodium, units ("us" or "metric", what the app shows;
         these tools always use pounds, inches and mL), places_off (the whole list of restaurants they
         doesn't go to), pages_off (the whole list of pages
-        the app hides), pinned_nutrients (the whole list of nutrient keys the app always shows), weight_note (the line about telling a doctor of weight lost without trying), supplements_daily (count every supplement
+        the app hides), boxes_off (the whole list of single boxes the app hides on one tab, such as water.week), pinned_nutrients (the whole list of nutrient keys the app always shows), weight_note (the line about telling a doctor of weight lost without trying), supplements_daily (count every supplement
         as taken unless they say not), medicines_daily (the same for medicines). Only what you give changes; null puts one
         back to its default. The app's suggestions and targets use them."""
         return call(service().set_food_settings, changes)

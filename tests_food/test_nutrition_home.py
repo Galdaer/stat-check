@@ -1038,6 +1038,17 @@ def test_a_page_turned_off_is_kept_and_its_quests_stop(svc, monkeypatch):  # noq
     assert svc.set_food_settings({"pages_off": []})["pages_off"] == []
 
 
+def test_a_box_hidden_on_one_tab_is_kept(svc):  # noqa: F811
+    assert svc.food_settings()["boxes_off"] == []
+    hid = ["water.week", "trends.day-steps", "today.rhr", "water.week"]
+    assert svc.set_food_settings({"boxes_off": hid})["boxes_off"] == ["today.rhr", "trends.day-steps", "water.week"]
+    assert svc.food_settings()["pages_off"] == []
+    for bad in (["week"], ["water."], ["water.a b"], ["<b>.x"], [f"water.b{i}" for i in range(201)]):
+        with pytest.raises(ValueError, match="boxes_off should be"):
+            svc.set_food_settings({"boxes_off": bad})
+    assert svc.set_food_settings({"boxes_off": []})["boxes_off"] == []
+
+
 def test_kroger_stores_leave_out_the_warehouses(monkeypatch):
     shop = {"locationId": "70300022", "name": "Ralphs - 9th", "departments": [{}],
             "address": {"addressLine1": "645 W 9th St", "city": "Los Angeles", "state": "CA"}}

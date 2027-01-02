@@ -41,6 +41,10 @@ SETTLED_DAYS = 3  # what they ticked or took off isn't added again by the plan
 
 # What the apps can leave out. Turning one off hides it and deletes nothing.
 PAGES = ("quests", "food", "water", "supplements", "weight", "weigh_in", "pressure", "strap", "illness", "butler")
+# A box hidden on one tab, as the app names it: "water.week". The app decides which boxes
+# there are, so a new one needs nothing here.
+BOX = re.compile(r"[a-z]{1,20}\.[A-Za-z0-9_-]{1,60}")
+MAX_BOXES = 200
 
 MAX_OWN = 40
 OWN_AMOUNTS = ("energy_kcal", "protein_g", "sodium_mg")
@@ -53,7 +57,7 @@ NUMBERS = {  # key: (lowest, highest)
 DEFAULTS: dict[str, Any] = {"water_goal_ml": None, "sex": None, "status": None, "birth_year": None, "height_in": None,
                             "resting_kcal": None, "gain_kcal": None,
                             "protein_low_g": None, "protein_high_g": None, "never_eat": [], "traces_ok": False,
-                            "supplements_daily": False, "quest_announce": False, "low_sodium": False, "strap_name": None, "bulk_percent": 20, "bulk_extra": 5, "thaw_days": THAW_DAYS, "store_brand": False, "dog_name": None, "pets": [], "units": "us", "pages_off": [], "pinned_nutrients": [], "weight_note": True,
+                            "supplements_daily": False, "quest_announce": False, "low_sodium": False, "strap_name": None, "bulk_percent": 20, "bulk_extra": 5, "thaw_days": THAW_DAYS, "store_brand": False, "dog_name": None, "pets": [], "units": "us", "pages_off": [], "boxes_off": [], "pinned_nutrients": [], "weight_note": True,
                             "places_off": [], "own_places": [],
                             # nutrition_db writes this at the first start: off for a new
                             # install, both strict for one from before the setting. So a
@@ -137,6 +141,10 @@ def set_settings(store: Any, given: dict) -> dict:
             if set(value) - set(PAGES):
                 raise Wrong(f"pages_off can have: {', '.join(PAGES)}")
             clean[key] = [p for p in PAGES if p in value]
+        elif key == "boxes_off":
+            if len(value) > MAX_BOXES or not all(isinstance(v, str) and BOX.fullmatch(v) for v in value):
+                raise Wrong(f"boxes_off should be at most {MAX_BOXES} names such as water.week")
+            clean[key] = sorted(set(value))
         elif key == "units":
             if value not in UNITS:
                 raise Wrong("units should be us or metric")

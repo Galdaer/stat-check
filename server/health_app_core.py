@@ -176,7 +176,7 @@ def targets(stat: Callable, food: Callable, today: str) -> dict:
         got = {}
     plan = got.get("plan") or {}
     last = {"last_lb": got["days"][-1]["lb"] if got.get("days") else None, "units": theirs.get("units", "us"),
-            "pages_off": theirs.get("pages_off", []), "pinned_nutrients": theirs.get("pinned_nutrients", [])}
+            "pages_off": theirs.get("pages_off", []), "boxes_off": theirs.get("boxes_off", []), "pinned_nutrients": theirs.get("pinned_nutrients", [])}
     if plan.get("calories"):
         return {**goal_targets(stat, theirs, got["goal"]["kind"], plan, today, got.get("watch")), **last}
     out = {"kcal": None, "resting": theirs["resting_kcal"], "gain": theirs["gain_kcal"] or 0, "active": None, "usual": None,

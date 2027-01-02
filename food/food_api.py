@@ -856,6 +856,7 @@ class SettingsIn(BaseModel):
     strap_name: Optional[str] = Field(None, max_length=60)  # chest strap readings aren't workouts
     units: Optional[Literal["us", "metric"]] = None
     pages_off: Optional[list[str]] = Field(None, max_length=20)
+    boxes_off: Optional[list[str]] = Field(None, max_length=200)  # hidden on one tab of the app
     pinned_nutrients: Optional[list[str]] = Field(None, max_length=60)
     weight_note: Optional[bool] = None
     places_off: Optional[list[str]] = Field(None, max_length=200)  # restaurants they don't go to
