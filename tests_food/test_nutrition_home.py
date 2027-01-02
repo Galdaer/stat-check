@@ -688,6 +688,7 @@ class TestAisles:
         got = svc.add_shopping([{"name": "Oat Crisps", "upc": "0001111000002"}])
         assert got["added"] == ["Oat Crisps"] and got["items"][1]["product"]["upc"] == "0001111000002" and got["items"][1]["product"]["cost"] == 3.0
         assert got["items"][1]["product"]["ok_for"] == [], "nothing on its listing says it fits"
+        assert got["items"][1]["warn"] == "Kroger doesn't list its ingredients, so it doesn't fit you"
         assert svc.add_shopping([{"name": "Oat Crisps", "upc": "0001111000002"}])["added"] == []
 
     def test_without_kroger_there_is_nothing_to_sort_by(self, svc):  # noqa: F811
@@ -1137,6 +1138,8 @@ def test_a_bigger_cooking_takes_more():
     needs, pantry = {1: [{"food": "chicken thighs", "amount": "1 lb", "note": ""}]}, [{"entry_id": 1, "food": "chicken thighs", "amount": 1, "unit": "lb", "location": "Fridge", "use_by": None}]
     buy = lambda **m: [b["amount"] for b in home.needed([{**one, **m}], needs, pantry, set())[0]]  # noqa: E731
     assert buy() == [] and buy(cooks=4) == [] and buy(cooks=8) == ["1 lb more"] and buy(makes=None) == []
+    week = lambda n, makes: [b["amount"] for b in home.needed([{**one, "date": f"2026-12-{23 + i}", "makes": makes} for i in range(n)], needs, pantry, set())[0]]  # noqa: E731
+    assert week(3, 2) == ["0.5 lb more"] and week(2, 4) == [] and week(4, 4) == [], "three meals from a recipe that makes two"
 
 
 def test_brown_rice_isnt_basmati():

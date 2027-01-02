@@ -65,7 +65,7 @@ from nutrition_retention import (
     parse_retention_text,
 )
 from nutrition_ideas import FOOD_IDS, IDEAS
-from nutrition_kroger import clears, for_the_list, full_name, searched, spot, zone
+from nutrition_kroger import for_the_list, full_name, searched, spot, unsuited, zone
 from nutrition_places import PLACES
 import nutrition_charts as charts
 import nutrition_match as matching
@@ -73,7 +73,7 @@ import nutrition_pick as picking
 import nutrition_receipt as receipts
 import nutrition_planner as planner
 from nutrition_reserve import holds
-from nutrition_suggest import ALWAYS_THERE, CONDIMENT, SNACKS, _label, build, covers, labels, never_match, on_hand, same_food
+from nutrition_suggest import ALWAYS_THERE, CONDIMENT, SNACKS, _label, build, covers, labels, never_match, off_rules, on_hand, same_food
 from tandoor_client import TandoorError
 from tandoor_client import find as tandoor_find
 from tandoor_client import get as tandoor_get
@@ -2254,7 +2254,8 @@ class NutritionService:
                 if found and (product := for_the_list(found)):
                     row = next(r for r in self.store.shopping() if int(r["id"]) == new)
                     diet, _, _ = self._rules(name, row.get("for_whom") or "")
-                    self.change_shopping(new, product=product, fits=clears(found, diet))
+                    why = [w for o in unsuited([{"facts": found}], diet) for w in off_rules(o)]
+                    self.change_shopping(new, product={**product, "not_for": why} if why else product, fits=not why)
         return {"added": added, **self.shopping()}
 
     def plan_ideas(self, days: int = 7, meals: Optional[list[str]] = None, use: Optional[list[str]] = None,

@@ -685,6 +685,10 @@ def needed(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict],
     have: dict[str, str] = {}
     seen: set[int] = set()
     left = {id(p): holds_grams(p) for p in pantry}
+    portions_of: dict[int, float] = {}  # what all its meals eat, or one cooking meant to last for several
+    for rid in {m.get("tandoor_id") for m in meals if m.get("tandoor_id")}:
+        its = [m for m in meals if m.get("tandoor_id") == rid]
+        portions_of[rid] = max(sum(float(m.get("eat") or 1) for m in its), *(float(m.get("cooks") or 0) for m in its))
     for m in sorted(meals, key=lambda m: m.get("date") or ""):
         rid = m.get("tandoor_id")
         if m.get("food_id"):  # a plain food is its own only ingredient, each time it's planned
@@ -693,8 +697,8 @@ def needed(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict],
             continue
         else:
             seen.add(rid)
-            # A cooking bigger than the recipe takes more of everything. A smaller one still counts as the whole recipe.
-            times = max(1.0, float(m.get("cooks") or m.get("eat") or 1) / float(m.get("makes") or float("inf")))
+            # More portions than the recipe makes take more of everything. Fewer still count as the whole recipe.
+            times = max(1.0, portions_of[rid] / float(m.get("makes") or float("inf")))
             takes = [{**n, "amount": times_as_much(n["amount"], times), "grams": n["grams"] * times if n.get("grams") else None}
                      for n in needs.get(rid, [])] if times > 1.05 else needs.get(rid, [])
         for n in takes:
@@ -767,7 +771,9 @@ def elsewhere(store: str) -> bool:
 
 def show_item(row: dict, never: Callable[[str], bool], diet: Mapping[str, str]) -> dict:
     strict, prefer = (next(iter(diet_check(row["name"], "", at(diet, level))["has"]), None) for level in ("strict", "prefer"))
+    picked = (row.get("product") or {}).get("not_for") if at(diet, "strict") else None
     warn = "On your never-eat list" if never(row["name"]) else \
+        f"{'. '.join(picked)}, so it doesn't fit you" if picked else \
         f"Usually has {RULES[strict].noun}, so pick a version without" if strict else \
         f"Usually has {RULES[prefer].noun}, which you'd rather avoid" if prefer else None
     store = row.get("store") or ""

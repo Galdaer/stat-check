@@ -276,6 +276,12 @@ def own_cards(own: list[dict], diet: Mapping[str, str], short: Gaps, sodium: flo
     return out
 
 
+def off_rules(o: dict) -> list[str]:
+    """Why a product from nutrition_kroger.unsuited doesn't fit, in words."""
+    return ([f"Has {said(o['breaks'], 'and')}"] if o.get("breaks") else []) + ([f"May contain {said(o['traces'], 'and')}"] if o.get("traces") else []) \
+        + ([o["unsure"]] if o.get("unsure") else [])
+
+
 def _sale_cards(offers: list[dict], short: Gaps, sodium: Optional[float]) -> list[dict]:
     """sodium: what the day has so far, or None to leave nothing out for it."""
     cards: list[tuple[Any, dict]] = []
@@ -431,9 +437,7 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
 
     if others:
         for o in [*(offers or []), *off_diet]:
-            why = ([never_said] if refuse(o["name"]) else []) + ([f"Has {said(o['breaks'], 'and')}"] if o.get("breaks") else []) \
-                + ([f"May contain {said(o['traces'], 'and')}"] if o.get("traces") else []) \
-                + ([o["unsure"]] if o.get("unsure") else []) + ([] if fits_sodium(o["amounts"], sodium) else [salty])
+            why = ([never_said] if refuse(o["name"]) else []) + off_rules(o) + ([] if fits_sodium(o["amounts"], sodium) else [salty])
             if why:
                 rest["on_sale" if o["promo"] else "everyday"] += [{**c, "not_for": why} for c in _sale_cards([o], short, None)]
     if offers is not None:
