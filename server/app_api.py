@@ -962,6 +962,16 @@ def stock(body: StockIn) -> dict:
     return change(food, "POST", "/api/pantry", None, body.model_dump(exclude_none=True))
 
 
+class ThawIn(BaseModel):
+    all_of_it: bool = False
+    amount: Optional[float] = Field(None, gt=0, lt=1_000_000)  # in the bag's own unit
+
+
+@app.post("/api/thaw/{entry_id}")
+def thawed(entry_id: int, body: ThawIn) -> dict:
+    return change(food, "POST", f"/api/thaw/{entry_id}", None, body.model_dump(exclude_none=True))
+
+
 class PantryChangeIn(BaseModel):
     entry_id: int
     amount: Optional[float] = Field(None, ge=0, lt=1_000_000)

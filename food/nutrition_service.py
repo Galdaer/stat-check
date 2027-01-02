@@ -1894,24 +1894,26 @@ class NutritionService:
         """What still needs to come out of the freezer, worded for a reminder."""
         return {"items": [{**i, "text": home.thaw_text(i, today())} for i in self.week(days=home.THAW_DAYS + 1)["thaw"]]}
 
-    def thaw_done(self, entry_id: int, all_of_it: bool = False) -> dict:
-        """They moved what the next meal needs, or everything, to the fridge. The pantry is
-        told, so nothing asks again. A part moves when its weight is known."""
+    def thaw_done(self, entry_id: int, all_of_it: bool = False, amount: Optional[float] = None) -> dict:
+        """They moved food to the fridge: what the next meal takes, an amount they give (in the bag's
+        unit) or everything. The pantry is told, so nothing asks again."""
         item = next((i for i in self.thaw()["items"] if i["entry_id"] == entry_id), None)
         if item is None:
             if all_of_it:
                 self.update_pantry([{"entry_id": entry_id, "location": "Fridge"}])
+            elif amount is not None:
+                raise Missing("that isn't waiting to be thawed any more")
             return self.thaw()
-        unit = home.GRAMS.get(str(item.get("unit") or "").casefold())
-        part = round(item["takes_g"] / unit, 2) if unit and item.get("takes_g") else None
-        # What was thawed for the meal is eaten at it. A whole bag moved has some over, which keeps a day or two.
-        if all_of_it:
+        moved = item["amount"] if all_of_it else amount if amount is not None else item.get("takes")
+        if moved is not None:
+            # What the meal takes is eaten at it. More than that has some over, which keeps a day or two.
             spare = 1 if home.FISH.search(item["food"].casefold()) or home.SHELLFISH.search(item["food"].casefold()) else 2
-            self.update_pantry([{"entry_id": entry_id, "location": "Fridge", "use_by": (date.fromisoformat(item["on"]) + timedelta(days=spare)).isoformat()}])
-        elif part is not None and part >= item["amount"] - 0.01:
-            self.update_pantry([{"entry_id": entry_id, "location": "Fridge", "use_by": item["on"]}])
-        elif part is not None:
-            self._move_part(item, part, item["on"])
+            over = all_of_it or (amount is not None and (item.get("takes") is None or amount > item["takes"] + 0.01))
+            use_by = (date.fromisoformat(item["on"]) + timedelta(days=spare if over else 0)).isoformat()
+            if moved >= item["amount"] - 0.01:
+                self.update_pantry([{"entry_id": entry_id, "location": "Fridge", "use_by": use_by}])
+            else:
+                self._move_part(item, moved, use_by)
         kept = {k: v for k, v in (self.store.food_settings().get("thaw_done") or {}).items() if v >= today().isoformat()}
         self.store.set_food_setting("thaw_done", {**kept, item["food"].casefold(): item["on"]})
         return self.thaw()

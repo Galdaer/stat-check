@@ -427,6 +427,14 @@ class TestWeek:
         full.stock_pantry([{"food": "cod", "amount": 2, "unit": "lb", "location": "Freezer", "use_by": "2027-06-01"}])
         assert full.thaw()["items"] == []
 
+    def test_an_amount_they_give_is_what_moves(self, full):
+        full.stock_pantry([{"food": "cod", "amount": 4, "unit": "lb", "location": "Freezer"}])
+        item, = full.thaw()["items"]
+        assert full.thaw_done(item["entry_id"], amount=1.5)["items"] == []
+        assert {i["location"]: i["amount"] for i in full.pantry("cod")["items"]} == {"Freezer": 2.5, "Fridge": 1.5}
+        with pytest.raises(LookupError):
+            full.thaw_done(item["entry_id"], amount=1)
+
     def test_all_of_it_moves_it_in_the_pantry(self, full):
         item, = full.thaw()["items"]
         assert full.thaw_done(item["entry_id"], True)["items"] == []

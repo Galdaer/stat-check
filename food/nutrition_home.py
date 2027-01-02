@@ -441,6 +441,12 @@ def grams_taken(need: dict) -> Optional[float]:
     return float(count[1]) * float(each[1]) * GRAMS[each[2].lower()] if each and count and "each" in food.lower() else None
 
 
+def takes(grams: float, bag: dict) -> Optional[float]:
+    """What a meal takes out of a bag, in the bag's own unit, and never more than it holds."""
+    unit = GRAMS.get(str(bag.get("unit") or "").casefold())
+    return min(round(grams / unit, 2), bag["amount"]) if unit else None
+
+
 def leftovers(meals: list[dict], makes: dict[int, float]) -> set:
     """The planned meals eaten from an earlier cooking of the same recipe, by plan_id."""
     have: dict[int, tuple[float, date]] = {}
@@ -488,7 +494,8 @@ def thaw(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict], to
             if p["entry_id"] not in out and not listed and not fresh and (used or itself):
                 # The weight can be on another line of the same fish: "fillets salmon, about 8 oz each".
                 weights = [g for g in (grams_taken(n) for n in raw if used and set(words(p["food"])) <= set(words(n["food"]))) if g]
-                out[p["entry_id"]] = {**p, "for": m["name"], "on": m["date"], "meal": m["meal"], "takes_g": round(max(weights)) if weights else None}
+                out[p["entry_id"]] = {**p, "for": m["name"], "on": m["date"], "meal": m["meal"], "takes_g": round(max(weights)) if weights else None,
+                                      "takes": takes(max(weights), p) if weights else None}
     return list(out.values())
 
 

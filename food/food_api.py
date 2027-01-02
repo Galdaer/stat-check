@@ -517,11 +517,12 @@ def thaw() -> dict:
 
 class ThawDoneIn(BaseModel):
     all_of_it: bool = False
+    amount: Optional[float] = Field(None, gt=0, lt=1_000_000)
 
 
 @app.post("/api/thaw/{entry_id}")
 def thaw_done(entry_id: int, body: ThawDoneIn) -> dict:
-    return run(get_service().thaw_done, entry_id, body.all_of_it)
+    return run(get_service().thaw_done, entry_id, body.all_of_it, body.amount)
 
 
 @app.get("/api/dishes")
