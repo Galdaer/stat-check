@@ -53,7 +53,7 @@ LABEL = _any("broth, stock, bouillon, tamari, coconut amino, amino, worcestershi
              "dijon, mayo, mayonnaise, ketchup, bbq sauce, barbecue sauce, salsa, hummus, tahini, pesto, dressing, "
              "curry powder, chili powder, chilli powder, garam masala, seasoning, spice mix, rub, tortilla, "
              "tortilla chip, oat, granola, bacon, ham, sausage, chorizo, pepperoni, deli, rotisserie, jerky, "
-             "hash brown, fries, baking powder, passata, pasta sauce, marinara, soda, "
+             "curry paste, horseradish, margarine, whipped topping, hot cocoa, hazelnut spread, hash brown, fries, baking powder, passata, pasta sauce, marinara, soda, "
              "dr. pepper, sauce, soup, chocolate, cocoa mix, protein powder, veggie burger, tofu, tempeh")
 PLAIN = _any("water, salt, pepper, peppercorn, sugar, honey, maple syrup, agave, stevia, coconut sugar, oil, lard, "
              "pork fat, shortening, vinegar, lemon, lime, orange, juice, wine, sherry, mirin, baking soda, cornstarch, "
@@ -67,14 +67,40 @@ PLAIN = _any("water, salt, pepper, peppercorn, sugar, honey, maple syrup, agave,
              "strawberries, grape, pear, peach, mango, pineapple, raisin, date, almond, cashew, walnut, pecan, "
              "pistachio, peanut, nut, seed, coconut, parsley, cilantro, coriander, basil, oregano, thyme, rosemary, "
              "sage, dill, mint, bay leaf, leaf, tarragon, cumin, turmeric, tumeric, paprika, cayenne, cinnamon, "
-             "nutmeg, star anise, allspice, cardamom, herb, spice, red pepper flake, curry leaf")
+             "nutmeg, star anise, allspice, cardamom, herb, spice, red pepper flake, curry leaf, "
+             "bay leaves, curry leaves, gochugaru, flaxseed, flax meal, chia, golden syrup, molasses, arrowroot, cherry, cherries, "
+             "cranberry, cranberries, raspberry, raspberries, blackberry, blackberries, apricot, plum, kiwi, melon, watermelon, "
+             "grapefruit, papaya, pomegranate, hazelnut, macadamia, fennel, parsnip, turnip, rutabaga, artichoke, bok choy, "
+             "lemongrass, saffron, cocoa powder, cacao powder, cacao nib, unsweetened cocoa, dutch processed cocoa, dutch process cocoa")
+# Baked, breaded and boxed foods. The plain food in the name says nothing about the rest: apple pie, fish sticks.
+MADE = _any("pie, tart, cobbler, crumble, cake, cupcake, cheesecake, muffin, cookie, brownie, waffle, pancake, crepe, scone, "
+            "donut, doughnut, danish, croissant, strudel, turnover, pretzel, pudding, cereal, corn flake, puff, bar, nugget, "
+            "fish stick, corn dog, egg roll, spring roll, potsticker, gyoza, pierogi, gnocchi, ravioli, lasagna, pizza, burrito, "
+            "stuffing, breaded, battered, crispy, tempura, fritter, chimichanga, taquito, enchilada, quesadilla, tamale, taco, sushi, "
+            "roll, bun, sandwich, sub, wrap, slider, meatball, meatloaf, patty, patties, meal, entree, dinner, bowl, kit, skillet, casserole, "
+            "gravy, creamer, icing, frosting, dip, spread, shake, smoothie, dessert, candy, candies, gum, gummies, truffle, caramel, toffee, "
+            "snack, crisp, chip, bite, cluster, oatmeal, formula, food, treat, topper, potato salad, pasta salad, chicken salad, tuna salad, "
+            "egg salad, mashed, scalloped, au gratin, creamy, cheesy, loaded, stuffed, glazed, flavored, flavor, mix, blend, medley, "
+            "drink, latte, beverage, energy, licorice, twist, cone, wafer, toast, breadstick, onion ring, chicken strip, creamed, crunchy, parfait, sorbet, alfredo, scampi, tzatziki, "
+            "parmigiana, garlic knot, mochi, buffalo style, stir in, hash, risotto, pilaf, curry, paste, batter, coated, prepared")
+NOT_MADE = re.compile(r"\b(?:(?:pumpkin |apple )?pie (?:spice|pumpkin|apple)s?|(?:muffin|pie|cake|cookie) (?:tin|pan|plate|dish|sheet|liner)s?|"
+                      r"crumbles|(?:creamy|crunchy) (?:natural |unsalted |salted )?(?:peanut|almond|cashew|sunflower) butter|truffle oil|stuffed olives?|tart cherr(?:y|ies)|"
+                      r"(?:almond|cashew|hazelnut|pistachio|walnut|peanut) paste|pancake syrup|rice cakes?|bar of|for [^,;(]*|(?:tomato|garlic|ginger|onion|chile|chili|sesame|date|vanilla bean|lemongrass) paste|"
+                      r"(?:coleslaw|spring|trail|nut) mix|curry lea(?:f|ves)|crispy (?:fried )?(?:onion|shallot|garlic)s|stir fry|bite[\s-]+sized?|"
+                      r"chocolate chips?|coconut chips?|hash browns?|mashed (?:\w+ )?(?:banana|avocado|sweet potato|potato)e?s?|"
+                      r"(?:into|in) [^,;(]*)\b")
 MARKED_GF = re.compile(r"\bgf\b|gluten[\s-]*free")
 MARKED_DF = re.compile(r"\bdf\b|(?:dairy|lactose)[\s-]*free|\bvegan\b")
 # "dairy-free plant butter", "vegan cheddar shreds": the claim covers the food it describes,
 # and nothing past a comma, "and", "or" or "with". Lactose-free isn't one: that's still milk.
-SAID_DF = re.compile(r"(?<!not )\b(?:(?:dairy|milk)[\s-]*free|non[\s-]*dairy|vegan|plant[\s-]*based)\b[\s-]+"
+# A plant butter or milk isn't dairy, though the label still decides.
+SAID_DF = re.compile(r"(?<!not )(?<!egg )\b(?:(?:dairy|milk)[\s-]*free|non[\s-]*dairy|vegan|plant(?:[\s-]*based)?)\b[\s-]+"
                      r"(?:(?!and\b|or\b|with\b|plus\b|in\b|for\b|lactose\b)[a-z']+[\s-]+){0,3}?" + DAIRY.pattern + r"(?:[\s-]+" + DAIRY.pattern + ")*")
 SWAPPED_OUT = re.compile(r"\b(?:replaces|instead of|in place of|swap(?:ped)? for|for (?=chinese|shaoxing))[^;,)]*")
+
+# Where something goes, not what it is: "salt in crust", "2 eggs for the crust". "Salmon in crust" is a dish.
+_PUT = r"(?:salt|sugar|eggs?|yolks?|egg whites?|water|oil|vinegar|vanilla|cinnamon|yeast|baking soda|cornstarch)"
+PLACED = re.compile(rf"(?<=\b)({_PUT}) (?:in|into) (?:the )?(?:(?:pie|pizza|tart) )?crusts?\b|\bfor (?:the )?(?:(?:pie|pizza|tart) )?crusts?\b")
 
 
 # "sambal (check label for wheat)" asks a question; it doesn't say it has wheat.
@@ -297,10 +323,10 @@ def ingredient(name: str, note: str, rules: Iterable[str]) -> dict:
     rules = list(rules)
     if not rules:
         return {"verdict": "ok", "has": {}}
-    full = SWAPPED_OUT.sub(" ", _clean(name))
+    full = PLACED.sub(lambda m: m[1] or " ", SWAPPED_OUT.sub(" ", _clean(name)))
     asks = bool(ASKS.search(full + " " + _clean(note)))
     full = ASKS.sub(" ", full)
-    side = ASKS.sub(" ", SWAPPED_OUT.sub(" ", _clean(note)))
+    side = ASKS.sub(" ", PLACED.sub(lambda m: m[1] or " ", SWAPPED_OUT.sub(" ", _clean(note))))
     rest = FINE.sub(" ", full)
     has: dict[str, str] = {}
     check, dairy, claimed = asks, full, set()
@@ -328,7 +354,7 @@ def ingredient(name: str, note: str, rules: Iterable[str]) -> dict:
         return {"verdict": "check", "has": {}}
     # Known to be plain, or known only for gluten or dairy that isn't avoided
     # here. Naming a meat or a drink doesn't make a dish known: "crepe, with meat".
-    known = rest != full or any(p.search(rest) for p in (PLAIN, GLUTEN, DAIRY, LABEL))
+    known = not MADE.search(NOT_MADE.sub(" ", full)) and (rest != full or any(p.search(rest) for p in (PLAIN, GLUTEN, DAIRY, LABEL)))
     if claimed and not known:
         return {"verdict": "ok" if claimed >= set(rules) else "check", "has": {}}
     return {"verdict": "ok" if known else "unknown", "has": {}}

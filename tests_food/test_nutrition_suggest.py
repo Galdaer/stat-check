@@ -77,7 +77,7 @@ def test_a_scanned_food_is_judged_by_its_list():
     def verdict(name, broken, food="plant butter"):
         got = diet.recipe([(name, "")], STRICT, lambda n: broken if n == food else None)
         return got["verdict"]
-    assert diet.recipe([("plant butter", "")], STRICT)["verdict"] == "no"
+    assert diet.recipe([("plant butter", "")], STRICT)["verdict"] == "check", "not dairy, but read the label"
     assert verdict("plant butter", set()) == "check"  # clean, but never called fine
     assert verdict("plant butter", {"dairy"}) == "no" and verdict("oat milk", {"gluten"}, "oat milk") == "no"
     assert verdict("butter", set()) == "no"  # another food keeps its own verdict
@@ -90,11 +90,30 @@ def test_bagel_seasoning_has_no_bagel(name):
     assert diet.ingredient("everything bagel", "", STRICT)["verdict"] == "no"
 
 
-@pytest.mark.parametrize("name", ["plant butter", "lactose-free milk", "lactose-free cheddar", "dairy-free lactose-free cheese", "dairy-free cookies and butter",
+@pytest.mark.parametrize("name", ["plant butter and milk", "egg plant with butter", "lactose-free milk", "lactose-free cheddar", "dairy-free lactose-free cheese", "dairy-free cookies and butter",
                                   "dairy-free cookies with cream", "dairy-free cookies, cheddar", "vegan or regular butter", "dairy-free butter, milk", "butter (dairy-free if needed)",
                                   "vegan sausage & cheese", "dairy-free cookies / butter", "oat milk and cream"])
 def test_the_claim_covers_nothing_else(name):
     assert "dairy" in diet.ingredient(name, "", STRICT)["has"]
+
+
+@pytest.mark.parametrize("name", ["1/4 tsp salt in crust, 1/2 tsp in filling", "2 eggs in crust, 1 for egg wash", "3 eggs for the pie crust", "2 bay leaves", "1 tbsp gochugaru",
+                                  "1/2 cup ground flaxseed", "21 g Dutch-processed cocoa", "50 g dried cherries", "pumpkin pie spice", "2 apples for pie",
+                                  "2/3 cup creamy peanut butter", "white truffle oil", "pistachio paste", "dried tart cherries", "1 lb ground beef for meatballs"])
+def test_a_plain_food_is_fine_wherever_it_goes(name):
+    assert diet.ingredient(name, "", STRICT) == {"verdict": "ok", "has": {}}
+
+
+@pytest.mark.parametrize("name", ["crust", "pie crust", "salmon in crust", "flour for the crust", "pizza crust, for the crust"])
+def test_a_crust_has_gluten(name):
+    assert "gluten" in diet.ingredient(name, "", STRICT)["has"]
+
+
+@pytest.mark.parametrize("name", ["apple pie", "cherry pie", "blueberry muffin", "banana cake", "almond cookies", "fish sticks", "corn flakes", "rice cereal",
+                                  "chicken nuggets", "breaded shrimp", "cocoa puffs", "date bar", "gochujang",
+                                  "turkey gravy mix", "vanilla coffee creamer", "cinnamon rolls", "salmon sushi roll", "pork meatballs", "French onion dip", "onion rings"])
+def test_a_plain_food_in_the_name_does_not_clear_a_made_one(name):
+    assert diet.ingredient(name, "", STRICT)["verdict"] == "unknown"
 
 
 def test_recipe_is_only_as_good_as_its_worst_ingredient():
