@@ -20,7 +20,7 @@ TZ = ZoneInfo("America/New_York")
 
 
 @pytest.mark.parametrize("rule,no,check,ok", [
-    ("gluten", ["wheat flour", "beer"], ["gluten-free bread", "tamari"], ["eggs", "white rice"]),
+    ("gluten", ["wheat flour", "beer"], ["gluten-free bread and crackers", "tamari"], ["eggs", "white rice"]),
     ("dairy", ["butter", "lactose-free milk"], ["vegan butter"], ["coconut milk", "butternut squash"]),
     ("egg", ["2 eggs", "mayonnaise", "egg noodles", "meringue"], ["vegan mayo", "fresh pasta", "ranch dressing"], ["eggplant", "chicken thigh"]),
     ("fish", ["salmon filets", "fish sauce", "Worcestershire sauce", "anchovies", "Caesar dressing"], ["vegan fish sauce"], ["chicken", "shrimp"]),

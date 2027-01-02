@@ -47,6 +47,21 @@ class Dish:
     frozen: int = 0  # portions in the freezer that nothing on the plan needs
 
 
+@dataclass(eq=False)
+class Drink:
+    """Something in the pantry to have a glass of."""
+    food_id: int
+    name: str
+    amounts: dict[str, float]  # a glass
+    glasses: int
+    until: Optional[date] = None  # its use-by date
+    check: list[str] = field(default_factory=list)
+
+
+GLASS_G, GLASSES = 240.0, 2  # a cup, and the most on one day
+WORTH_IT = 0.03  # of a day's score; less than this isn't worth a line on the plan
+
+
 @dataclass(frozen=True)
 class Meal:
     main: Optional[Dish] = None
@@ -137,14 +152,32 @@ class Planner:
         first = self.slots[0][0]
         return {d.id: d for i, m in enumerate(week) for d in (m.main, m.side) if d and when[(i, d.id)] >= first}
 
+    def day_score(self, d: date, got: dict[str, float]) -> float:
+        part = self.of_day[d]
+        out = 3 * sum(min(got.get(k, 0.0) / (t * part), 1.0) for k, t in self.targets.items()) / max(len(self.targets), 1)
+        if self.kcal:
+            out -= 5 * min(abs(got.get("energy_kcal", 0.0) / (self.kcal * part) - 1), 1.0)
+        return out - 4 * max(0.0, got.get("sodium_mg", 0.0) / (self.sodium * part) - 1)
+
+    def drinks(self, totals: dict[date, dict[str, float]], on_hand: Sequence[Drink]) -> dict[date, list[Drink]]:
+        """Glasses that fill what the meals leave short. Adds them to totals."""
+        left, out = {id(x): x.glasses for x in on_hand}, {}
+        for d, got in totals.items():
+            for _ in range(GLASSES):
+                now = self.day_score(d, got)
+                best = max(((self.day_score(d, {k: got.get(k, 0.0) + x.amounts.get(k, 0.0) for k in {*got, *x.amounts}}) - now, -i, x)
+                            for i, x in enumerate(on_hand) if left[id(x)] > 0 and (x.until is None or x.until >= d)), default=None, key=lambda b: b[:2])
+                if best is None or best[0] < WORTH_IT:
+                    break
+                x = best[2]
+                left[id(x)] -= 1
+                out.setdefault(d, []).append(x)
+                for k, v in x.amounts.items():
+                    got[k] = got.get(k, 0.0) + v
+        return out
+
     def score(self, week: list[Meal]) -> float:
-        out = 0.0
-        for d, got in self.totals(week).items():
-            part = self.of_day[d]
-            out += 3 * sum(min(got.get(k, 0.0) / (t * part), 1.0) for k, t in self.targets.items()) / max(len(self.targets), 1)
-            if self.kcal:
-                out -= 5 * min(abs(got.get("energy_kcal", 0.0) / (self.kcal * part) - 1), 1.0)
-            out -= 4 * max(0.0, got.get("sodium_mg", 0.0) / (self.sodium * part) - 1)
+        out = sum(self.day_score(d, got) for d, got in self.totals(week).items())
         when, times, waste = self.cooking(week)
         out -= 0.25 * times + 0.06 * min(waste, 30)
         mains = [m.main for m in week if m.main]
@@ -209,7 +242,7 @@ def _and(names: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
-def propose(planner: Planner, label: Callable[[str], str]) -> dict:
+def propose(planner: Planner, label: Callable[[str], str], drinks: Sequence[Drink] = ()) -> dict:
     """The best week, ready to show and to save. label names a nutrient."""
     p = planner
     if not p.slots:
@@ -231,6 +264,13 @@ def propose(planner: Planner, label: Callable[[str], str]) -> dict:
                           "protein_g": round(dish.amounts.get("protein_g", 0) * n), "check": dish.check})
     used = [d for m in week for d in (m.main, m.side) if d]
     totals, whole = p.totals(week), sum(p.of_day.values())
+    for day, glasses in p.drinks(totals, drinks).items():
+        first = next(meal for d, meal in p.slots if d == day)
+        for x in {id(g): g for g in glasses}.values():
+            n = sum(g is x for g in glasses)
+            meals.append({"date": day.isoformat(), "meal": first, "tandoor_id": None, "food_id": x.food_id, "grams": GLASS_G, "name": x.name, "servings": n,
+                          "note": "", "side": True, "kcal": round(x.amounts.get("energy_kcal", 0) * n), "protein_g": round(x.amounts.get("protein_g", 0) * n), "check": x.check})
+    meals.sort(key=lambda m: m["date"])
     gets = {k: sum(t.get(k, 0.0) for t in totals.values()) / (t_ * whole) for k, t_ in p.targets.items()}
     buy: dict[str, str] = {}
     for d in p.cooked(week, when).values():

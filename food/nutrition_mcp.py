@@ -347,7 +347,9 @@ def build_mcp(service: ServiceFactory, auth=None) -> FastMCP:
     def update_pantry(changes: list[dict]) -> list[dict]:
         """Change pantry entries: [{"entry_id": 12, "amount": 1.5}]. amount is
         what's LEFT; 0 means used up (it leaves the list, Tandoor keeps its
-        history). Also "location" (moved to the freezer), "use_by" ("" clears
+        history). What they log in their app comes out by itself (get_day says
+        pantry_taken on those entries), so don't lower it again for those.
+        Also "location" (moved to the freezer), "use_by" ("" clears
         it) and "note"; only what you give changes. After cooking, send every
         ingredient used in one call."""
         return call(service().update_pantry, changes)

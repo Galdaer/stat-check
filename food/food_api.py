@@ -284,7 +284,10 @@ def readings_again() -> dict:
 
 
 @app.get("/api/foods/search")
-def search_foods(q: str, limit: int = Query(10, ge=1, le=50)) -> dict:
+def search_foods(q: str, limit: int = Query(10, ge=1, le=50), on_hand: bool = False) -> dict:
+    """on_hand: also what's cooked or in the pantry by that name."""
+    if on_hand:
+        return {"on_hand": run(get_service().find_on_hand, q), **run(get_service().search_foods, q, None, limit)}
     return run(get_service().search_foods, q, None, limit)
 
 
@@ -1385,6 +1388,7 @@ class ItemIn(BaseModel):
     food_id: Optional[int] = None
     grams: Optional[float] = Field(None, gt=0, le=20000)
     retention_code: Optional[str] = None
+    pantry_id: Optional[int] = None  # the pantry entry it came out of
 
 
 class ItemsIn(BaseModel):
@@ -1405,6 +1409,12 @@ def log_items(body: ItemsIn) -> dict:
                body.eaten_on, body.meal, body.confirmed, body.plan_id)
 
 
+@app.delete("/api/intake/{entry_id}/pantry")
+def put_back(entry_id: int) -> dict:
+    """What logging this took out of the pantry goes back in. It stays logged."""
+    return {"back": run(get_service().put_back, f"i{entry_id}")}
+
+
 @app.get("/api/recent")
 def recent() -> dict:
     return run(get_service().recent)
@@ -1422,6 +1432,11 @@ def mark_day(day: str, body: DayMarkIn) -> dict:
 @app.get("/api/barcode/{code}")
 def barcode(code: str) -> dict:
     return run(get_service().barcode, code)
+
+
+@app.get("/api/barcode/{code}/package")
+def package(code: str) -> dict:
+    return run(get_service().package, code)
 
 
 class BarcodeIn(BaseModel):

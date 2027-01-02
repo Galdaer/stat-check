@@ -54,10 +54,23 @@ def test_a_note_can_only_add_doubt():
     assert diet.ingredient("butter", "or use oil to keep it dairy-free", STRICT)["verdict"] == "no"
 
 
-@pytest.mark.parametrize("name", ["dairy-free plant butter", "dairy-free plant butter sticks", "dairy-free cheddar shreds", "dairy-free Greek yogurt",
-                                  "dairy-free cream cheese", "Dairy free feta crumbles", "vegan sour cream", "non-dairy vanilla ice cream", "plant-based butter", "unsweetened oat milk"])
-def test_a_dairy_free_food_needs_its_label_read_not_leaving_out(name):
+@pytest.mark.parametrize("name", ["dairy-free plant butter", "dairy-free cheddar shreds", "dairy-free cream cheese", "dairy-free Greek yogurt", "Dairy free feta crumbles", "certified gluten-free rolled oats",
+                                  "gluten free oats", "GF tamari", "tamari (GF)", "gluten-free soy sauce", "nutritional yeast"])
+def test_a_claim_in_the_name_is_enough(name):
+    assert diet.ingredient(name, "", STRICT) == {"verdict": "ok", "has": {}}
+
+
+@pytest.mark.parametrize("name", ["vegan sour cream", "non-dairy vanilla ice cream", "plant-based butter", "unsweetened oat milk",  # not claims that settle it
+                                  "gluten-free bread", "gluten-free flour tortillas",  # settled for one, not the other
+                                  "GF tamari and soy sauce", "gluten-free crepe", "soy sauce (gluten-free if needed), gluten-free", "nutritional yeast seasoning"])
+def test_what_a_claim_leaves_open_is_still_asked(name):
     assert diet.ingredient(name, "", STRICT) == {"verdict": "check", "has": {}}
+
+
+def test_a_claim_settles_only_its_own_rule():
+    assert diet.ingredient("gluten-free bread", "", ["gluten"])["verdict"] == "ok" and diet.ingredient("gluten-free bread", "", ["dairy"])["verdict"] == "check"
+    assert diet.ingredient("not gluten-free bread", "", ["gluten"])["verdict"] != "ok" and "gluten" in diet.ingredient("brewer's yeast", "", ["gluten"])["has"]
+    assert diet.recipe([("dairy-free cheddar shreds", "")], STRICT, lambda n: {"dairy"})["verdict"] == "no", "its ingredient list goes first"
 
 
 def test_a_scanned_food_is_judged_by_its_list():

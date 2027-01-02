@@ -82,3 +82,16 @@ def test_the_freezer_waits_its_turn():
     # One portion at a time, so nothing is bought or cooked for these.
     got = _week([d], _slots(3, ("Dinner",)), kcal=1714)
     assert got["buy"] == [] and [m["note"][:18] for m in got["meals"]][1:] == ["From your freezer."] * 2
+
+
+def test_a_glass_of_what_they_have_fills_what_is_short():
+    dishes = [_dish(i, 700) for i in range(6)]
+    oat = plan.Drink(-11, "oat milk", {"energy_kcal": 120, "calcium_mg": 350, "sodium_mg": 100}, 3, date(2026, 12, 30), ["oat milk"])
+    def week(drinks, **targets):
+        p = plan.Planner(dishes, _slots(4), {}, {"protein_g": 80, **targets}, 2000, 2300)
+        return plan.propose(p, str, drinks)
+    got = week([oat], calcium_mg=1000)
+    poured = [m for m in got["meals"] if m.get("food_id") == -11]
+    assert poured and sum(m["servings"] for m in poured) <= 3 and all(m["date"] <= "2026-12-30" and m["grams"] == 240 and m["servings"] <= 2 for m in poured)
+    assert all(m["tandoor_id"] is None and m["side"] for m in poured) and [m["date"] for m in got["meals"]] == sorted(m["date"] for m in got["meals"])
+    assert not [m for m in week([oat])["meals"] if m.get("food_id")], "nothing it fills is short"

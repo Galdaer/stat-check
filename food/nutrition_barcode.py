@@ -159,7 +159,7 @@ def from_off(product: dict, diet: Mapping[str, str]) -> Optional[dict]:
 
 def ask_off(code: str) -> Optional[dict]:
     r = requests.get(OFF_URL + code, headers=AGENT, timeout=8, params={
-        "fields": "product_name,brands,serving_size,serving_quantity,allergens_tags,ingredients_text,ingredients_text_en,lang,nutriments"})
+        "fields": "product_name,brands,quantity,serving_size,serving_quantity,allergens_tags,ingredients_text,ingredients_text_en,lang,nutriments"})
     if r.status_code == 404:
         return None
     r.raise_for_status()

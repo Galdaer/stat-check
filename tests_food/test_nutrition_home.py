@@ -1057,3 +1057,98 @@ def test_every_connection_can_be_saved_from_the_app():
 def test_eaten_portions_leave_the_fridge_first():
     assert home.in_freezer({"portions": 4, "portions_logged": 1, "frozen": 2}) == 2
     assert home.in_freezer({"portions": 4, "portions_logged": 3, "frozen": 2}) == 1 and home.in_freezer({"portions": 1, "portions_logged": 1}) == 0
+
+
+@pytest.mark.parametrize("said,want", [("52 fl oz", (52, "fl oz")), ("12 ct / 12 fl oz", (144, "fl oz")), ("0.5 gal", (64, "fl oz")), ("18 ct", (18, "piece")), ("6 x 330 ml", (1980, "ml")),
+                                       ("16 ounces", (16, "oz")), ("2.5 lbs", (2.5, "lb")), ("52 fl oz (1.54 L)", (52, "fl oz")), ("1 each", None), ("", None), ("0 oz", None)])
+def test_what_a_package_holds(said, want):
+    got = home.package_size(said)
+    assert (got and (got["amount"], got["unit"])) == want
+
+
+def test_what_is_eaten_comes_out_of_the_fridge_first():
+    def bag(i, amount, unit, location="Fridge", use_by=None, food="salmon filets"):
+        return {"entry_id": i, "food": food, "amount": amount, "unit": unit, "location": location, "use_by": use_by}
+    def out(grams, *bags):
+        took, vague = home.take_out(grams, list(bags))
+        return [(p["entry_id"], n) for p, n in took], [p["entry_id"] for p in vague]
+    assert out(227, bag(1, 64, "oz", "Freezer"), bag(2, 1, "lb")) == ([(2, .5)], [])
+    assert out(680, bag(1, 64, "oz", "Freezer"), bag(2, 1, "lb")) == ([(2, 1), (1, 7.99)], [])
+    assert out(460, bag(1, 64, "oz", "Freezer"), bag(2, 1, "lb")) == ([(2, 1)], []), "a few grams over aren't chased into the freezer"
+    assert out(100, bag(1, 1, "container"), bag(2, 1, "bunch")) == ([], [1, 2])
+    assert out(100, bag(1, 7, "piece", food="eggs", use_by="2026-12-30"), bag(2, 18, "piece", food="eggs", use_by="2027-01-20")) == ([(1, 2)], [])
+    assert out(240, bag(1, 52, "fl oz", food="oat milk")) == ([(1, 8.11)], [])
+
+
+@pytest.mark.parametrize("pantry,described,brand,want", [
+    ("Banana", "Bananas, raw", False, True), ("eggs", "Egg, whole, cooked, hard-boiled", False, True), ("salmon filets", "Fish, salmon, Atlantic, farmed, cooked, dry heat", False, True),
+    ("gala apples", "Apples, raw, gala, with skin", False, True), ("bone-in chicken thighs", "Chicken, broilers or fryers, dark meat, thigh, meat only, cooked", False, True),
+    ("unsweetened oat milk", "Planet Oat Unsweetened Extra Creamy oat milk (label)", True, True), ("original oat milk", "Planet Oat Unsweetened Extra Creamy oat milk (label)", True, False),
+    ("honey", "Honey Nut Cheerios", True, False), ("Basmati Rice", "Snacks, rice cakes, brown rice, plain", False, False), ("Banana", "Bread, banana", False, False),
+    ("peanuts", "Oil, peanut", False, False), ("olive oil", "Country Crock Plant Butter with olive oil, stick", True, False), ("milk", "Kroger chocolate ice cream (lactose-free milk)", True, False)])
+def test_which_food_in_the_pantry_it_was(pantry, described, brand, want):
+    assert home.is_it(pantry, described, brand) is want
+
+
+def test_the_list_counts_dates_amounts_and_the_other_meals():
+    def meal(day, rid):
+        return {"date": day, "meal": "Dinner", "name": f"Dish {rid}", "tandoor_id": rid}
+    def have(amount, unit="lb", use_by=None, location="Fridge"):
+        return [{"entry_id": 1, "food": "chicken thighs", "amount": amount, "unit": unit, "location": location, "use_by": use_by}]
+    week, needs = [meal("2026-12-25", 2), meal("2026-12-23", 1)], {1: [{"food": "chicken thighs", "amount": "1 lb", "note": ""}], 2: [{"food": "chicken thighs", "amount": "1 lb", "note": ""}]}
+    def buy(pantry):
+        got, covered = home.needed(week, needs, pantry, set())
+        return [(b["amount"], b["meals"]) for b in got], covered
+    assert buy(have(2)) == ([], ["chicken thighs"])
+    assert buy(have(1.5)) == ([("0.5 lb more", "Dish 2")], [])
+    assert buy(have(1)) == ([("1 lb", "Dish 2")], []), "the first meal takes all of it"
+    assert buy(have(5, use_by="2026-12-24")) == ([("1 lb", "Dish 2")], []), "past its date by the second"
+    assert buy(have(5, use_by="2026-12-24", location="Freezer")) == ([], ["chicken thighs"])
+    assert buy(have(1, "container")) == ([], ["chicken thighs"]), "nobody knows how much, so it's only named"
+
+
+class TestOutOfThePantry:
+    def stock(self, full, **more):
+        return full.stock_pantry([{"food": "lentils", "amount": 2, "unit": "lb", "location": "Pantry", **more}])[0]["entry_id"]
+
+    def left(self, full, food="lentils"):
+        return [i["amount"] for i in full.pantry(food, include_used_up=True)["items"]]
+
+    def test_logging_takes_it_out_once_and_undo_puts_it_back(self, full):
+        full.ensure_foods([1002])
+        entry = self.stock(full)
+        item = [{"food_id": 1002, "grams": 226.8, "pantry_id": entry}]
+        got = full.log_items("tap-00000001", item, confirmed=True)
+        assert got["pantry"] == {"took": [{"entry_id": entry, "food": "lentils", "amount": .5, "unit": "lb"}], "ask": []} and self.left(full) == [1.5]
+        assert full.log_items("tap-00000001", item, confirmed=True)["pantry"]["took"] == [] and self.left(full) == [1.5], "the same tap again"
+        assert full.get_day()["entries"][0]["pantry_taken"] is True
+        full.change_intake(got["entry_ids"][0], 453.6, confirmed=True)
+        assert self.left(full) == [1.0]
+        full.undo_intake(got["entry_ids"][0])
+        assert self.left(full) == [2.0] and full.put_back(f"i{got['entry_ids'][0]}") == []
+
+    def test_it_can_go_back_and_stay_logged(self, full):
+        full.ensure_foods([1002])
+        entry = self.stock(full)
+        got = full.log_items("tap-00000001", [{"food_id": 1002, "grams": 453.6, "pantry_id": entry}], confirmed=True)
+        assert full.put_back(f"i{got['entry_ids'][0]}") == [{"entry_id": entry, "amount": 2.0}] and len(full.get_day()["entries"]) == 1
+
+    def test_what_cant_be_measured_is_asked_about(self, full):
+        full.ensure_foods([1002])
+        entry = self.stock(full, unit="container", amount=1)
+        got = full.log_items("tap-00000001", [{"food_id": 1002, "grams": 100, "pantry_id": entry}], confirmed=True)
+        assert got["pantry"] == {"took": [], "ask": [{"entry_id": entry, "food": "lentils"}]} and self.left(full) == [1]
+
+    def test_the_pantry_being_away_never_stops_the_log(self, full, monkeypatch):
+        full.ensure_foods([1002])
+        monkeypatch.setattr(full, "pantry", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
+        got = full.log_items("tap-00000001", [{"food_id": 1002, "grams": 100}], confirmed=True)
+        assert got["logged"] and got["pantry"] == {"took": [], "ask": []}
+
+    def test_what_they_have_is_found_first(self, full):
+        full.ensure_foods([1002])
+        entry = self.stock(full)
+        full.log_items("tap-00000001", [{"food_id": 1002, "grams": 45.36, "pantry_id": entry}], confirmed=True)
+        got, = full.find_on_hand("lentil")
+        assert got == {"food_id": 1002, "pantry_id": entry, "name": "lentils", "amount": 1.9, "unit": "lb", "location": "Pantry"}
+        assert full.find_on_hand("zzz") == [] and full.find_on_hand(" ") == []

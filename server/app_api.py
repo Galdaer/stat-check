@@ -370,6 +370,7 @@ class ItemIn(BaseModel):
     food_id: Optional[int] = None
     grams: Optional[float] = Field(None, gt=0, le=20000)
     retention_code: Optional[str] = Field(None, max_length=10)
+    pantry_id: Optional[int] = Field(None, ge=1)  # the pantry entry it came out of
 
 
 class EatenIn(BaseModel):
@@ -399,6 +400,11 @@ def ate_instead(entry_id: int, body: AteIn) -> dict:
 @app.delete("/api/eaten/{entry_id}")
 def not_eaten(entry_id: int) -> dict:
     return change(food, "DELETE", f"/api/intake/{entry_id}", None, None)
+
+
+@app.delete("/api/eaten/{entry_id}/pantry")
+def put_back(entry_id: int) -> dict:
+    return change(food, "DELETE", f"/api/intake/{entry_id}/pantry", None, None)
 
 
 class FinishedIn(BaseModel):
@@ -459,6 +465,11 @@ Barcode = Path(pattern=r"^\d{8,14}$")
 @app.get("/api/barcode/{code}")
 def barcode(code: str = Barcode) -> dict:
     return change(food, "GET", f"/api/barcode/{code}", None, None)
+
+
+@app.get("/api/barcode/{code}/package")
+def package(code: str = Barcode) -> dict:
+    return change(food, "GET", f"/api/barcode/{code}/package", None, None)
 
 
 class LabelIn(BaseModel):

@@ -8,6 +8,7 @@ aims for is only ever a setting there, never in this code.
 
 from __future__ import annotations
 
+import math
 import re
 import secrets
 from datetime import date, timedelta
@@ -19,6 +20,8 @@ from nutrition_dri import STATUS
 from nutrition_log import is_liquid as named_as_a_drink
 from nutrition_units import UNITS
 from nutrition_diet import ingredient as diet_check
+from nutrition_match_names import PIECES
+from nutrition_reserve import measure
 from nutrition_suggest import covers, ALWAYS_THERE, labels, same_food, words
 from said import Missing, Wrong
 
@@ -542,6 +545,83 @@ def recipe_needs(needs: list[dict], times: float, pantry: list[dict], listed: se
     return [{"key": r["key"], "name": r["name"], "amount": " + ".join(r["amounts"])[:200], "pantry": r["pantry"], "listed": r["listed"]} for r in out.values()]
 
 
+# ---------------------------------------------------------------- what's in a pantry entry, and taking some out
+
+CONTAINERS = re.compile(r"(?:containers?|packages?|cartons?|bottles?|jars?|boxe?s?|bags?|tubs?)", re.I)
+SIZE = re.compile(r"(?:(\d{1,3})\s*(?:x|ct|count|pk|pack|cans?|bottles?|pouches)\s*[x/]?\s*)?(\d+(?:\.\d+)?)\s*"
+                  r"(fl\.?\s*oz|fluid ounces?|oz|ounces?|lbs?|pounds?|ct|count|pt|pints?|qt|quarts?|gal|gallons?|kg|g|ml|l)\b", re.I)
+SIZES = {"fl": ("fl oz", 1), "ou": ("oz", 1), "oz": ("oz", 1), "lb": ("lb", 1), "po": ("lb", 1), "ct": ("piece", 1), "co": ("piece", 1),
+         "pt": ("fl oz", 16), "pi": ("fl oz", 16), "qt": ("fl oz", 32), "qu": ("fl oz", 32), "ga": ("fl oz", 128), "kg": ("kg", 1), "g": ("g", 1), "ml": ("ml", 1), "l": ("l", 1)}
+
+
+def package_size(said: str) -> Optional[dict]:
+    """"52 fl oz", "12 ct / 12 fl oz" or "0.5 gal" as an amount and a unit the pantry uses."""
+    got = SIZE.search(said or "")
+    if not got or float(got[2]) <= 0:
+        return None
+    unit, times = SIZES[got[3].casefold()[:2]]
+    return {"amount": round(float(got[2]) * times * int(got[1] or 1), 2), "unit": unit}
+
+
+def piece_grams(food: str) -> Optional[float]:
+    """What one of it weighs, for something counted."""
+    have = set(words(food))
+    fits = [n for n in PIECES if set(words(n)) <= have and words(n) and words(n)[-1] == (words(food) or ("",))[-1]]
+    said = food.casefold()  # "eggs" aren't "egg yolk", though both are kept as egg
+    return PIECES[max(fits, key=lambda n: (len(words(n)), len(n) if n in said else 0, -len(n)))][1] if fits else None
+
+
+def holds_grams(p: dict) -> Optional[float]:
+    """What a pantry entry weighs. A drink counts as water. None when its unit says nothing, like a bunch."""
+    got = measure(float(p["amount"]), p.get("unit"))
+    if got is None:
+        return None
+    each = piece_grams(p["food"]) if got[0] == "count" else 1.0
+    return got[1] * each if each else None
+
+
+def in_date(p: dict, day: str) -> bool:
+    return "freezer" in str(p.get("location") or "").casefold() or not p.get("use_by") or p["use_by"] >= day
+
+
+def take_out(grams: float, bags: list[dict]) -> tuple[list[tuple[dict, float]], list[dict]]:
+    """([(entry, how much of it in its own unit)], the entries that can't be measured). The fridge goes first,
+    then the soonest use-by date, and the freezer last. A last sliver isn't left behind, nor chased into the next one."""
+    def order(p: dict) -> tuple:
+        place = str(p.get("location") or "").casefold()
+        return 2 if "freezer" in place else 0 if "fridge" in place or "refrigerator" in place else 1, p.get("use_by") or "9999"
+
+    out: list[tuple[dict, float]] = []
+    vague, left = [], grams
+    for p in sorted(bags, key=order):
+        has = holds_grams(p)
+        if not has:
+            vague.append(p)
+        elif left > 0.05 * grams:
+            share = 1.0 if left >= 0.95 * has else left / has
+            out.append((p, p["amount"] if share == 1.0 else round(p["amount"] * share, 2)))
+            left -= has * share
+    return [(p, n) for p, n in out if n > 0], vague
+
+
+# USDA files these under a kind first: "Fish, salmon", "Nuts, almonds".
+_KINDS_FIRST = {"fish", "spice", "soup", "beverage", "nut", "seed", "cheese", "crustacean", "mollusk", "sauce"}
+COOKED = re.compile(r"\b(?:cooked|boiled|roasted|baked|grilled|braised|steamed|fried|poached|dry heat|moist heat)\b", re.I)
+
+
+def is_it(pantry: str, described: str, made_by: bool = False) -> bool:
+    """Is this pantry food what a nutrition entry describes? made_by: a brand's product, whose name ends in what it is."""
+    want = words(pantry)
+    plain = re.split(r"[,(]|\bwith\b", described) if made_by else described.split(",")
+    parts = [w for w in (words(x) for x in plain) if w]
+    have = {w for part in parts for w in part}
+    if not want or not parts or not set(want) <= have:
+        return False
+    if made_by:
+        return parts[0][-1] == want[-1]
+    return parts[0][-1] == want[-1] or parts[0][0] in want or (parts[0][0] in _KINDS_FIRST and len(parts) > 1 and parts[1][-1] == want[-1])
+
+
 def grams_said(meal: dict) -> str:
     """What a planned plain food takes: "135 g"."""
     return f"{round(meal['grams'] * float(meal.get('servings') or 1), 1):g} g"
@@ -549,17 +629,19 @@ def grams_said(meal: dict) -> str:
 
 def needed(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict],
            cooked: set[int]) -> tuple[list[dict], list[str]]:
-    """(what to buy, what the pantry seems to cover). A dish planned twice is
-    cooked once, so its ingredients count once. Amounts in the pantry aren't
-    compared with the recipe's, because their units rarely match; what's
-    covered is named so they can check."""
+    """(what to buy, what the pantry seems to cover), meal by meal in date order.
+    What's past its use-by date on the day isn't counted, and what one meal
+    takes isn't there for the next. Amounts are compared when both are known,
+    and only the rest is bought; otherwise having some counts as having it.
+    A dish planned twice from one cooking counts once."""
     buy: dict[str, dict] = {}
     have: dict[str, str] = {}
     seen: set[int] = set()
-    for m in meals:
+    left = {id(p): holds_grams(p) for p in pantry}
+    for m in sorted(meals, key=lambda m: m.get("date") or ""):
         rid = m.get("tandoor_id")
         if m.get("food_id"):  # a plain food is its own only ingredient, each time it's planned
-            takes = [{"food": m["name"], "amount": grams_said(m)}]
+            takes = [{"food": m["name"], "amount": grams_said(m), "grams": m["grams"] * float(m.get("servings") or 1)}]
         elif not rid or rid in seen or rid in cooked:
             continue
         else:
@@ -569,16 +651,40 @@ def needed(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict],
             key = food_key(n["food"])
             if key in ALWAYS_THERE:
                 continue
-            if any(p["amount"] > 0 and covers(p, n["food"]) for p in pantry):
-                have.setdefault(key, labels([n["food"]])[0])
-                continue
+            amount, grams = n["amount"], n.get("grams") or grams_taken(n)
+            bags = [p for p in pantry if p["amount"] > 0 and covers(p, n["food"]) and in_date(p, m.get("date") or "")]
+            if bags:
+                known = [left[id(p)] for p in bags]
+                there = sum(g for g in known if g is not None)
+                if grams is None or None in known or there >= 0.9 * grams:
+                    have.setdefault(key, labels([n["food"]])[0])
+                    short = 0.0
+                else:
+                    short = grams - there
+                if grams is not None and None not in known:
+                    want = grams
+                    for p in bags:
+                        used = min(want, left[id(p)] or 0.0)
+                        left[id(p)] = (left[id(p)] or 0.0) - used
+                        want -= used
+                if not short:
+                    continue
+                if there > 0.05 * (grams or 0):
+                    amount = more_of(short, bags[0])
             row = buy.setdefault(key, {"key": key, "name": labels([n["food"]])[0], "amounts": [], "meals": []})
-            if n["amount"]:
-                row["amounts"].append(n["amount"])
+            if amount:
+                row["amounts"].append(amount)
             if m["name"] not in row["meals"]:
                 row["meals"].append(m["name"])
     return ([{"key": b["key"], "name": b["name"], "amount": " + ".join(b["amounts"]), "meals": ", ".join(b["meals"])}
-             for b in buy.values()], sorted(have.values(), key=str.casefold))
+             for b in buy.values()], sorted((v for k, v in have.items() if k not in buy), key=str.casefold))
+
+
+def more_of(grams: float, p: dict) -> str:
+    """"1.5 lb more", in the unit their pantry has it in."""
+    n = float(p["amount"]) * grams / (holds_grams(p) or grams)
+    unit = p.get("unit") or ""
+    return f"{math.ceil(n):g} more" if unit.casefold() in ("", "piece") else f"{math.ceil(n * 10) / 10:g} {unit} more"
 
 
 SALTY = re.compile(r"\b(?:broth|stock|bouillon|tamari|soy sauce)\b", re.I)

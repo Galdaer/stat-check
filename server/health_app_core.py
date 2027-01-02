@@ -485,9 +485,10 @@ def recent_foods(food: Callable, now: datetime) -> dict:
 
 
 def find_foods(food: Callable, q: str) -> dict:
-    """Their own foods first, then USDA's plain ones."""
-    got = food("GET", "/api/foods/search", {"q": q, "limit": 15}, None)
-    return {"foods": [{"food_id": f["food_id"], "name": f["description"]}
+    """What they have first, then their own foods, then USDA's plain ones."""
+    got = food("GET", "/api/foods/search", {"q": q, "limit": 15, "on_hand": True}, None)
+    return {"on_hand": got.get("on_hand") or [],
+            "foods": [{"food_id": f["food_id"], "name": f["description"]}
                       for f in [*got["own_foods"], *got["fdc_foods"]]]}
 
 

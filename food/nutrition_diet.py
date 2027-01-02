@@ -43,7 +43,8 @@ GLUTEN = _any("flour, wheat, bread, breadcrumb, panko, crust, crouton, naan, pit
               "pasta, spaghetti, macaroni, noodle, orzo, ramen, udon, couscous, bulgur, farro, spelt, semolina, "
               "seitan, barley, rye, malt, beer, soy sauce, shoyu, teriyaki, hoisin, oyster sauce, "
               "sweet and sour sauce, shaoxing, shaoxing wine, chinese cooking wine, cornbread, muffin mix, "
-              "corn muffin mix, pancake mix, cake mix, puff pastry, pastry, dumpling, wonton, flour tortilla")
+              "corn muffin mix, pancake mix, cake mix, puff pastry, pastry, dumpling, wonton, flour tortilla, "
+              "brewer's yeast, brewers yeast")
 DAIRY = _any("milk, buttermilk, butter, ghee, cream, half and half, cheese, cheddar, parmesan, parmigiano, "
              "mozzarella, feta, gouda, gruyere, ricotta, pecorino, halloumi, paneer, brie, stilton, queso, "
              "yogurt, yoghurt, kefir, whey, casein, custard, ice cream, ranch")
@@ -52,7 +53,7 @@ LABEL = _any("broth, stock, bouillon, tamari, coconut amino, amino, worcestershi
              "dijon, mayo, mayonnaise, ketchup, bbq sauce, barbecue sauce, salsa, hummus, tahini, pesto, dressing, "
              "curry powder, chili powder, chilli powder, garam masala, seasoning, spice mix, rub, tortilla, "
              "tortilla chip, oat, granola, bacon, ham, sausage, chorizo, pepperoni, deli, rotisserie, jerky, "
-             "hash brown, fries, baking powder, nutritional yeast, passata, pasta sauce, marinara, soda, "
+             "hash brown, fries, baking powder, passata, pasta sauce, marinara, soda, "
              "dr. pepper, sauce, soup, chocolate, cocoa mix, protein powder, veggie burger, tofu, tempeh")
 PLAIN = _any("water, salt, pepper, peppercorn, sugar, honey, maple syrup, agave, stevia, coconut sugar, oil, lard, "
              "pork fat, shortening, vinegar, lemon, lime, orange, juice, wine, sherry, mirin, baking soda, cornstarch, "
@@ -95,6 +96,22 @@ MIXED = _any("bread, breadcrumb, panko, crust, crouton, naan, pita, bagel, biscu
              "wonton, flour tortilla, soy sauce, teriyaki, hoisin, oyster sauce, sweet and sour sauce, "
              "ice cream, custard, ranch, queso")
 NOTHING = re.compile(r"(?!)")
+_NAMED = "(?:" + "|".join(p.pattern for p in (GLUTEN, DAIRY, LABEL, MIXED, FINE_PACKAGED)) + ")"
+
+
+def _claim(says: str, foods: str = _NAMED) -> re.Pattern:
+    """A claim and the food it describes: "gluten-free soy sauce", "tamari (GF)". Nothing past a comma, "and",
+    "or" or "with", and not "gluten-free if needed"."""
+    food = rf"{foods}(?:[\s-]+{foods})*"
+    return re.compile(rf"(?<!not )(?<!non )(?<!non-)\b(?:{says})\b[\s-]+(?:(?!and\b|or\b|with\b|plus\b|in\b|for\b|if\b|lactose\b)[a-z']+[\s-]+){{0,3}}?{food}"
+                      rf"|{food}\s*[,(]?\s*(?:{says})(?=\s*(?:[),;]|$))")
+
+
+_GF, _DF = r"(?:certified[\s-]+)?(?:gluten[\s-]*free|gf)", r"(?:dairy|milk)[\s-]*free|df"
+# What settles a rule by the name alone. "Vegan" and "non-dairy" don't: a non-dairy creamer can hold casein.
+CLAIMS = {"gluten": _claim(_GF), "dairy": _claim(_DF)}
+# On the label list for their gluten only, so a gluten-free one has nothing left to ask about dairy.
+GF_NO_DAIRY = _claim(_GF, _any("oat, tamari, soy sauce, coconut amino, amino, rice noodle").pattern)
 
 EGG = _any("egg, yolk, mayo, mayonnaise, aioli, meringue, hollandaise, bearnaise, custard, frittata, omelet, omelette, "
            "quiche, eggnog, albumen, albumin, egg roll")
@@ -286,27 +303,34 @@ def ingredient(name: str, note: str, rules: Iterable[str]) -> dict:
     side = ASKS.sub(" ", SWAPPED_OUT.sub(" ", _clean(note)))
     rest = FINE.sub(" ", full)
     has: dict[str, str] = {}
-    check = asks
+    check, dairy, claimed = asks, full, set()
     for rule in rules:
-        r = RULES[rule]
+        r, mine = RULES[rule], CLAIMS[rule].sub(" ", full) if rule in CLAIMS else full
+        if rule == "dairy":
+            mine = dairy = GF_NO_DAIRY.sub(" ", mine)
+        claimed |= {rule} if mine != full else set()
         for t in r.tests:
-            word, marked = t.find(SAID_DF.sub(" ", full) if t is _DAIRY else full), bool(t.marked.search(full))
+            word, marked = t.find(SAID_DF.sub(" ", mine) if t is _DAIRY else mine), bool(t.marked.search(full))
+            marked = marked and (rule not in claimed or word is not None)
             if word and not marked:
                 has.setdefault(rule, word)
             check = check or marked or bool(t.find(side) and not t.marked.search(side) and not (
                 t is _DAIRY and MARKED_DF.search(side)))
-        check = check or bool(r.maybe.search(r.maybe_fine.sub(" ", full)))
+        check = check or bool(r.maybe.search(r.maybe_fine.sub(" ", mine)))
         if r.allergen:
-            check = check or bool(LABEL.search(rest) or MIXED.search(rest) or FINE_PACKAGED.search(full))
+            left = FINE.sub(" ", mine)
+            check = check or bool(LABEL.search(left) or MIXED.search(left) or FINE_PACKAGED.search(mine))
     if has:
         return {"verdict": "no", "has": has}
-    if "dairy" in rules and (MARKED_DF.search(full) or SAID_DF.search(full)):
+    if "dairy" in rules and (MARKED_DF.search(dairy) or SAID_DF.search(dairy)):
         check = True
     if check:
         return {"verdict": "check", "has": {}}
     # Known to be plain, or known only for gluten or dairy that isn't avoided
     # here. Naming a meat or a drink doesn't make a dish known: "crepe, with meat".
     known = rest != full or any(p.search(rest) for p in (PLAIN, GLUTEN, DAIRY, LABEL))
+    if claimed and not known:
+        return {"verdict": "ok" if claimed >= set(rules) else "check", "has": {}}
     return {"verdict": "ok" if known else "unknown", "has": {}}
 
 
