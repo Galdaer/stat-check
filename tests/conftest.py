@@ -8,6 +8,7 @@ functions, not FastAPI routing or pydantic validation."""
 import importlib.util
 import sys
 import types
+from datetime import datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +77,8 @@ def _install_stubs():
 
     pydantic_stub = types.ModuleType("pydantic")
     pydantic_stub.BaseModel = _StubBaseModel  # type: ignore[attr-defined]
+    pydantic_stub.AwareDatetime = datetime  # type: ignore[attr-defined]
+    pydantic_stub.Field = lambda default=None, **_: default  # type: ignore[attr-defined]
     sys.modules.setdefault("pydantic", pydantic_stub)
 
     requests_stub = types.ModuleType("requests")

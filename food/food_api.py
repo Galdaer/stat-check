@@ -848,6 +848,7 @@ class SettingsIn(BaseModel):
     low_sodium: Optional[bool] = None
     bulk_percent: Optional[float] = None
     bulk_extra: Optional[float] = None
+    thaw_days: Optional[float] = None  # how many days before a meal to take meat out of the freezer
     store_brand: Optional[bool] = None
     quest_announce: Optional[bool] = None
     dog_name: Optional[str] = Field(None, max_length=60)

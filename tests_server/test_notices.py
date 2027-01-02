@@ -76,11 +76,41 @@ class TestStrap:
         paths = {"health_morning_hrv": {"readings": [self.BAD]}}
         [one] = ask("strap", **paths)["alerts"]
         assert "12% of the beats were misread" in one["text"] and one["text"].endswith("before noon.")
-        assert ask("strap", NOW.replace(hour=12), **paths)["alerts"] == []
+        # One from just before noon still takes a while to arrive.
+        assert ask("strap", NOW.replace(hour=13), **paths)["alerts"][0]["text"].endswith("tomorrow morning.")
+        assert ask("strap", NOW.replace(hour=14), **paths)["alerts"] == []
 
     def test_a_good_one_or_none_is_quiet(self):
         assert ask("strap", health_morning_hrv={"readings": [{**self.BAD, "skipped_reason": None}]})["alerts"] == []
         assert ask("strap", health_morning_hrv={"readings": []})["alerts"] == []
+
+    def test_one_that_counts_is_its_own_alert(self):
+        good = {**self.BAD, "skipped_reason": None, "rmssd_ms": 41.6, "mean_hr": 57.8, "pct_beats_corrected": 1.24}
+        [one] = ask("reading", NOW.replace(hour=16), health_morning_hrv={"readings": [good]})["alerts"]
+        assert one["id"] == "reading:2026-12-29T07:10:00" and one["text"] == "It counts. HRV 42 ms, heart rate 58, and 1.2% of beats misread."
+        for other in ([self.BAD], [], [{**good, "date": "2026-12-28"}]):
+            assert ask("reading", health_morning_hrv={"readings": other})["alerts"] == []
+        stat = server(health_morning_hrv={"readings": [good]})
+        assert notices.notices(stat, lambda *_: {"pages_off": ["strap"]}, NOW, ["reading"])["alerts"] == []
+
+
+class TestReady:
+    def test_only_todays_and_once_whatever_the_score(self):
+        def got(day="2026-12-29", said="typical", old=False):
+            return ask("ready", health_readiness={"date": day, "is_stale": old, "interpretation": said})
+        assert [(a["id"], a["text"]) for a in got()["alerts"]] == [("ready:2026-12-29", "A typical day for you.")]
+        assert got(said="well_recovered")["alerts"][0]["id"] == "ready:2026-12-29"
+        assert got("2026-12-28", old=True)["alerts"] == []
+        for none in (404, 422):  # nothing to score yet isn't the same as not answering
+            assert ask("ready", health_readiness=none) == {"today": "2026-12-29", "alerts": [], "unread": []}
+        assert ask("ready", health_readiness=500)["unread"] == ["ready"]
+
+
+def test_thawing_comes_from_the_food_side():
+    def food(_method, path, *_):
+        return {"items": [{"entry_id": 7, "on": "2026-12-31", "food": "Chicken thighs", "text": "For curry."}]} if path == "/api/thaw" else {}
+    [one] = notices.notices(server(), food, NOW, ["thaw"])["alerts"]
+    assert one == {"kind": "thaw", "id": "thaw:7:2026-12-31", "title": "Thaw the chicken thighs", "text": "For curry."}
 
 
 class TestPressure:
@@ -113,7 +143,7 @@ class TestQuiet:
 
 
 def test_a_server_that_didnt_answer_is_not_good_news():
-    got = notices.notices(server(health_baseline_deviation=0, health_outliers=500, health_metric=500, health_morning_hrv=0,
+    got = notices.notices(server(health_baseline_deviation=0, health_outliers=500, health_metric=500, health_morning_hrv=0, health_readiness=500,
                                  heart_vitals_history=503), no_food, NOW, list(notices.KINDS))
     assert got["alerts"] == [] and got["unread"] == list(notices.KINDS)
 

@@ -1206,3 +1206,20 @@ class TestOutOfThePantry:
         got, = full.find_on_hand("lentil")
         assert got == {"food_id": 1002, "pantry_id": entry, "name": "lentils", "amount": 1.9, "unit": "lb", "location": "Pantry"}
         assert full.find_on_hand("zzz") == [] and full.find_on_hand(" ") == []
+
+
+@pytest.mark.parametrize("food,ahead,says", [("Chicken thighs", 1, [1]), ("Chicken thighs", 2, [1, 2]), ("Chicken thighs", 3, [1, 2, 3]), ("Cod", 3, [1])])
+def test_thawing_starts_as_early_as_they_asked_and_fish_never_sooner(food, ahead, says):
+    from datetime import timedelta
+    pantry = [{"entry_id": 1, "food": food, "amount": 2, "unit": "lb", "location": "Freezer", "use_by": None}]
+    def told(days):
+        meal = {"date": (TODAY + timedelta(days=days)).isoformat(), "meal": "Dinner", "name": "Dish", "tandoor_id": 9}
+        return home.thaw([meal], {9: [{"food": food}]}, pantry, TODAY, set(), ahead=ahead)
+    assert [d for d in (1, 2, 3, 4) if told(d)] == says
+
+
+def test_how_early_to_thaw_is_a_setting(svc):
+    assert svc.set_food_settings({"thaw_days": 3})["thaw_days"] == 3
+    assert svc.set_food_settings({"thaw_days": None})["thaw_days"] == 2
+    with pytest.raises(home.Wrong):
+        svc.set_food_settings({"thaw_days": 5})

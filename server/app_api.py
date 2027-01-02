@@ -505,6 +505,12 @@ class ReadingIn(BaseModel):
     timestamp: AwareDatetime
 
 
+@app.post("/api/strap")
+def add_strap_reading(body: dict) -> dict:
+    """A chest strap reading the phone took over Bluetooth. Stat Check checks what's in it."""
+    return change(stat, "POST", "/health-strap-reading", None, body)
+
+
 @app.post("/api/readings")
 def add_reading(body: ReadingIn) -> dict:
     if body.diastolic >= body.systolic:

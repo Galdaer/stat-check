@@ -26,6 +26,7 @@ log = logging.getLogger("stat-check")
 KINDS = {"strap": "A chest strap reading that didn't count", "restarts": "Stat Check keeps starting again"}
 WITHIN, TOO_MANY = 6 * 3600, 3
 STRAP_HOURS = range(4, 12)  # when a recording counts as a morning one, in beats.py
+STRAP_TOLD = range(STRAP_HOURS.start, STRAP_HOURS.stop + 2)  # one from just before noon still takes a while to arrive
 STRAP_EVERY = 600
 
 
@@ -126,7 +127,7 @@ def strap_message(today: Optional[dict], told: dict, hour: int) -> Optional[str]
 def check_strap(port: int, now: Optional[datetime] = None) -> None:
     to = wanted("strap")
     now = now or datetime.now(ZoneInfo(os.environ.get("HEALTH_METRICS_TZ") or "UTC"))
-    if not to or now.hour not in range(STRAP_HOURS.start, STRAP_HOURS.stop + 2):
+    if not to or now.hour not in STRAP_TOLD:
         return
     ask = urllib.request.Request(f"http://127.0.0.1:{port}/health-morning-hrv?days=7", headers={"X-API-Key": os.environ.get("HEALTH_API_KEY", "")})
     try:

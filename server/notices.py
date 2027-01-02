@@ -14,7 +14,8 @@ from typing import Callable, Optional
 import alerts
 import health_app_core as core
 
-KINDS = ("strap", "illness", "unusual", "pressure", "quiet")
+KINDS = ("strap", "illness", "unusual", "pressure", "quiet", "reading", "ready", "thaw")
+HIDDEN_WITH = {"reading": "strap", "thaw": "food"}  # the page that turns each off in Settings, where its name differs
 FRESH = 1  # days old a reading may be: last night's can arrive the day after
 MIN_POINTS = 10  # with fewer, the usual spread is itself a guess
 QUIET_DAYS, QUIET_LOOK = 3, 30
@@ -38,12 +39,43 @@ def _amount(metric: str, v: float) -> str:
     return f"{v:.0f}{' ' + unit if unit else ''}"
 
 
-def strap(stat: Callable, now: datetime) -> list[dict]:
-    """A recording that didn't count, while there's still time for another."""
-    if now.hour not in alerts.STRAP_HOURS:
-        return []
+def _this_morning(stat: Callable, now: datetime) -> Optional[dict]:
     got = stat("GET", "/health-morning-hrv", {"days": 7}, None)["readings"]
-    today = next((r for r in got if r["date"] == now.date().isoformat()), None)
+    return next((r for r in got if r["date"] == now.date().isoformat()), None)
+
+
+def reading(stat: Callable, now: datetime) -> list[dict]:
+    """This morning's recording is in, and it counts. strap() tells the other kind."""
+    r = _this_morning(stat, now)
+    if not r or r.get("skipped_reason") or r.get("rmssd_ms") is None:
+        return []
+    return [{"id": f"reading:{r['start_local']}", "title": "Chest strap reading", "text": f"It counts. HRV {r['rmssd_ms']:.0f} ms, heart rate "
+             f"{r['mean_hr']:.0f}, and {r['pct_beats_corrected']:.1f}% of beats misread."}]
+
+
+READY = {"well_recovered": "You look well recovered.", "typical": "A typical day for you.",
+         "possible_incomplete_recovery": "You may not be fully recovered."}
+
+
+def ready(stat: Callable, now: datetime) -> list[dict]:
+    """Today's readiness can be worked out. Told once, though a strap reading may still move it."""
+    got = stat("GET", "/health-readiness", {}, None)
+    if got["is_stale"] or got["date"] != now.date().isoformat():
+        return []
+    return [{"id": f"ready:{got['date']}", "title": "Your readiness is in", "text": READY[got["interpretation"]]}]
+
+
+def thaw(food: Callable, now: datetime) -> list[dict]:
+    """What to move from the freezer to the fridge."""
+    return [{"id": f"thaw:{i['entry_id']}:{i['on']}", "title": f"Thaw the {i['food'][:1].lower()}{i['food'][1:]}", "text": i["text"]}
+            for i in food("GET", "/api/thaw", None, None)["items"]]
+
+
+def strap(stat: Callable, now: datetime) -> list[dict]:
+    """A recording that didn't count, in the morning it was made."""
+    if now.hour not in alerts.STRAP_TOLD:
+        return []
+    today = _this_morning(stat, now)
     said = alerts.strap_message(today, {}, now.hour)
     return [{"id": f"strap:{today['start_local']}", "title": "Chest strap reading", "text": said}] if said else []
 
@@ -126,8 +158,8 @@ def notices(stat: Callable, food: Callable, now: datetime, kinds: list[str]) -> 
     asked = [k for k in KINDS if k in kinds]
     if asked:
         theirs = core.block(lambda: food("GET", "/api/settings", None, None))
-        asked = [k for k in asked if k not in theirs.get("pages_off", [])]  # hidden in Settings, so it stays quiet too
-    got = core.together(**{k: (lambda look=globals()[k]: look(stat, now)) for k in asked}) if asked else {}
+        asked = [k for k in asked if HIDDEN_WITH.get(k, k) not in theirs.get("pages_off", [])]  # hidden in Settings, so it stays quiet too
+    got = core.together(**{k: (lambda look=globals()[k], ask=food if k == "thaw" else stat: look(ask, now)) for k in asked}) if asked else {}
     said = [{"kind": k, **a} for k in asked if isinstance(got[k], list) for a in got[k]]
     if any(a["id"] == "illness:heart" for a in said):  # already about their heart rate
         said = [a for a in said if not a["id"].startswith("unusual:restingHeartRate:")]

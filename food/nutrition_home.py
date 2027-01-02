@@ -31,7 +31,7 @@ ML_PER_OZ = 29.5735
 # themselves; the middle when even the sex is missing.
 GENERAL_WATER_ML = {"male": 3000, "female": 2200, None: 2600, "pregnant": 2300, "breastfeeding": 3100}
 MAX_DRINK_ML = 3000
-THAW_DAYS = 2  # a frozen pound or two needs a day or two in the fridge
+THAW_DAYS, THAW_MOST = 2, 3  # a frozen pound or two needs a day or two in the fridge. They can ask for 1 to 3
 LEFTOVER_DAYS = 3  # how long what's cooked keeps in the fridge
 GRAMS = {"lb": 453.592, "lbs": 453.592, "pound": 453.592, "pounds": 453.592, "oz": 28.3495, "ounce": 28.3495, "ounces": 28.3495, "g": 1.0, "kg": 1000.0}
 WEIGHT = re.compile(r"(\d+(?:\.\d+)?)\s*(lbs?|pounds?|oz|ounces?|kg|g)\b", re.I)
@@ -49,11 +49,11 @@ NUMBERS = {  # key: (lowest, highest)
     "water_goal_ml": (500, 8000), "birth_year": (1900, 2100), "height_in": (48, 90), "resting_kcal": (800, 4000), "gain_kcal": (0, 1500),
     "protein_low_g": (20, 400), "protein_high_g": (20, 400),
     # When a bigger package is worth it: at least this much cheaper for the same amount, and at most this many dollars more.
-    "bulk_percent": (5, 90), "bulk_extra": (0, 100)}
+    "bulk_percent": (5, 90), "bulk_extra": (0, 100), "thaw_days": (1, THAW_MOST)}
 DEFAULTS: dict[str, Any] = {"water_goal_ml": None, "sex": None, "status": None, "birth_year": None, "height_in": None,
                             "resting_kcal": None, "gain_kcal": None,
                             "protein_low_g": None, "protein_high_g": None, "never_eat": [], "traces_ok": False,
-                            "supplements_daily": False, "quest_announce": False, "low_sodium": False, "strap_name": None, "bulk_percent": 20, "bulk_extra": 5, "store_brand": False, "dog_name": None, "pets": [], "units": "us", "pages_off": [], "pinned_nutrients": [], "weight_note": True,
+                            "supplements_daily": False, "quest_announce": False, "low_sodium": False, "strap_name": None, "bulk_percent": 20, "bulk_extra": 5, "thaw_days": THAW_DAYS, "store_brand": False, "dog_name": None, "pets": [], "units": "us", "pages_off": [], "pinned_nutrients": [], "weight_note": True,
                             "places_off": [], "own_places": [],
                             # nutrition_db writes this at the first start: off for a new
                             # install, both strict for one from before the setting. So a
@@ -473,15 +473,16 @@ def leftovers(meals: list[dict], makes: dict[int, float]) -> set:
 
 
 def thaw(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict], today: date,
-         cooked: set[int], done: Optional[dict[str, str]] = None, left_over: set = frozenset()) -> list[dict]:
+         cooked: set[int], done: Optional[dict[str, str]] = None, left_over: set = frozenset(), ahead: int = THAW_DAYS) -> list[dict]:
     """What to move from the freezer to the fridge for the next meals. A dish
     that's cooked already needs no raw ingredients thawed. done: by entry, the
-    date of the last meal they said it's taken care of for."""
+    date of the last meal they said it's taken care of for. ahead: how many
+    days before the meal to say so; fish is never earlier than the day before."""
     out: dict[int, dict] = {}
     frozen = [p for p in pantry if "freezer" in p["location"].casefold() and p["amount"] > 0 and not cooks_from_frozen(p["food"])]
     for m in meals:
         days = (date.fromisoformat(m["date"]) - today).days
-        if not 0 <= days <= THAW_DAYS or m.get("eaten"):  # the longest any food needs
+        if not 0 <= days <= ahead or m.get("eaten"):
             continue
         # A meal that is only named, such as "Egg muffins", can itself be what's frozen.
         tid = m.get("tandoor_id")

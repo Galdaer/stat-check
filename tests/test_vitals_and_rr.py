@@ -3,6 +3,7 @@ artifact correction, DFA alpha1)."""
 
 import math
 import random
+import types
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -442,6 +443,71 @@ class TestMorningHrv:
         [reading] = api.get_health_morning_hrv(days=30).readings
         assert reading.rmssd_ms == pytest.approx(40, abs=0.5) and reading.mean_hr == 60
         assert reading.duration_seconds == 1500 and reading.analysed_seconds <= 230
+
+
+class TestStrapOverBluetooth:
+    """A reading the phone heard itself, and the same one arriving through Garmin."""
+    GOOD, BAD = [0.98, 1.02] * 150, ([0.98, 1.02] * 4 + [0.3, 1.9]) * 30
+
+    @staticmethod
+    def at(hour=7, days=1):
+        from datetime import datetime as dt, timedelta as td
+        from zoneinfo import ZoneInfo
+        return dt.now(ZoneInfo(api.data.LOCAL_TZ)).replace(hour=hour, minute=0, second=0, microsecond=0) - td(days=days)
+
+    def send(self, monkeypatch, beats=None, elapsed=None, **when):
+        wrote = []
+        monkeypatch.setattr(api.beats.db, "write_points", lambda table, points: wrote.extend(points))
+        beats = beats or self.GOOD
+        got = api.beats.add_strap_reading(types.SimpleNamespace(started_at=self.at(**when), elapsed_seconds=elapsed or sum(beats), beats=beats))
+        return got, wrote
+
+    def test_a_good_one_is_judged_and_kept_in_seconds(self, monkeypatch):
+        got, wrote = self.send(monkeypatch)
+        assert got.saved and got.reading.rmssd_ms == pytest.approx(40, abs=0.5)
+        assert len(wrote) == 300 and wrote[0][2] == {"RRInterval": 0.98}
+        assert int(wrote[0][1]["ActivityID"]) >= api.beats.PHONE_IDS_FROM
+        start = self.at().timestamp()
+        assert wrote[0][0] / 1e9 == pytest.approx(start + 0.98, abs=0.01) and wrote[-1][0] / 1e9 == pytest.approx(start + 300, abs=0.01)
+        assert self.send(monkeypatch)[1] == wrote  # sent twice, it lands in the same place
+
+    def test_a_noisy_one_is_kept_with_why(self, monkeypatch):
+        got, wrote = self.send(monkeypatch, self.BAD)
+        assert got.saved and wrote and got.reading.rmssd_ms is None and "misread" in got.reading.skipped_reason
+
+    @pytest.mark.parametrize("change,said", [
+        ({"elapsed": 330}, "lost touch"), ({"elapsed": 270}, "lost touch"), ({"beats": [1.0] * 100}, "too short"),
+        ({"beats": [0.5] * 400}, "averaged 120"), ({"hour": 15}, "noon")])
+    def test_one_that_cant_be_used_isnt_kept(self, monkeypatch, change, said):
+        got, wrote = self.send(monkeypatch, **change)
+        assert not got.saved and wrote == [] and said in got.problem
+
+    @pytest.mark.parametrize("days", [9, -2])
+    def test_not_from_another_week(self, monkeypatch, days):
+        with pytest.raises(api.HTTPException):
+            self.send(monkeypatch, days=days)
+
+    @pytest.mark.parametrize("phone,watch,used", [("g", "g", "phone"), ("b", "b", "phone"), ("b", "g", "watch"), ("g", "b", "phone")])
+    @pytest.mark.parametrize("sooner", [-20, 20])  # either can be started first
+    def test_the_same_reading_twice_counts_once(self, monkeypatch, phone, watch, used, sooner):
+        from datetime import timedelta as td, timezone as tz
+        start, rr = self.at().astimezone(tz.utc), {"g": self.GOOD, "b": self.BAD}
+        ids = {"phone": str(int(start.timestamp() * 1000)), "watch": "25500000000"}
+        kept = {ids["phone"]: rr[phone], ids["watch"]: rr[watch]}
+        acts = sorted([(ids["phone"], start, len(rr[phone]), sum(rr[phone])), (ids["watch"], start + td(seconds=sooner), len(rr[watch]), sum(rr[watch]))], key=lambda a: a[1])
+        monkeypatch.setattr(api.beats, "_rr_activity_summaries", lambda days: acts)
+        monkeypatch.setattr(api.beats, "_fetch_rr_series", lambda aid: (str(aid), kept[str(aid)]))
+        [reading] = api.beats.collect_morning_hrv(30)
+        assert reading.activity_id == ids[used]
+
+    def test_a_retake_on_the_watch_still_counts(self, monkeypatch):
+        from datetime import timedelta as td, timezone as tz
+        start = self.at().astimezone(tz.utc)
+        acts = [(str(int(start.timestamp() * 1000)), start, len(self.BAD), sum(self.BAD)), ("25500000000", start + td(minutes=12), 300, 300.0)]
+        monkeypatch.setattr(api.beats, "_rr_activity_summaries", lambda days: acts)
+        monkeypatch.setattr(api.beats, "_fetch_rr_series", lambda aid: (str(aid), self.GOOD if aid < 10 ** 12 else self.BAD))
+        [reading] = api.beats.collect_morning_hrv(30)
+        assert reading.activity_id == "25500000000" and reading.rmssd_ms
 
 
 class TestRRStorage:

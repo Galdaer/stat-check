@@ -1961,7 +1961,7 @@ class NutritionService:
 
     def _left_over(self, d: date, own: dict[int, dict]) -> set:
         """Which meals from today on come out of an earlier cooking, looking back far enough to see it."""
-        meals = self.meal_plan(str(d - timedelta(days=home.LEFTOVER_DAYS)), home.LEFTOVER_DAYS + home.THAW_DAYS + 1)["meals"]
+        meals = self.meal_plan(str(d - timedelta(days=home.LEFTOVER_DAYS)), home.LEFTOVER_DAYS + home.THAW_MOST + 1)["meals"]
         ids = {int(m["tandoor_id"]) for m in meals if m["tandoor_id"]}
         makes = {int(o["id"]): float(o.get("servings") or 0) for o in self._originals() if int(o["id"]) in ids}
         makes |= {t: float(r["servings"]) for t, r in own.items() if r.get("servings")}
@@ -2036,12 +2036,12 @@ class NutritionService:
                 "eaten_kcal": round(totals.get(d, Totals()).amounts.get("energy_kcal", 0)),
                 "thaw": home.thaw(meals, needs, stock["items"], d,
                                   {t for t in linked if sum(left.get(int(r), 0) for r in linked[t])},
-                                  self.store.food_settings().get("thaw_done"), self._left_over(d, own)),
+                                  self.store.food_settings().get("thaw_done"), self._left_over(d, own), home.settings(self.store)["thaw_days"]),
                 "meal_types": self._meal_types()}
 
     def thaw(self) -> dict:
         """What still needs to come out of the freezer, worded for a reminder."""
-        return {"items": [{**i, "text": home.thaw_text(i, today())} for i in self.week(days=home.THAW_DAYS + 1)["thaw"]]}
+        return {"items": [{**i, "text": home.thaw_text(i, today())} for i in self.week(days=home.THAW_MOST + 1)["thaw"]]}
 
     def thaw_done(self, entry_id: int, all_of_it: bool = False, amount: Optional[float] = None) -> dict:
         """They moved food to the fridge: what the next meal takes, an amount they give (in the bag's

@@ -4,12 +4,12 @@ intervals: morning HRV, Sample Entropy and DFA alpha1."""
 import itertools
 import math
 import statistics
-from datetime import datetime, timedelta
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Query
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 
 import db
 
@@ -276,40 +276,118 @@ def compute_morning_rmssd(rr: list[float]) -> tuple[Optional[float], float, floa
     return math.sqrt(sum(d * d for d in diffs) / len(diffs)), analysed, pct, None
 
 
+def _is_morning(local: datetime) -> bool:
+    return MORNING_HRV_START_HOUR <= local.hour < MORNING_HRV_END_HOUR
+
+
+def _too_fast(count: int, total: float) -> bool:
+    """More than sitting still would give, so a walk or a run."""
+    return 60 * count / total > (MORNING_HRV_LONG_MAX_MEAN_HR if total > MORNING_HRV_MAX_SECONDS else MORNING_HRV_MAX_MEAN_HR)
+
+
+def _judge(aid: str, local: datetime, rr: list[float]) -> MorningHrvReading:
+    total = sum(rr)
+    if total > MORNING_HRV_MAX_SECONDS:
+        rr = [v for v, t in zip(rr, itertools.accumulate(rr)) if t <= MORNING_HRV_LONG_USED_SECONDS]
+    rmssd, analysed, pct, reason = compute_morning_rmssd(rr)
+    return MorningHrvReading(
+        date=local.date().isoformat(),
+        activity_id=aid,
+        start_local=local.strftime("%Y-%m-%d %H:%M"),
+        duration_seconds=round(total, 1),
+        analysed_seconds=round(analysed, 1),
+        mean_hr=round(60 * len(rr) / sum(rr), 1),
+        pct_beats_corrected=pct,
+        rmssd_ms=round(rmssd, 2) if rmssd is not None else None,
+        ln_rmssd=round(math.log(rmssd), 4) if rmssd else None,
+        skipped_reason=reason,
+    )
+
+
+# A reading sent by a phone is numbered by when it started, in milliseconds:
+# 13 digits, where Garmin's activities have 11.
+PHONE_IDS_FROM = 10 ** 12
+
+
+def _without_copies(found: list[tuple[datetime, MorningHrvReading]]) -> list[MorningHrvReading]:
+    """A strap can talk to a watch and a phone at once, so one reading may come
+    in twice. The phone's copy came first and was told, so it stays, unless
+    only the watch's is good."""
+    def span(start: datetime, r: MorningHrvReading) -> tuple[datetime, datetime]:
+        return start, start + timedelta(seconds=r.duration_seconds)
+
+    def same(a: tuple, b: tuple) -> bool:
+        (a1, a2), (b1, b2) = span(*a), span(*b)
+        return (min(a2, b2) - max(a1, b1)).total_seconds() > min(a[1].duration_seconds, b[1].duration_seconds) / 2
+
+    phones = [f for f in found if int(f[1].activity_id) >= PHONE_IDS_FROM]
+    others = [f for f in found if f not in phones]
+    drop = set()
+    for p in phones:
+        for o in others:
+            if same(p, o):
+                drop.add((p if p[1].rmssd_ms is None and o[1].rmssd_ms is not None else o)[1].activity_id)
+    return [r for _, r in found if r.activity_id not in drop]
+
+
 def collect_morning_hrv(days: int) -> list[MorningHrvReading]:
     tz = ZoneInfo(data.LOCAL_TZ)
-    by_date: dict[str, MorningHrvReading] = {}
+    found = []
     for aid, start_utc, count, total in _rr_activity_summaries(days):
         local = start_utc.astimezone(tz)
-        if not (MORNING_HRV_START_HOUR <= local.hour < MORNING_HRV_END_HOUR):
-            continue
-        if total < MORNING_HRV_MIN_SECONDS:
-            continue
-        too_long = total > MORNING_HRV_MAX_SECONDS
-        mean_hr = 60 * count / total
-        if mean_hr > (MORNING_HRV_LONG_MAX_MEAN_HR if too_long else MORNING_HRV_MAX_MEAN_HR):
-            continue
-        date = local.date().isoformat()
-        if date in by_date and by_date[date].rmssd_ms is not None:
-            continue  # the first good recording of the day; a retake replaces one that was skipped, good or not
-        _, rr = _fetch_rr_series(int(aid))
-        if too_long:
-            rr = [v for v, t in zip(rr, itertools.accumulate(rr)) if t <= MORNING_HRV_LONG_USED_SECONDS]
-            mean_hr = 60 * len(rr) / sum(rr)
-        rmssd, analysed, pct, reason = compute_morning_rmssd(rr)
-        by_date[date] = MorningHrvReading(
-            date=date,
-            activity_id=aid,
-            start_local=local.strftime("%Y-%m-%d %H:%M"),
-            duration_seconds=round(total, 1),
-            analysed_seconds=round(analysed, 1),
-            mean_hr=round(mean_hr, 1),
-            pct_beats_corrected=pct,
-            rmssd_ms=round(rmssd, 2) if rmssd is not None else None,
-            ln_rmssd=round(math.log(rmssd), 4) if rmssd else None,
-            skipped_reason=reason,
-        )
+        if _is_morning(local) and total >= MORNING_HRV_MIN_SECONDS and not _too_fast(count, total):
+            found.append((local, _judge(aid, local, _fetch_rr_series(int(aid))[1])))
+    by_date: dict[str, MorningHrvReading] = {}
+    for r in _without_copies(found):
+        # The first good recording of the day; a retake replaces one that was skipped, good or not.
+        if r.date not in by_date or by_date[r.date].rmssd_ms is None:
+            by_date[r.date] = r
     return [by_date[d] for d in sorted(by_date)]
+
+
+class StrapReadingIn(BaseModel):
+    """One seated reading that a phone took from a chest strap itself."""
+    started_at: AwareDatetime
+    elapsed_seconds: float = Field(gt=0, le=3600)  # by the phone's clock, to tell whether beats went missing
+    beats: list[Annotated[float, Field(gt=0.2, lt=5)]] = Field(min_length=10, max_length=6000)  # seconds from each beat to the next
+
+
+class StrapReadingOut(BaseModel):
+    saved: bool
+    reading: Optional[MorningHrvReading] = None
+    problem: Optional[str] = None  # why it can't be used at all
+
+
+STRAP_MIN_COVERAGE, STRAP_MAX_COVERAGE = 0.95, 1.05
+
+
+@app.post("/health-strap-reading", response_model=StrapReadingOut)
+def add_strap_reading(body: StrapReadingIn):
+    """A morning reading sent straight from the phone that heard the strap over
+    Bluetooth, judged as one that came through Garmin is. Sending it again
+    changes nothing. One that can't be used isn't saved, and says why."""
+    total = sum(body.beats)
+    start = body.started_at.astimezone(timezone.utc)
+    local = start.astimezone(ZoneInfo(data.LOCAL_TZ))
+    now = datetime.now(timezone.utc)
+    if not now - timedelta(days=7) < start < now + timedelta(minutes=5):
+        raise HTTPException(status_code=422, detail="A reading has to be from the last 7 days.")
+    problem = None
+    if not STRAP_MIN_COVERAGE <= total / body.elapsed_seconds <= STRAP_MAX_COVERAGE:
+        problem = "The phone lost touch with the strap for part of it."
+    elif total < MORNING_HRV_MIN_SECONDS:
+        problem = "It was too short. Record for 4 to 5 minutes."
+    elif _too_fast(len(body.beats), total):
+        problem = f"Your heart rate averaged {60 * len(body.beats) / total:.0f}, which is too high for a reading at rest."
+    elif not _is_morning(local):
+        problem = f"Only readings started from {MORNING_HRV_START_HOUR} AM to noon count, so mornings are compared with mornings."
+    if problem:
+        return StrapReadingOut(saved=False, problem=problem)
+    aid = str(int(start.timestamp() * 1000))
+    tags = {"ActivityID": aid, "ActivitySelector": start.strftime("%Y%m%dT%H%M%SUTC-chest_strap")}
+    db.write_points(RR_MEASUREMENT, [(int((start + timedelta(seconds=t)).timestamp() * 1_000_000_000), tags, {"RRInterval": float(v)})
+                                     for v, t in zip(body.beats, itertools.accumulate(body.beats))])
+    return StrapReadingOut(saved=True, reading=_judge(aid, local, body.beats))
 
 
 @app.get("/health-morning-hrv", response_model=MorningHrvResponse)
