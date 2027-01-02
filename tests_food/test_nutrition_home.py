@@ -1034,6 +1034,7 @@ def test_a_page_turned_off_is_kept_and_its_quests_stop(svc, monkeypatch):  # noq
     svc.check_quests()
     with pytest.raises(ValueError, match="pages_off can have"):
         svc.set_food_settings({"pages_off": ["today"]})
+    assert svc.set_food_settings({"pages_off": ["weigh_in"]})["pages_off"] == ["weigh_in"]  # their scale sends it
     assert svc.set_food_settings({"pages_off": []})["pages_off"] == []
 
 

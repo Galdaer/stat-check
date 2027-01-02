@@ -44,7 +44,7 @@ COOKIE = "stat_check_settings"
 STEPS = ("about", "diet", "pages", "watch", "keys", "server")
 NAMES = {"about": "About you", "diet": "What you eat", "pages": "Pages in the app", "watch": "Your watch", "wearables": "Other watches and rings", "keys": "Connections",
          "server": "This server", "alerts": "Alerts", "devices": "Signed-in devices", "data": "Your data", "delete": "Delete everything"}
-PAGES = {"quests": "Castle and quests", "food": "Food", "water": "Water", "supplements": "Supplements", "weight": "Weight goal",
+PAGES = {"quests": "Castle and quests", "food": "Food", "water": "Water", "supplements": "Supplements", "weight": "Weight goal", "weigh_in": "Typing in your weight",
          "pressure": "Blood pressure", "strap": "Chest strap", "illness": "Signs of illness", "butler": "Notes to Claude"}
 LEVELS = (("off", "Off"), ("prefer", "Prefer not"), ("strict", "Strict"))
 MOST, FIELDS = 20_000, 60
