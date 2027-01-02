@@ -1059,7 +1059,7 @@ def test_eaten_portions_leave_the_fridge_first():
     assert home.in_freezer({"portions": 4, "portions_logged": 3, "frozen": 2}) == 1 and home.in_freezer({"portions": 1, "portions_logged": 1}) == 0
 
 
-@pytest.mark.parametrize("said,want", [("52 fl oz", (52, "fl oz")), ("12 ct / 12 fl oz", (144, "fl oz")), ("0.5 gal", (64, "fl oz")), ("18 ct", (18, "piece")), ("6 x 330 ml", (1980, "ml")),
+@pytest.mark.parametrize("said,want", [("52 fl oz", (52, "fl oz")), ("12 ct / 12 fl oz", (144, "fl oz")), ("10 ct / 12.3 oz", (12.3, "oz")), ("12 ct / 1 oz", (12, "oz")), ("4 pk / 5.3 oz", (21.2, "oz")), ("18 bars / 0.84 oz", (15.12, "oz")), ("12 oz / 340 g", (12, "oz")), ("0.5 gal", (64, "fl oz")), ("18 ct", (18, "piece")), ("6 x 330 ml", (1980, "ml")),
                                        ("16 ounces", (16, "oz")), ("2.5 lbs", (2.5, "lb")), ("52 fl oz (1.54 L)", (52, "fl oz")), ("1 each", None), ("", None), ("0 oz", None)])
 def test_what_a_package_holds(said, want):
     got = home.package_size(said)
@@ -1107,6 +1107,20 @@ def test_the_list_counts_dates_amounts_and_the_other_meals():
     assert buy(have(1, "container")) == ([], ["chicken thighs"]), "nobody knows how much, so it's only named"
 
 
+def test_cooked_food_is_counted_as_what_it_was_raw():
+    assert not home.is_cooked("Nuts, cashew nuts, oil roasted, with salt added") and not home.is_cooked("Simple Truth roasted pepitas", True)
+    thigh = "Chicken, broilers or fryers, dark meat, thigh, meat only, cooked, braised"
+    assert home.is_cooked(thigh) and home.cooks_to(thigh, "bone-in chicken thighs") == .43 and home.cooks_to(thigh, "chicken thighs") == .67
+    assert home.cooks_to("Rice, brown, long-grain, cooked", "rice") == 3.35 and home.cooks_to("Lamb, leg, roasted", "lamb") is None
+    rice = {"entry_id": 1, "food": "rice", "amount": 2, "unit": "lb", "location": "Pantry", "use_by": None, "cooks_to": 3.08}
+    assert [(p["entry_id"], n) for p, n in home.take_out(308, [rice])[0]] == [(1, .22)], "100 g of dry rice"
+
+
+def test_words_after_a_comma_dont_make_it_another_food():
+    needs = [{"food": "Salmon", "amount": "2 fillets", "note": ""}, {"food": "ground beef", "amount": "2 lb", "note": ""}]
+    assert home.with_swaps(needs, ["2 fillets salmon, about 8 oz each", "2 lb ground beef, browned and drained"], {"gluten": "strict"}) == needs
+
+
 class TestOutOfThePantry:
     def stock(self, full, **more):
         return full.stock_pantry([{"food": "lentils", "amount": 2, "unit": "lb", "location": "Pantry", **more}])[0]["entry_id"]
@@ -1137,7 +1151,7 @@ class TestOutOfThePantry:
         full.ensure_foods([1002])
         entry = self.stock(full, unit="container", amount=1)
         got = full.log_items("tap-00000001", [{"food_id": 1002, "grams": 100, "pantry_id": entry}], confirmed=True)
-        assert got["pantry"] == {"took": [], "ask": [{"entry_id": entry, "food": "lentils"}]} and self.left(full) == [1]
+        assert got["pantry"] == {"took": [], "ask": [{"entry_id": entry, "food": "lentils", "amount": 1, "unit": "container"}]} and self.left(full) == [1]
 
     def test_the_pantry_being_away_never_stops_the_log(self, full, monkeypatch):
         full.ensure_foods([1002])

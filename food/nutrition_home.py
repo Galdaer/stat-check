@@ -404,14 +404,18 @@ QUANTITY = re.compile(r"^[\s\d/.,+¼½¾⅓⅔-]+(?:(?:cups?|tbsp|tsp|tablespoon
                       r"pounds?|cloves?|g|ml)\b\.?)?", re.I)
 
 
+# "salmon fillets, about 8 oz each" is salmon fillets.
+HOW_MUCH_LATER = re.compile(r",\s*(?:about|browned|drained|boned|half|divided|cooked|chopped|to taste)\b.*", re.I | re.S)
+
+
 def with_swaps(needs: list[dict], saved: list[str], diet: Mapping[str, str]) -> list[dict]:
     """The original's ingredients with their swaps: "2 tbsp tamari" comes in,
     the soy sauce it replaces goes out. Only their strict rules put one out."""
     def in_saved(food: str) -> bool:
-        return any(same_food(s, food) or same_food(food, s) for s in saved)
+        return any(same_food(s, food) or same_food(food, s) for s in (HOW_MUCH_LATER.sub("", t) for t in saved))
 
     out = [n for n in needs if in_saved(n["food"]) or diet_check(n["food"], n["note"], at(diet, "strict"))["verdict"] != "no"]
-    for text in saved:
+    for text in (HOW_MUCH_LATER.sub("", t) for t in saved):
         if not any(same_food(text, n["food"]) or same_food(n["food"], text) for n in needs):
             got = QUANTITY.match(text)
             out.append({"food": labels([text])[0], "amount": " ".join(got[0].split()) if got else "", "note": ""})
@@ -548,8 +552,8 @@ def recipe_needs(needs: list[dict], times: float, pantry: list[dict], listed: se
 # ---------------------------------------------------------------- what's in a pantry entry, and taking some out
 
 CONTAINERS = re.compile(r"(?:containers?|packages?|cartons?|bottles?|jars?|boxe?s?|bags?|tubs?)", re.I)
-SIZE = re.compile(r"(?:(\d{1,3})\s*(?:x|ct|count|pk|pack|cans?|bottles?|pouches)\s*[x/]?\s*)?(\d+(?:\.\d+)?)\s*"
-                  r"(fl\.?\s*oz|fluid ounces?|oz|ounces?|lbs?|pounds?|ct|count|pt|pints?|qt|quarts?|gal|gallons?|kg|g|ml|l)\b", re.I)
+SIZE = re.compile(r"(?:(\d{1,3})\s*((?!fl\b|oz\b|ounce|lb|pound|g\b|kg\b|ml\b|l\b|pt\b|qt\b|pint|quart|gal)[a-z]+)\s*[x/]?\s*)?(\d+(?:\.\d+)?)\s*"
+                  r"(fl\.?\s*oz|fluid ounces?|oz|ounces?|lbs?|pounds?|ct|count|pt|pints?|qt|quarts?|gal|gallons?|kg|g|ml|l)\b(\s*each)?", re.I)
 SIZES = {"fl": ("fl oz", 1), "ou": ("oz", 1), "oz": ("oz", 1), "lb": ("lb", 1), "po": ("lb", 1), "ct": ("piece", 1), "co": ("piece", 1),
          "pt": ("fl oz", 16), "pi": ("fl oz", 16), "qt": ("fl oz", 32), "qu": ("fl oz", 32), "ga": ("fl oz", 128), "kg": ("kg", 1), "g": ("g", 1), "ml": ("ml", 1), "l": ("l", 1)}
 
@@ -557,10 +561,12 @@ SIZES = {"fl": ("fl oz", 1), "ou": ("oz", 1), "oz": ("oz", 1), "lb": ("lb", 1), 
 def package_size(said: str) -> Optional[dict]:
     """"52 fl oz", "12 ct / 12 fl oz" or "0.5 gal" as an amount and a unit the pantry uses."""
     got = SIZE.search(said or "")
-    if not got or float(got[2]) <= 0:
+    if not got or float(got[3]) <= 0:
         return None
-    unit, times = SIZES[got[3].casefold()[:2]]
-    return {"amount": round(float(got[2]) * times * int(got[1] or 1), 2), "unit": unit}
+    n, (unit, times), count = float(got[3]), SIZES[got[4].casefold()[:2]], int(got[1] or 1)
+    # "12 ct / 12 fl oz" is the size of each can, but "10 ct / 12.3 oz" is the whole box of waffles.
+    each = unit in ("fl oz", "ml", "l") or got[5] or (got[2] or "").casefold() in ("x", "pk", "pack") or (unit == "oz" and n < 2)
+    return {"amount": round(n * times * (count if each else 1), 2), "unit": unit}
 
 
 def piece_grams(food: str) -> Optional[float]:
@@ -572,12 +578,12 @@ def piece_grams(food: str) -> Optional[float]:
 
 
 def holds_grams(p: dict) -> Optional[float]:
-    """What a pantry entry weighs. A drink counts as water. None when its unit says nothing, like a bunch."""
+    """What a pantry entry weighs, or will weigh once cooked when "cooks_to" is set. A drink counts as water. None when its unit says nothing, like a bunch."""
     got = measure(float(p["amount"]), p.get("unit"))
     if got is None:
         return None
     each = piece_grams(p["food"]) if got[0] == "count" else 1.0
-    return got[1] * each if each else None
+    return got[1] * each * p.get("cooks_to", 1.0) if each else None
 
 
 def in_date(p: dict, day: str) -> bool:
@@ -606,6 +612,42 @@ def take_out(grams: float, bags: list[dict]) -> tuple[list[tuple[dict, float]], 
 
 # USDA files these under a kind first: "Fish, salmon", "Nuts, almonds".
 _KINDS_FIRST = {"fish", "spice", "soup", "beverage", "nut", "seed", "cheese", "crustacean", "mollusk", "sauce"}
+# What raw or dry food weighs once cooked, as a share of what it weighed: USDA Agriculture Handbook 102, "Food Yields
+# Summarized by Different Stages of Preparation" (1975), table 1, by item number. The first that fits.
+YIELDS: list[tuple[str, str, float]] = [  # (in the nutrition entry, in the pantry's name, yield)
+    (r"\brice\b.*\b(?:brown|wild)\b|\b(?:brown|wild)\b.*\brice\b", "", 3.35),  # 2196
+    (r"\brice\b", "", 3.08),  # 2198
+    (r"\bquinoa\b", "", 3.0),  # not in the handbook: USDA's dry entry has 3 times the carbohydrate of its cooked one
+    (r"\b(?:pasta|macaroni|spaghetti|noodles?)\b", "", 2.73),  # 1469
+    (r"\blentils?\b", "", 2.89),  # 1418
+    (r"\bchicken\b.*\bthigh", r"\bbone[ -]?in\b", 0.43),  # 641 x 745: 67% once cooked, and 64% of that is meat
+    (r"\bchicken\b.*\bthigh", "", 0.67),  # 641
+    (r"\bchicken\b.*\bbreast", r"^(?!.*\bbone[ -]?in\b)", 0.69),  # 614
+    (r"\bbeef\b.*\bground\b", "", 0.73),  # 265
+    (r"\bpork\b.*\bchops?\b", "", 0.75),  # 1944
+    (r"\bsalmon\b", "", 0.85),  # 2239
+    (r"\bfish\b", "", 0.80),  # 160
+    (r"\bpotato(?:es)?\b.*\bbaked\b", "", 0.81),  # 2041
+    (r"\bbroccoli\b", "", 0.94),  # 421
+    (r"\bbeans?, snap\b|\bgreen beans?\b", "", 0.90),  # 214
+]
+
+
+def cooks_to(described: str, pantry: str) -> Optional[float]:
+    for entry, name, share in YIELDS:
+        if re.search(entry, described, re.I) and re.search(name, pantry, re.I):
+            return share
+    return None
+
+
+SOLD_ROASTED = re.compile(r"\b(?:nuts?|seeds?|peanuts?|almonds?|cashews?|pecans?|pepitas|coffee)\b", re.I)
+
+
+def is_cooked(described: str, made_by: bool = False) -> bool:
+    """Was it weighed after cooking, so its weight isn't what left the pantry? Nuts and products are sold that way."""
+    return bool(COOKED.search(described)) and not made_by and not SOLD_ROASTED.search(described)
+
+
 COOKED = re.compile(r"\b(?:cooked|boiled|roasted|baked|grilled|braised|steamed|fried|poached|dry heat|moist heat)\b", re.I)
 
 
@@ -652,7 +694,11 @@ def needed(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict],
             if key in ALWAYS_THERE:
                 continue
             amount, grams = n["amount"], n.get("grams") or grams_taken(n)
-            bags = [p for p in pantry if p["amount"] > 0 and covers(p, n["food"]) and in_date(p, m.get("date") or "")]
+            bags = [p for p in pantry if p["amount"] > 0 and in_date(p, m.get("date") or "")
+                    and (covers(p, n["food"]) or (m.get("food_id") and p.get("food_id") == m["food_id"]))]
+            if bags and grams is not None and m.get("food_id") and is_cooked(m.get("described") or n["food"]):
+                share = cooks_to(m.get("described") or n["food"], bags[0]["food"])
+                grams = grams / share if share else None
             if bags:
                 known = [left[id(p)] for p in bags]
                 there = sum(g for g in known if g is not None)

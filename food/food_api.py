@@ -556,9 +556,10 @@ class PlansIn(BaseModel):
 
 @app.get("/api/plan-ideas")
 def plan_ideas(days: int = Query(7, ge=1, le=14), meals: list[str] = Query(["Lunch", "Dinner"], max_length=8),
-               use: list[str] = Query([], max_length=8), seed: int = Query(0, ge=0, le=1_000_000), start: Optional[Day] = None) -> dict:
+               use: list[str] = Query([], max_length=8), seed: int = Query(0, ge=0, le=1_000_000), start: Optional[Day] = None,
+               drinks: bool = False) -> dict:
     """A proposed week from their own recipes. Reads only."""
-    return run(get_service().plan_ideas, days, meals, use, seed, start and str(start))
+    return run(get_service().plan_ideas, days, meals, use, seed, start and str(start), drinks)
 
 
 @app.post("/api/meal-plan/many")
