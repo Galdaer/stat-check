@@ -143,6 +143,10 @@ class LiveKroger:
         k = self._now()
         return k.found(wanted) if k else {}
 
+    def sold(self, name: tuple[str, ...], rules: Collection[str]) -> bool:
+        k = self._now()
+        return k.sold(name, rules) if k else False
+
     def numbered(self, upcs: list[str]) -> list[dict]:
         k = self._now()
         return k.numbered(upcs) if k else []

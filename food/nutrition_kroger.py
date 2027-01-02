@@ -43,6 +43,7 @@ TERMS = ("larabar", "fruit and nut bars", "{gf}snack bar", "rice cakes", "{gf}cr
          "pumpkin seeds")
 PICTURES = {"image/jpeg", "image/png", "image/webp"}
 CACHE_S, RETRY_S = 6 * 3600, 600
+SOLD_S, SOLD_MOST = 7 * 86400, 200
 SHELVES = {"Snacks"}
 
 NUTRIENTS = {"ENER-": ("energy_kcal", None), "PRO-": ("protein_g", "GRM"), "CHO-": ("carbs_g", "GRM"),
@@ -201,6 +202,22 @@ def holds(product: dict, rule: str) -> bool:
                    "allergens": [a for a in product.get("allergens") or [] if (a.get("levelOfContainmentName") or "").casefold() == "contains"]}, rule)
 
 
+NOT_FOOD = {"Pet Care", "Personal Care", "Beauty", "Health", "Cleaning Products", "Kitchen", "Baby"}
+HOLDER = {"packet", "packag", "sheet", "envelop", "box", "bag", "jar", "tub"}  # how it comes, as stems
+ALIKE = 3  # products that must agree before a name nobody knows is believed
+
+
+def all_without(name: Collection[str], products: list[dict], rules: Collection[str]) -> bool:
+    """Do all the products with these words in their name go without what these rules are about?
+    Only those with an ingredient list count, and one that has it settles it."""
+    stem = lambda w: re.sub(r"(?:ies|y|es|s|e)$", "", w)  # noqa: E731
+    want = {stem(w) for w in name} - HOLDER
+    alike = [p for p in products if want and want <= {stem(w) for w in re.findall(r"[a-zñ]+", full_name(p).casefold())}
+             and not NOT_FOOD & set(p.get("categories") or [])]
+    listed = [p for p in alike if ((p.get("nutritionInformation") or [{}])[0].get("ingredientStatement") or "").strip()]
+    return len(listed) >= ALIKE and not any(breaks(p, r) for p in alike for r in rules)
+
+
 def unsuited(offers: list[dict], diet: Mapping[str, str]) -> list[dict]:
     """The offers the strict rules leave out, each with why: {"breaks": rules, "traces": rules it may break, "unsure": what the listing doesn't say}."""
     strict, out = at(diet, "strict"), []
@@ -349,10 +366,12 @@ class Kroger:
 
     def __init__(self, client_id: str, secret: str, location: str, tz: str):
         self.auth, self.location, self.tz = (client_id, secret), location, ZoneInfo(tz)
-        self._lock = threading.Lock()
+        self._lock, self._lock_sold = threading.Lock(), threading.Lock()
         self._kept: Optional[list[dict]] = None
         self._next = 0.0
         self._terms: tuple[str, ...] = ()  # what the kept offers were searched with
+        self._sold: dict[tuple[str, ...], tuple[float, list[dict]]] = {}  # a name's products, and when to ask again
+        self._asking: set[tuple[str, ...]] = set()
 
     def _signed_in(self) -> dict[str, str]:
         r = requests.post(BASE + "/connect/oauth2/token", auth=self.auth, timeout=15,
@@ -425,6 +444,40 @@ class Kroger:
 
         with ThreadPoolExecutor(6) as pool:
             return {n: got for n, got in pool.map(one, wanted) if got is not None}
+
+    def sold(self, name: tuple[str, ...], rules: Collection[str]) -> bool:
+        """all_without, for what this store sells. Never waits: a name not asked about yet is asked
+        about in the background and is False until then."""
+        if not 1 <= len(name) <= 4 or len(" ".join(name)) < 3:
+            return False
+        with self._lock_sold:
+            until, products = self._sold.get(name, (0.0, []))
+            if time.monotonic() >= until and name not in self._asking and len(self._asking) < SOLD_MOST:
+                self._asking.add(name)
+                if len(self._asking) == 1:
+                    threading.Thread(target=self._ask_sold, daemon=True).start()
+        return all_without(name, products, rules)
+
+    def _ask_sold(self) -> None:
+        head: Optional[dict[str, str]] = None
+        while True:
+            with self._lock_sold:
+                name = next(iter(self._asking), None)
+            if name is None:
+                return
+            try:
+                head = head or self._signed_in()
+                kept, wait = self._products(head, " ".join(name)), SOLD_S
+            except Exception as e:  # noqa: BLE001  (anything else would leave the name waiting forever)
+                log.warning("Kroger's products not read: %s", type(e).__name__)
+                kept, wait = self._sold.get(name, (0.0, []))[1], RETRY_S
+            with self._lock_sold:
+                self._sold[name] = (time.monotonic() + wait, kept)
+                while len(self._sold) > SOLD_MOST:
+                    self._sold.pop(next(iter(self._sold)))
+                self._asking.discard(name)
+                if not self._asking:
+                    return
 
     def numbered(self, upcs: list[str]) -> list[dict]:
         """These products by their numbers, as Kroger sends them. The ones it doesn't answer for are left out."""

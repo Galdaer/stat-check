@@ -383,10 +383,11 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
           never: Optional[list[str]] = None, traces_ok: bool = False,
           own: Optional[dict[str, float]] = None, goal: Optional[str] = None, *,
           saved: Optional[Mapping[str, dict]] = None, shelf: Optional[Callable[[str], Optional[Iterable[str]]]] = None,
-          others: bool = False, off_diet: Sequence[dict] = (),
+          others: bool = False, off_diet: Sequence[dict] = (), sold: Optional[Callable[[str], bool]] = None,
           diet: Mapping[str, str], ref: Reference) -> dict:
     """diet: nutrition_diet's rules, "strict" or "prefer". ref: the day's targets for them.
     shelf: what the ingredient lists of scanned pantry foods break (nutrition_diet.recipe).
+    sold: whether all the store sells under a name goes without what they avoid (nutrition_diet.recipe).
     saved: nutrition_reserve's notes by card, for food the plan still needs.
     others: also give what doesn't fit, apart from the rest, each with why ("not_for"). off_diet: Kroger's sales that don't.
     goal: "gain" ranks filling food higher, "lose" ignores calories.
@@ -447,7 +448,7 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
     on_plan = {m.get("key") for m in planned} - {None}
     now, cook = [], []
     for b in batches:
-        verdict = diet_check(b["ingredients"], diet, shelf)
+        verdict = diet_check(b["ingredients"], diet, shelf, sold)
         if b["left"] < 0.25 or CONDIMENT.search(b["name"]):
             continue
         why = why_not(b["name"], verdict, b["amounts"], [n for n, _ in b["ingredients"]], b["key"] in on_plan)
@@ -473,7 +474,7 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
             continue
         _id, _grams, title = SNACKS[key]
         why = [never_said] if refused(title, (item["food"],)) else []
-        verdict = diet_check([(item["food"], "")], diet, shelf)
+        verdict = diet_check([(item["food"], "")], diet, shelf, sold)
         if verdict["contains"]:
             if not why:
                 left_out["contains"].append(title)
@@ -492,7 +493,7 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
                             check=[item["food"]] if key in PACKAGED_SNACKS else []))
     leftovers = {c["key"] for c in (*now, *rest["eat_now"])}
     for r in recipes or []:
-        verdict = diet_check(r["ingredients"], diet, shelf)
+        verdict = diet_check(r["ingredients"], diet, shelf, sold)
         if r["key"] in leftovers or CONDIMENT.search(r["name"]):
             continue
         why = why_not(r["name"], verdict, r["amounts"], [n for n, _ in r["ingredients"]])

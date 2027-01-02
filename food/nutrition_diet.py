@@ -71,7 +71,7 @@ PLAIN = _any("water, salt, pepper, peppercorn, sugar, honey, maple syrup, agave,
              "bay leaves, curry leaves, gochugaru, flaxseed, flax meal, chia, golden syrup, molasses, arrowroot, cherry, cherries, "
              "cranberry, cranberries, raspberry, raspberries, blackberry, blackberries, apricot, plum, kiwi, melon, watermelon, "
              "grapefruit, papaya, pomegranate, hazelnut, macadamia, fennel, parsnip, turnip, rutabaga, artichoke, bok choy, "
-             "lemongrass, saffron, cocoa powder, cacao powder, cacao nib, unsweetened cocoa, dutch processed cocoa, dutch process cocoa")
+             "caper, jicama, radicchio, lemongrass, saffron, cocoa powder, cacao powder, cacao nib, unsweetened cocoa, dutch processed cocoa, dutch process cocoa")
 # Baked, breaded and boxed foods. The plain food in the name says nothing about the rest: apple pie, fish sticks.
 MADE = _any("pie, tart, cobbler, crumble, cake, cupcake, cheesecake, muffin, cookie, brownie, waffle, pancake, crepe, scone, "
             "donut, doughnut, danish, croissant, strudel, turnover, pretzel, pudding, cereal, corn flake, puff, bar, nugget, "
@@ -361,8 +361,10 @@ def ingredient(name: str, note: str, rules: Iterable[str]) -> dict:
 
 
 def recipe(ingredients: Iterable[tuple[str, Optional[str]]], diet: Mapping[str, str],
-           shelf: Optional[Callable[[str], Optional[Iterable[str]]]] = None) -> dict:
+           shelf: Optional[Callable[[str], Optional[Iterable[str]]]] = None, sold: Optional[Callable[[str], bool]] = None) -> dict:
     """The verdict on a whole recipe, with the ingredients behind it.
+    sold: for a name that isn't known, whether everything the store sells under
+    it is without what they avoid. That makes it one to read the label of.
     "avoid": the rules it breaks that are only preferences.
     shelf: for a food they have and scanned, the rules its ingredient list
     breaks. That goes before its name, but a clean list still means reading
@@ -377,6 +379,8 @@ def recipe(ingredients: Iterable[tuple[str, Optional[str]]], diet: Mapping[str, 
         seen += 1
         verdict = ingredient(name, note or "", strict)["verdict"]
         listed = shelf(name) if shelf else None
+        if verdict == "unknown" and listed is None and sold and sold(name):
+            verdict = "check"
         if listed is not None and verdict != "ok":
             verdict = "check"
         if listed is not None and set(listed) & set(strict):

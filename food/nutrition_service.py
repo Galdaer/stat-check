@@ -1412,7 +1412,7 @@ class NutritionService:
                      never=his["never_eat"], traces_ok=his["traces_ok"],
                      own={k: v[0] for k, v in self._own_targets().items()},
                      goal=(self.store.weight_goal() or {}).get("kind"), diet=his["diet"], ref=self._reference(), saved=saved,
-                     shelf=self._shelf(his["diet"], pantry) if pantry else None, others=everything,
+                     shelf=self._shelf(his["diet"], pantry) if pantry else None, sold=self._sold(his["diet"]), others=everything,
                      off_diet=self.kroger.off_diet(his["diet"]) if everything and self.kroger and offers is not None else ())
 
     def _read_plan(self, into: "Future[list[dict]]") -> None:
@@ -2098,10 +2098,15 @@ class NutritionService:
                 broken.setdefault(r["pantry_key"], set()).update(breaks(r["ingredients"], r["allergens"], diet))
         return lambda name: broken.get(home.food_key(name))
 
+    def _sold(self, diet: dict) -> Optional[Callable[[str], bool]]:
+        """For a name the diet rules don't know: does everything Kroger sells under it go without what they avoid?"""
+        strict, kroger = at(diet, "strict"), self.kroger
+        return (lambda name: kroger.sold(home.words(name), strict)) if kroger and kroger.ready and strict else None
+
     @staticmethod
-    def _against(original: dict, diet: dict, shelf: Any = None) -> Optional[dict]:
+    def _against(original: dict, diet: dict, shelf: Any = None, sold: Any = None) -> Optional[dict]:
         """What in a recipe breaks their strict rules, or might. None when nothing listed does."""
-        got = diet_check([(n["food"], n.get("note")) for n in home.ingredient_names(original)], diet, shelf)
+        got = diet_check([(n["food"], n.get("note")) for n in home.ingredient_names(original)], diet, shelf, sold)
         why = {"no": "contains", "unknown": "unknown", "check": "check"}.get(got["verdict"])
         return {"verdict": got["verdict"], "foods": got[why][:4]} if why else None
 
@@ -2111,7 +2116,7 @@ class NutritionService:
         linked = self.store.recipes_for_tandoor([int(o["id"]) for o in rows])
         chosen = self.food_settings()
         never, diet = never_match(chosen["never_eat"]), chosen["diet"]
-        shelf = self._shelf(diet)
+        shelf, sold = self._shelf(diet), self._sold(diet)
         out = []
         for o in rows:
             ids = linked.get(int(o["id"]))
@@ -2121,7 +2126,7 @@ class NutritionService:
                         "kcal": round(got["energy_kcal"]) if "energy_kcal" in got else None,
                         "never": any(never(n["food"]) for n in home.ingredient_names(o)), "has_picture": bool(o.get("has_picture")),
                         "tags": o.get("keywords") or [],
-                        "diet": self._against(o, diet, shelf)})
+                        "diet": self._against(o, diet, shelf, sold)})
         return sorted(out, key=lambda x: x["name"].casefold())
 
     def cooked(self, key: str, recipe_id: int, portions: float, scale: float = 1.0,
@@ -2302,7 +2307,7 @@ class NutritionService:
                 continue
             recipe = self.store.get_recipe(max(ids))
             names = self._names(recipe["ingredients"])
-            verdict = diet_check(names, diet, shelf)
+            verdict = diet_check(names, diet, shelf, self._sold(diet))
             if verdict["verdict"] in ("no", "unknown") or any(never(n) for n, _ in names) or never(recipe["name"]):
                 off_diet += 1
                 continue

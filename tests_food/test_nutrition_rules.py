@@ -227,3 +227,45 @@ def test_their_own_orders_say_nobody_checked_them():
     assert got["Diner"]["notes"][-1] == "You didn't give its sodium." and got["Diner"]["key"] == "place:own-a1"
     full = _build({}, own_orders=mine, day=Totals(amounts={"sodium_mg": 2000}))
     assert [c["title"] for c in full["eat_out"]] == ["Diner"] and "Taqueria" in full["left_out"]["sodium"]
+
+
+def _named(name, listed="Cabbage, Salt", **more):
+    return {**_product(listed, **more), "description": name}
+
+
+def test_a_name_nobody_knows_goes_by_what_the_store_sells():
+    kraut = [_named(f"{b} Sauerkraut") for b in ("Acme", "Best", "Corner")]
+    both = ["gluten", "dairy"]
+    assert kroger.all_without(("sauerkraut",), kraut, both)
+    assert kroger.all_without(("packet", "sauerkraut"), kraut, both) and not kroger.all_without(("packet",), kraut, both)
+    assert not kroger.all_without(("sauerkraut",), kraut[:2], both), "two products aren't enough"
+    assert not kroger.all_without(("sauerkraut",), [*kraut[:2], _named("Corner Sauerkraut", "")], both), "one without a list says nothing"
+    assert not kroger.all_without(("sauerkraut",), [*kraut, _named("Deli Sauerkraut", "Cabbage, Wheat Flour")], both), "one with it settles it"
+    assert not kroger.all_without(("gochujang",), kraut, both) and not kroger.all_without((), kraut, both)
+    assert not kroger.all_without(("sauerkraut",), [{**p, "categories": ["Pet Care"]} for p in kraut], both)
+    diet = {"gluten": "strict", "dairy": "strict"}
+    from nutrition_diet import recipe
+    assert recipe([("sauerkraut", "")], diet)["verdict"] == "unknown"
+    assert recipe([("sauerkraut", "")], diet, sold=lambda n: True)["verdict"] == "check", "the label decides, never fine"
+    assert recipe([("pie crust", "")], diet, sold=lambda n: True)["verdict"] == "no", "a known no stays"
+
+
+def test_asking_the_store_never_waits_and_is_tried_again(monkeypatch):
+    k = kroger.Kroger("id", "secret", "1", "UTC")
+    asked, started = [], []
+    monkeypatch.setattr(kroger.threading, "Thread", lambda target, daemon: type("T", (), {"start": lambda self: started.append(target)})())
+    monkeypatch.setattr(k, "_signed_in", lambda: {})
+
+    def down(head, term):
+        raise kroger.requests.ConnectionError()
+    monkeypatch.setattr(k, "_products", down)
+    assert k.sold(("sauerkraut",), ["gluten"]) is False and k.sold(("sauerkraut",), ["gluten"]) is False and len(started) == 1
+    started.pop()()
+    assert k.sold(("sauerkraut",), ["gluten"]) is False and not started, "not again right away"
+    k._sold.clear()
+    monkeypatch.setattr(k, "_products", lambda head, term: asked.append(term) or [_named(f"{b} Sauerkraut") for b in "ABC"])
+    k.sold(("sauerkraut",), ["gluten"])
+    k.sold(("nori",), ["gluten"])
+    started.pop()()
+    assert sorted(asked) == ["nori", "sauerkraut"] and k.sold(("sauerkraut",), ["gluten"]) and not k.sold(("nori",), ["gluten"]) and not started
+    assert not k.sold(("a", "very", "long", "kitchen", "note"), ["gluten"]) and not started
