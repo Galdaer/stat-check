@@ -123,6 +123,10 @@ class LiveKroger:
         k = self._now()
         return k.on_sale(diet) if k else None
 
+    def off_diet(self, diet: Mapping[str, str]) -> list[dict]:
+        k = self._now()
+        return k.off_diet(diet) if k else []
+
     def image(self, upc: str) -> Optional[tuple[bytes, str]]:
         k = self._now()
         return k.image(upc) if k else None
@@ -930,6 +934,7 @@ class ShopIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     amount: str = Field("", max_length=120)
     store: Optional[str] = Field(None, max_length=40)  # none said: the one it was for last time
+    upc: Optional[str] = Field(None, pattern=r"^\d{8,14}$")  # the very Kroger product
 
 
 @app.post("/api/shopping")
@@ -992,6 +997,7 @@ class SpotIn(BaseModel):
     aisle: Optional[int] = Field(None, ge=0, le=999)
     name: str = Field(min_length=1, max_length=60)
     bay: Optional[int] = Field(None, ge=0, le=9999)
+    zone: Optional[Literal["aisle", "produce", "meat", "dairy", "chilled", "freezer", "other"]] = None
 
 
 @app.post("/api/shopping/aisles")
@@ -1291,9 +1297,9 @@ def clear_connection(service: Service) -> dict:
 
 
 @app.get("/api/suggestions")
-def suggestions() -> dict:
-    """What to eat next, for the health app. Gluten- and dairy-free only."""
-    return run(get_service().suggestions)
+def suggestions(everything: bool = False) -> dict:
+    """What to eat next, for the health app, by their diet. everything: with what doesn't fit too, apart, under "others"."""
+    return run(get_service().suggestions, everything)
 
 
 @app.get("/api/photo/{key}")

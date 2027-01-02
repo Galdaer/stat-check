@@ -134,6 +134,23 @@ def test_kroger_preference_is_noted():
     assert c["notes"] == ["Has tree nuts, which you'd rather avoid"]
 
 
+def test_a_trace_is_not_said_to_be_in_it():
+    nuts = _product("Almonds. Contains: almonds. Processed on equipment that also processes milk, wheat.")
+    nuts["allergens"] = [{"name": "Milk and its derivates", "levelOfContainmentName": "May contain"}]
+    assert kroger.breaks(nuts, "dairy") and not kroger.holds(nuts, "dairy") and not kroger.holds(nuts, "gluten")
+    [o] = kroger.unsuited(kroger.on_shelf([nuts], TZ), {"dairy": "strict"})
+    assert (o["breaks"], o["traces"], o["unsure"]) == ([], ["dairy"], None)
+    assert kroger.holds(_product("Corn, Whey"), "dairy")
+
+
+def test_what_a_sale_breaks_is_said():
+    found = kroger.on_shelf([_product("Corn, Whey", upc="whey"), _product("Corn", upc="fine"), _product("", upc="blank")], TZ)
+    off = kroger.unsuited(found, {"dairy": "strict"})
+    got = _build({"dairy": "strict"}, offers=kroger.suited(found, {"dairy": "strict"}), off_diet=off, others=True)
+    assert [c["key"] for c in got["on_sale"]] == ["kroger:fine"]
+    assert {c["key"]: c["not_for"] for c in got["others"]["on_sale"]} == {"kroger:whey": ["Has dairy"], "kroger:blank": ["Kroger doesn't list its ingredients"]}
+
+
 def test_kroger_searches_and_applies_a_change_at_once(monkeypatch):
     k, asked = kroger.Kroger("i", "s", "l", "America/New_York"), []
     monkeypatch.setattr(k, "_fetch", lambda wanted: asked.append(wanted) or kroger.on_shelf([_product()], TZ))

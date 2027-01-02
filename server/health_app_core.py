@@ -521,15 +521,17 @@ def recipe_screen(food: Callable, now: datetime, tandoor_id: int, tandoor: str =
             "today": now.date().isoformat(), "loaded_at": now.isoformat()}
 
 
-def suggestions_screen(food: Callable, now: datetime, tandoor: str = "") -> dict:
-    """What to eat next. The food service picks, checks and ranks; this shows it."""
+def suggestions_screen(food: Callable, now: datetime, tandoor: str = "", everything: bool = False) -> dict:
+    """What to eat next. The food service picks, checks and ranks; this shows it.
+    everything: with what doesn't fit their diet or their day, kept apart under "others"."""
     base = {"today": now.date().isoformat(), "loaded_at": now.isoformat()}
     try:
-        got = food("GET", "/api/suggestions", None, None)
-        for c in [*(got.get("eat_now") or []), *(got.get("cook") or [])]:
+        got = food("GET", "/api/suggestions", {"everything": "true"} if everything else None, None)
+        rest = got.get("others") or {}
+        for c in [*(got.get("eat_now") or []), *(got.get("cook") or []), *rest.get("eat_now", []), *rest.get("cook", [])]:
             c["recipe_url"] = recipe_url(tandoor, c["key"])
             c["photo"] = c["key"] if re.fullmatch(r"recipe:t\d+", c["key"]) else None
-        for c in [*(got.get("on_sale") or []), *(got.get("everyday") or [])]:
+        for c in [*(got.get("on_sale") or []), *(got.get("everyday") or []), *rest.get("on_sale", []), *rest.get("everyday", [])]:
             c["photo"] = c["key"] if c.get("image") else None
         return {**got, **base}
     except Upstream as e:

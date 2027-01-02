@@ -643,7 +643,7 @@ class TestAisles:
         monkeypatch.setattr(shop, "_signed_in", dict)
         monkeypatch.setattr(shop, "_products", products)
         assert shop.spots(["baby spinach"])["baby spinach"]["name"] == "Produce"
-        assert shop.spots(["rice", "kelp", "gum"]) == {"rice": {"aisle": 9, "name": "Aisle 9", "bay": None}, "kelp": None}
+        assert shop.spots(["rice", "kelp", "gum"]) == {"rice": {"aisle": 9, "name": "Aisle 9", "bay": None, "zone": "aisle"}, "kelp": None}
 
     def test_the_list_knows_where_things_are(self, svc):  # noqa: F811
         class Shop:
@@ -651,7 +651,7 @@ class TestAisles:
 
             def spots(self, names):
                 self.asked.append(sorted(names))
-                return {n: None if n == "Kelp" else {"aisle": 9, "name": "Aisle 9", "bay": 2} for n in names if n != "Gum"}
+                return {n: None if n == "Kelp" else {"aisle": 9, "name": "Aisle 9", "bay": 2, "zone": "aisle"} for n in names if n != "Gum"}
         svc.kroger = shop = Shop()
         got = svc.add_shopping([{"name": n} for n in ("Rice", "Kelp", "Gum", "Milk")])
         assert got["aisles"] and got["unplaced"] == 4 and [i["spot"] for i in got["items"]] == [None] * 4
@@ -664,6 +664,31 @@ class TestAisles:
         assert shop.asked[1:] == [["Gum"]]
         shop.store = "00000002"
         assert [i["spot"] for i in svc.shopping()["items"]] == [None] * 4 and svc.shopping()["unplaced"] == 4, "another store has other aisles"
+
+    @pytest.mark.parametrize("place,kept,zone", [
+        ("AISLE 21", "Refrigerated", "chilled"), ("AISLE 16", "Frozen", "freezer"), ("AISLE 9", "Ambient", "aisle"), ("DAIRY", "Refrigerated", "dairy"),
+        ("FRUIT", "Ambient", "produce"), ("SEAFOOD", "Frozen", "meat"), ("DELI 1", "Refrigerated", "other")])
+    def test_the_kind_of_place(self, place, kept, zone):
+        assert kroger.spot({"aisleLocations": [{"description": place}], "temperature": {"indicator": kept}})["zone"] == zone
+
+    def test_a_product_picked_before_says_if_it_is_a_freezer(self, svc):  # noqa: F811
+        class Shop:
+            ready, store = True, "00000001"
+
+            def numbered(self, upcs):
+                return [{"productId": u, "description": "Oat Crisps", "aisleLocations": [{"description": "AISLE 16"}], "temperature": {"indicator": "Frozen"},
+                         "items": [{"size": "10 oz", "price": {"regular": 4.0, "promo": 3.0}}]} for u in upcs]
+        svc.kroger = Shop()
+        svc.store.add_shopping("waffles", "waffles", "", "")
+        one = svc.shopping()["items"][0]["id"]
+        svc.change_shopping(one, product={"upc": "0001111000001", "cost": 4.0, "spot": {"aisle": 16, "name": "Aisle 16", "bay": 1}})
+        assert svc.shopping()["unplaced"] == 1 and svc.shopping()["items"][0]["spot"]["zone"] is None
+        got = svc.find_aisles()
+        assert got["unplaced"] == 0 and got["items"][0]["spot"]["zone"] == "freezer"
+        got = svc.add_shopping([{"name": "Oat Crisps", "upc": "0001111000002"}])
+        assert got["added"] == ["Oat Crisps"] and got["items"][1]["product"]["upc"] == "0001111000002" and got["items"][1]["product"]["cost"] == 3.0
+        assert got["items"][1]["product"]["ok_for"] == [], "nothing on its listing says it fits"
+        assert svc.add_shopping([{"name": "Oat Crisps", "upc": "0001111000002"}])["added"] == []
 
     def test_without_kroger_there_is_nothing_to_sort_by(self, svc):  # noqa: F811
         got = svc.add_shopping([{"name": "Rice"}])
@@ -1105,6 +1130,18 @@ def test_the_list_counts_dates_amounts_and_the_other_meals():
     assert buy(have(5, use_by="2026-12-24")) == ([("1 lb", "Dish 2")], []), "past its date by the second"
     assert buy(have(5, use_by="2026-12-24", location="Freezer")) == ([], ["chicken thighs"])
     assert buy(have(1, "container")) == ([], ["chicken thighs"]), "nobody knows how much, so it's only named"
+
+
+def test_a_bigger_cooking_takes_more():
+    one = {"date": "2026-12-23", "meal": "Dinner", "name": "Stew", "tandoor_id": 1, "makes": 4, "eat": 1, "cooks": None}
+    needs, pantry = {1: [{"food": "chicken thighs", "amount": "1 lb", "note": ""}]}, [{"entry_id": 1, "food": "chicken thighs", "amount": 1, "unit": "lb", "location": "Fridge", "use_by": None}]
+    buy = lambda **m: [b["amount"] for b in home.needed([{**one, **m}], needs, pantry, set())[0]]  # noqa: E731
+    assert buy() == [] and buy(cooks=4) == [] and buy(cooks=8) == ["1 lb more"] and buy(makes=None) == []
+
+
+def test_brown_rice_isnt_basmati():
+    assert not home.is_it("Basmati Rice", "Rice, brown, long-grain, cooked") and home.is_it("brown rice", "Rice, brown, long-grain, cooked")
+    assert home.is_it("Basmati Rice", "Rice, white, long-grain, regular, enriched, cooked")
 
 
 def test_cooked_food_is_counted_as_what_it_was_raw():

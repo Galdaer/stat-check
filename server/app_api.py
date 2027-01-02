@@ -283,8 +283,8 @@ def checkin(body: CheckinIn) -> dict:
 
 
 @app.get("/api/suggestions")
-def suggestions() -> dict:
-    return core.suggestions_screen(food, now(), os.environ.get("HEALTH_APP_TANDOOR_URL", ""))
+def suggestions(everything: bool = False) -> dict:
+    return core.suggestions_screen(food, now(), os.environ.get("HEALTH_APP_TANDOOR_URL", ""), everything)
 
 
 class PrefIn(BaseModel):
@@ -1009,6 +1009,7 @@ class ShopIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     amount: str = Field("", max_length=120)
     store: Optional[str] = Field(None, max_length=40)
+    upc: Optional[str] = Field(None, pattern=r"^\d{8,14}$")
 
 
 @app.post("/api/shopping")

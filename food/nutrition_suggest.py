@@ -229,7 +229,7 @@ def still_short(short: Gaps) -> list[dict]:
             for k in sorted(share, key=lambda k: -share[k]) if share[k] >= WORTH_SAYING][:4]
 
 
-def _ranked(cards: list[dict], prefs: dict[str, str], gaps_first: bool = False) -> list[dict]:
+def _ranked(cards: list[dict], prefs: dict[str, str], gaps_first: bool = False, most: int = MAX_CARDS) -> list[dict]:
     """What they can make right now, then favorites; after that, nothing to check
     comes before a label to read, then what fills the most gaps. A brand's
     third product and on wait until every brand has had its turn.
@@ -237,7 +237,7 @@ def _ranked(cards: list[dict], prefs: dict[str, str], gaps_first: bool = False) 
     gaps_first: for snacks, what fills the gaps matters more than a label to check."""
     shown = [{**c, "favorite": prefs.get(c["key"]) == "favorite"} for c in cards if prefs.get(c["key"]) != "hidden"]
     return sorted(shown, key=lambda c: (c.get("save", False), not c.get("ready"), not c["favorite"], bool(c.get("avoid")), c.get("later", False), bool(c["check"]) and not gaps_first,
-                                        -c["score"], c["title"]))[:MAX_CARDS]
+                                        -c["score"], c["title"]))[:most]
 
 
 def rather_not(rules: list[str]) -> list[str]:
@@ -276,11 +276,12 @@ def own_cards(own: list[dict], diet: Mapping[str, str], short: Gaps, sodium: flo
     return out
 
 
-def _sale_cards(offers: list[dict], short: Gaps, sodium: float) -> list[dict]:
+def _sale_cards(offers: list[dict], short: Gaps, sodium: Optional[float]) -> list[dict]:
+    """sodium: what the day has so far, or None to leave nothing out for it."""
     cards: list[tuple[Any, dict]] = []
     brands: dict[str, int] = {}
     for o in offers:
-        if not fits_sodium(o["amounts"], sodium):
+        if sodium is not None and not fits_sodium(o["amounts"], sodium):
             continue
         until = f", until {o['ends']:%b} {o['ends'].day}" if o["ends"] else ""
         cards.append((o["brand"], card(f"kroger:{o['upc']}", o["name"], o["amounts"], short,
@@ -376,10 +377,12 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
           never: Optional[list[str]] = None, traces_ok: bool = False,
           own: Optional[dict[str, float]] = None, goal: Optional[str] = None, *,
           saved: Optional[Mapping[str, dict]] = None, shelf: Optional[Callable[[str], Optional[Iterable[str]]]] = None,
+          others: bool = False, off_diet: Sequence[dict] = (),
           diet: Mapping[str, str], ref: Reference) -> dict:
     """diet: nutrition_diet's rules, "strict" or "prefer". ref: the day's targets for them.
     shelf: what the ingredient lists of scanned pantry foods break (nutrition_diet.recipe).
     saved: nutrition_reserve's notes by card, for food the plan still needs.
+    others: also give what doesn't fit, apart from the rest, each with why ("not_for"). off_diet: Kroger's sales that don't.
     goal: "gain" ranks filling food higher, "lose" ignores calories.
     prefs: [{"key", "name", "pref"}], what they hid or made a favorite.
     offers: Kroger's sales, None if they couldn't be read.
@@ -400,24 +403,39 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
     short, sodium = gaps(ahead, eaten, ref, own, goal), ahead.amounts.get("sodium_mg", 0.0)
     left_out: dict[str, list] = {"contains": [], "unsure": [], "sodium": [], "never": []}
 
+    rest: dict[str, list[dict]] = {"eat_now": [], "cook": [], "on_sale": [], "everyday": [], "eat_out": []}
+    never_said, salty = "On your never-eat list", f"Would go over today's {SODIUM_LIMIT:,.0f} mg of sodium"
+
     def refused(name: str, parts: Iterable[str]) -> bool:
         if any(refuse(p) for p in (name, *parts)):
             left_out["never"].append(name)
             return True
         return False
 
-    def passes(name: str, verdict: dict, amounts: Optional[dict], parts: Iterable[str], on_plan: bool = False) -> bool:
-        if refused(name, parts):
-            return False
+    def why_not(name: str, verdict: dict, amounts: Optional[dict], parts: Iterable[str], on_plan: bool = False) -> list[str]:
+        """What keeps it out, all of it. It's counted under the first."""
+        never_eaten, why = refused(name, parts), []
+        if never_eaten:
+            why.append(never_said)
         if verdict["verdict"] in ("no", "unknown"):
-            left_out["contains" if verdict["verdict"] == "no" else "unsure"].append(name)
-            return False
+            found = labels(verdict["contains"] or verdict["unknown"])
+            why.append(("Has " if verdict["verdict"] == "no" else "Couldn't check ") + (", ".join(found) or "its ingredients"))
+            if not never_eaten:
+                left_out["contains" if verdict["verdict"] == "no" else "unsure"].append(name)
         # A dish on today's plan is in the day's sodium already.
         if amounts and not on_plan and not fits_sodium(amounts, sodium):
-            left_out["sodium"].append(name)
-            return False
-        return True
+            if not why:
+                left_out["sodium"].append(name)
+            why.append(salty)
+        return why
 
+    if others:
+        for o in [*(offers or []), *off_diet]:
+            why = ([never_said] if refuse(o["name"]) else []) + ([f"Has {said(o['breaks'], 'and')}"] if o.get("breaks") else []) \
+                + ([f"May contain {said(o['traces'], 'and')}"] if o.get("traces") else []) \
+                + ([o["unsure"]] if o.get("unsure") else []) + ([] if fits_sodium(o["amounts"], sodium) else [salty])
+            if why:
+                rest["on_sale" if o["promo"] else "everyday"] += [{**c, "not_for": why} for c in _sale_cards([o], short, None)]
     if offers is not None:
         offers = [o for o in offers if pref.get(f"kroger:{o['upc']}") != "hidden"
                   # Regular prices are extras, so one they never eat isn't counted as left out.
@@ -426,8 +444,10 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
     now, cook = [], []
     for b in batches:
         verdict = diet_check(b["ingredients"], diet, shelf)
-        if b["left"] < 0.25 or CONDIMENT.search(b["name"]) or not passes(
-                b["name"], verdict, b["amounts"], [n for n, _ in b["ingredients"]], b["key"] in on_plan):
+        if b["left"] < 0.25 or CONDIMENT.search(b["name"]):
+            continue
+        why = why_not(b["name"], verdict, b["amounts"], [n for n, _ in b["ingredients"]], b["key"] in on_plan)
+        if why and not others:
             continue
         age, frozen = (today - b["cooked_on"]).days, b.get("frozen") or 0
         out = b.get("room_temp") or 0
@@ -436,7 +456,8 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
             if age > LEFTOVER_DAYS and cold > 0 else [f"Cooked {age} days ago, so check it before you eat it."] \
             if age > LEFTOVER_DAYS and out > 0 else []
         notes += rather_not(verdict["avoid"])
-        now.append(card(b["key"], b["name"], b["amounts"], short, check=labels(verdict["check"]), notes=notes, avoid=verdict["avoid"],
+        (rest["eat_now"] if why else now).append(card(b["key"], b["name"], b["amounts"], short, check=labels(verdict["check"]), notes=notes,
+                        avoid=verdict["avoid"], not_for=why,
                         detail=f"{b['left']:g} portion{'' if b['left'] == 1 else 's'} left" + (
                             "" if not frozen else ", in the freezer" if cold + out <= 0 else f", {frozen:g} in the freezer") + (
                             "" if not out else ", at room temperature" if cold + frozen <= 0 else f", {out:g} at room temperature"),
@@ -447,30 +468,37 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
         if key not in snacks or (item["days_left"] is not None and item["days_left"] < 0):
             continue
         _id, _grams, title = SNACKS[key]
-        if refused(title, (item["food"],)):
-            continue
+        why = [never_said] if refused(title, (item["food"],)) else []
         verdict = diet_check([(item["food"], "")], diet, shelf)
         if verdict["contains"]:
-            left_out["contains"].append(title)
+            if not why:
+                left_out["contains"].append(title)
+            listed = [r for r in (shelf(item["food"]) or () if shelf else ()) if r in at(diet, "strict")]
+            why.append(f"Has {said(listed, 'and') if listed else ', '.join(labels(verdict['contains']))}")
+        if not fits_sodium(snacks[key], sodium):
+            why.append(salty)
+        if why and not others:
             continue
         soon = item["days_left"] is not None and item["days_left"] <= USE_SOON_DAYS
-        if not any(c["title"] == title for c in now) and fits_sodium(snacks[key], sodium):
-            now.append(card(f"snack:{key}", title, snacks[key], short, detail="Snack, in your pantry",
+        if not any(c["title"] == title for c in (*now, *rest["eat_now"])):
+            (rest["eat_now"] if why else now).append(card(f"snack:{key}", title, snacks[key], short, detail="Snack, in your pantry",
                             log={"food_id": _id, "grams": _grams},
                             notes=([f"Use by {_day(item['use_by'])}"] if soon else []) + rather_not(verdict["avoid"]),
-                            avoid=verdict["avoid"],
+                            avoid=verdict["avoid"], not_for=why,
                             check=[item["food"]] if key in PACKAGED_SNACKS else []))
-    leftovers = {c["key"] for c in now}
+    leftovers = {c["key"] for c in (*now, *rest["eat_now"])}
     for r in recipes or []:
         verdict = diet_check(r["ingredients"], diet, shelf)
-        if r["key"] in leftovers or CONDIMENT.search(r["name"]) or not passes(
-                r["name"], verdict, r["amounts"], [n for n, _ in r["ingredients"]]):
+        if r["key"] in leftovers or CONDIMENT.search(r["name"]):
+            continue
+        why = why_not(r["name"], verdict, r["amounts"], [n for n, _ in r["ingredients"]])
+        if why and (not others or r.get("steps")):
             continue
         have = on_hand([n for n, _ in r["ingredients"]], pantry) if pantry else None
         if r.get("steps") and (have is None or have["missing"]):
             continue  # our own simple dishes are only for what is in the house
         c = card(r["key"], r["name"], r["amounts"], short, check=labels(verdict["check"]),
-                 avoid=verdict["avoid"], notes=rather_not(verdict["avoid"]))
+                 avoid=verdict["avoid"], notes=rather_not(verdict["avoid"]), not_for=why)
         if r.get("steps"):
             c.update(steps=r["steps"], uses=r["measures"], later=True)  # their own recipes come first
             c["notes"].append("A simple dish made up from your pantry, not one of your recipes")
@@ -483,14 +511,15 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
             c["missing"], c["ready"] = have["missing"], not n
             c["notes"] += [f"Uses your {p['food']}, use by {_day(p['use_by'])}" for p in have["use_soon"]]
             c["score"] = round(c["score"] + 2 * (1 - n / max(have["needed"], 1)) + 0.5 * len(have["use_soon"]), 3)
-        cook.append(c)
-    for c in now + cook:
+        (rest["cook"] if why else cook).append(c)
+    for c in now + cook + rest["eat_now"] + rest["cook"]:
         if held := (saved or {}).get(c["key"]):
             c["notes"].insert(0, held["note"])
             c["save"] = held["short"]
     # What to leave out of an order only matters to someone who avoids it.
     charted = any(r in diet for r in (*CHARTED, "vegan"))
     # A chart this server read was already matched to the whole diet.
+    every_place = list(places)
     read = [p for p in places if p.get("charted")]
     places, eat_out_note = places_for([p for p in places if not p.get("charted")], diet)
     if read and not places and eat_out_note:
@@ -509,7 +538,22 @@ def build(today: date, day: Totals, eaten: bool, planned: list[dict], batches: l
     mine = [o for o in own_orders if not refused(o["place"], re.split(r",|\band\b|\bwith\b", o["order"]))]
     out += own_cards(mine, diet, short, sodium)
     left_out["sodium"] += [p["place"] for p in [*places, *mine] if not fits_sodium(p["amounts"], sodium)]
+    if others:
+        def orders(p: dict) -> tuple[str, ...]:
+            return (p["place"], *re.split(r",|\band\b|\bwith\b", p["order"]), p.get("made_of") or "")
+        shown = {c["key"] for c in out}
+        blind = [r for r in at(diet, "strict") if r not in CHARTED]
+        for p in [*every_place, *({**o, "id": f"own-{o['id']}", "source": None, "checked": None} for o in own_orders)]:
+            key = "place:" + p.get("id", p["place"].casefold())
+            named = [r for r in blind if find(r, f"{p['order']} {p.get('made_of') or ''}".casefold())]
+            unread = [r for r in blind if (RULES[r].allergen or r == "vegan") and r not in named]
+            why = ([never_said] if any(refuse(x) for x in orders(p)) else []) + ([f"Has {said(named, 'and')}"] if named else []) \
+                + ([f"Not checked for {said(unread)}"] if unread and not p.get("charted") else []) + ([] if fits_sodium(p["amounts"], sodium) else [salty])
+            if key not in shown:
+                rest["eat_out"].append(card(key, p["place"], p["amounts"], short, detail=p["order"], price=p.get("price"), not_for=why,
+                                            source=p["source"], checked=p["checked"]))
     return {
+        **({"others": {k: _ranked(v, pref, most=len(v)) for k, v in rest.items()}} if others else {}),
         "date": today.isoformat(), "planned": [{"meal": m["meal"], "name": m["name"]} for m in planned],
         "still_short": still_short(short), "wording": {**wording(diet), "eat_out": eat_out_note},
         "eat_now": _ranked(now, pref, gaps_first=True), "cook": _ranked(cook, pref), "eat_out": _ranked(out, pref),

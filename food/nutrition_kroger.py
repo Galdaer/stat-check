@@ -191,6 +191,30 @@ def suited(offers: list[dict], diet: Mapping[str, str]) -> list[dict]:
             for o in offers if clears(o["facts"], diet)]
 
 
+SHARED = re.compile(r"\b(?:may (?:also )?contain|(?:processed|made|manufactured|produced|packaged|packed) (?:on|in)\b|shared (?:equipment|facility)).*", re.I | re.S)
+
+
+def holds(product: dict, rule: str) -> bool:
+    """Is it in there, and not only a trace that may be? breaks() counts both."""
+    facts = (product.get("nutritionInformation") or [{}])[0]
+    return breaks({"nutritionInformation": [{**facts, "ingredientStatement": SHARED.sub("", facts.get("ingredientStatement") or "")}],
+                   "allergens": [a for a in product.get("allergens") or [] if (a.get("levelOfContainmentName") or "").casefold() == "contains"]}, rule)
+
+
+def unsuited(offers: list[dict], diet: Mapping[str, str]) -> list[dict]:
+    """The offers the strict rules leave out, each with why: {"breaks": rules, "traces": rules it may break, "unsure": what the listing doesn't say}."""
+    strict, out = at(diet, "strict"), []
+    for o in offers:
+        if clears(o["facts"], diet):
+            continue
+        broken = [r for r in strict if breaks(o["facts"], r)]
+        listed = (((o["facts"].get("nutritionInformation") or [{}])[0]).get("ingredientStatement") or "").strip()
+        out.append({**{k: v for k, v in o.items() if k != "facts"}, "avoid": [], "breaks": [r for r in broken if holds(o["facts"], r)],
+                    "traces": [r for r in broken if not holds(o["facts"], r)],
+                    "unsure": None if broken else "Kroger doesn't list its ingredients" if not listed else "Not labeled gluten free"})
+    return out
+
+
 def pick(products: list[dict], tz: ZoneInfo, diet: Mapping[str, str]) -> list[dict]:
     return suited(on_shelf(products, tz), diet)
 
@@ -215,18 +239,38 @@ def searched(name: str) -> str:
     return " ".join(re.findall(r"[\w%-]+", name)[:8])
 
 
+COUNTERS = (("produce", re.compile(r"\b(?:produce|fruits?|vegetables?|salads?)\b", re.I)),
+            ("meat", re.compile(r"\b(?:meat|seafood|poultry|butcher)\b", re.I)), ("dairy", re.compile(r"\bdairy\b", re.I)))
+
+
+def zone(at: Mapping[str, Any], product: Optional[dict] = None) -> Optional[str]:
+    """The kind of place a spot is, to walk a store by: "aisle", "produce", "meat", "dairy", "chilled", "freezer" or
+    "other". An aisle's number doesn't say if it's a freezer, so that takes the product; None without one."""
+    if at.get("zone"):
+        return at["zone"]
+    if at.get("aisle") is None:
+        return next((z for z, named in COUNTERS if named.search(at.get("name") or "")), "other")
+    if product is None:
+        return None
+    kept = (product.get("temperature") or {}).get("indicator")
+    if kept == "Frozen" or "Frozen" in (product.get("categories") or []):
+        return "freezer"
+    return "chilled" if kept == "Refrigerated" else "aisle"
+
+
 def spot(product: dict) -> Optional[dict]:
-    """Where it is in the store: {"aisle": 9, "name": "Aisle 9", "bay": 10}, or aisle None for a department.
-    Kroger numbers those too (dairy is 100), but no sign in the store does."""
+    """Where it is in the store: {"aisle": 9, "name": "Aisle 9", "bay": 10, "zone": "aisle"}, or aisle None for a
+    department. Kroger numbers those too (dairy is 100), but no sign in the store does."""
     for at in product.get("aisleLocations") or []:
         said = " ".join(str(at.get("description") or "").split())
         if not said:
             continue
         numbered = re.fullmatch(r"aisle\s*#?\s*0*(\d{1,3})", said, re.I)
         bay = str(at.get("bayNumber") or "")
-        return {"aisle": int(numbered[1]) if numbered else None,
-                "name": f"Aisle {int(numbered[1])}" if numbered else said.capitalize()[:60],
-                "bay": int(bay) if bay.isdigit() else None}
+        found = {"aisle": int(numbered[1]) if numbered else None,
+                 "name": f"Aisle {int(numbered[1])}" if numbered else said.capitalize()[:60],
+                 "bay": int(bay) if bay.isdigit() else None}
+        return {**found, "zone": zone(found, product)}
     return None
 
 
@@ -443,5 +487,14 @@ class Kroger:
                     wait = RETRY_S
                 self._next, self._terms = time.monotonic() + wait, wanted
             kept = self._kept
+        return None if kept is None else suited(self._still_on(kept, now), diet)
+
+    def _still_on(self, kept: list[dict], now: Optional[datetime] = None) -> list[dict]:
         now = now or datetime.now(self.tz)
-        return None if kept is None else suited([o for o in kept if o["ends"] is None or o["ends"] > now], diet)
+        return [o for o in kept if o["ends"] is None or o["ends"] > now]
+
+    def off_diet(self, diet: Mapping[str, str]) -> list[dict]:
+        """What on_sale left out, from the same answers. Nothing new is asked for."""
+        with self._lock:
+            kept = self._kept
+        return unsuited(self._still_on(kept or []), diet)

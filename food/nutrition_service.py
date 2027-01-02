@@ -65,7 +65,7 @@ from nutrition_retention import (
     parse_retention_text,
 )
 from nutrition_ideas import FOOD_IDS, IDEAS
-from nutrition_kroger import for_the_list, full_name, searched
+from nutrition_kroger import clears, for_the_list, full_name, searched, spot, zone
 from nutrition_places import PLACES
 import nutrition_charts as charts
 import nutrition_match as matching
@@ -1329,11 +1329,12 @@ class NutritionService:
         self._photos[key] = got
         return got
 
-    def suggestions(self) -> dict:
-        out = self._suggestions()
-        for part in ("eat_now", "cook", "on_sale", "eat_out"):
-            for c in out.get(part) or []:
-                c.pop("amounts", None)
+    def suggestions(self, everything: bool = False) -> dict:
+        out = self._suggestions(everything=everything)
+        for group in (out, out.get("others") or {}):
+            for part in ("eat_now", "cook", "on_sale", "everyday", "eat_out"):
+                for c in group.get(part) or []:
+                    c.pop("amounts", None)
         his = home.settings(self.store)
         marks = self.store.logo_marks()
         out["restaurants"] = {"chains": [{"name": n, "on": n not in his["places_off"], "logo": logos.key(n, marks)}
@@ -1368,7 +1369,7 @@ class NutritionService:
     def drop_own_place(self, own_id: str) -> dict:
         return home.drop_own_place(self.store, own_id)
 
-    def _suggestions(self, fresh: bool = False, sales: bool = True) -> dict:
+    def _suggestions(self, fresh: bool = False, sales: bool = True, everything: bool = False) -> dict:
         """See nutrition_suggest. Tandoor being down only costs the parts
         that need it. fresh: for a day with nothing eaten yet, so today's
         sodium doesn't hide a dish from tomorrow."""
@@ -1404,13 +1405,15 @@ class NutritionService:
         snacks = {k: food_totals(foods[fid]["nutrients"], grams).amounts
                   for k, (fid, grams, _) in SNACKS.items() if fid in foods}
         his = self.food_settings()
+        offers = self.kroger.on_sale(his["diet"]) if self.kroger and sales else None
         return build(d, totals.get(d, Totals()), bool(eaten), planned, batches, recipes, pantry, snacks,
                      self._places(his),
-                     self.kroger.on_sale(his["diet"]) if self.kroger and sales else None, his["own_places"], self.store.suggestion_prefs(),
+                     offers, his["own_places"], self.store.suggestion_prefs(),
                      never=his["never_eat"], traces_ok=his["traces_ok"],
                      own={k: v[0] for k, v in self._own_targets().items()},
                      goal=(self.store.weight_goal() or {}).get("kind"), diet=his["diet"], ref=self._reference(), saved=saved,
-                     shelf=self._shelf(his["diet"], pantry) if pantry else None)
+                     shelf=self._shelf(his["diet"], pantry) if pantry else None, others=everything,
+                     off_diet=self.kroger.off_diet(his["diet"]) if everything and self.kroger and offers is not None else ())
 
     def _read_plan(self, into: "Future[list[dict]]") -> None:
         try:
@@ -2158,7 +2161,8 @@ class NutritionService:
         priced = [i["product"]["cost"] * (i["product"].get("packages") or 1) for i in items if not i["got"] and i["product"] and i["product"].get("cost")]
         return {"items": items, "label": ask_label(his["diet"]), "total": round(sum(priced), 2) if priced else None, "priced": len(priced),
                 "to_buy": sum(not i["got"] for i in items), "prices": kroger, "aisles": kroger,
-                "unplaced": sum(i["spot"] is None and not i["got"] and not i["elsewhere"] and r["key"] not in known for i, r in zip(items, rows)) if kroger else 0,
+                "unplaced": sum((i["spot"] is None and r["key"] not in known or self._old_spot(r)) and not i["got"] and not i["elsewhere"]
+                                for i, r in zip(items, rows)) if kroger else 0,
                 "cart": self.cart is not None, "stores": self.store.shopping_stores(STORE_DAYS)[:STORES_SHOWN],
                 "pets": [{"id": p["id"], "name": p["name"]} for p in his["pets"]], "gluten_free": his["diet"].get("gluten") == "strict"}
 
@@ -2166,15 +2170,20 @@ class NutritionService:
         """What was found out about where things are in the store that's chosen now, by shopping key. Stores move things around."""
         kept = self.store.food_settings().get("shop_spots") or {}
         oldest = (today() - timedelta(days=SPOT_DAYS)).isoformat()
-        return {k: v for k, v in (kept.get("at") or {}).items() if v["on"] > oldest} if self.kroger and kept.get("store") == self.kroger.store else {}
+        return {k: v for k, v in (kept.get("at") or {}).items() if v["on"] > oldest and (v["spot"] is None or zone(v["spot"]))} if self.kroger and kept.get("store") == self.kroger.store else {}
 
     def _spot(self, row: dict, known: dict[str, dict]) -> Optional[dict]:
         """sure: it's the very product they picked, not one like it."""
         product = row.get("product") or {}
         if product.get("spot") and self.kroger and product.get("store") == self.kroger.store:
-            return {**product["spot"], "sure": True}
+            return {**product["spot"], "zone": zone(product["spot"]), "sure": True}
         near = (known.get(row["key"]) or {}).get("spot")
-        return {**near, "sure": False} if near else None
+        return {**near, "zone": zone(near), "sure": False} if near else None
+
+    def _old_spot(self, row: dict) -> bool:
+        """A picked product from before the kind of aisle was kept."""
+        product = row.get("product") or {}
+        return bool(product.get("spot") and self.kroger and product.get("store") == self.kroger.store and not zone(product["spot"]))
 
     def find_aisles(self) -> dict:
         """Look up where the things on the list are, for those not known yet."""
@@ -2183,6 +2192,16 @@ class NutritionService:
         store, known = self.kroger.store, self._spots()
         ask = {r["name"]: r["key"] for r in self.store.shopping()
                if r["got_at"] is None and not home.elsewhere(r["store"]) and r["key"] not in known and self._spot(r, known) is None}
+        old = {r["product"]["upc"]: r for r in self.store.shopping() if r["got_at"] is None and self._old_spot(r) and r["product"].get("upc")}
+        try:
+            again = self.kroger.numbered(list(old)[:50]) if old else []
+        except Exception as e:  # noqa: BLE001 - the rest of the list still gets its aisles
+            log.warning("the picked products weren't placed again: %s", type(e).__name__)
+            again = []
+        for p in again:
+            if row := old.get(p["productId"]):
+                was = row["product"]["spot"]
+                self.store.change_shopping(int(row["id"]), product={**row["product"], "spot": spot(p) or {**was, "zone": zone(was, p)}})
         if ask:
             found = self.kroger.spots(list(ask)[:SPOTS_AT_ONCE])
             with self._carting:
@@ -2222,8 +2241,20 @@ class NutritionService:
             if not name:
                 raise Wrong("an item needs a name")
             amount = " ".join(str(i.get("amount") or "").split())[:120]
-            if self._to_buy(home.food_key(name), name, amount, "", i.get("store")) is not None:
-                added.append(name)
+            new = self._to_buy(home.food_key(name), name, amount, "", i.get("store"))
+            if new is None:
+                continue
+            added.append(name)
+            if i.get("upc") and self.kroger and self.kroger.ready:  # the one they saw, not what they bought by this name before
+                try:
+                    found = next((x for x in self.kroger.numbered([i["upc"]]) if x["productId"] == i["upc"]), None)
+                except Exception as e:  # noqa: BLE001 - it's on the list all the same
+                    log.warning("the product wasn't looked up: %s", type(e).__name__)
+                    found = None
+                if found and (product := for_the_list(found)):
+                    row = next(r for r in self.store.shopping() if int(r["id"]) == new)
+                    diet, _, _ = self._rules(name, row.get("for_whom") or "")
+                    self.change_shopping(new, product=product, fits=clears(found, diet))
         return {"added": added, **self.shopping()}
 
     def plan_ideas(self, days: int = 7, meals: Optional[list[str]] = None, use: Optional[list[str]] = None,
@@ -2370,7 +2401,8 @@ class NutritionService:
 
     def change_shopping(self, item_id: int, got: Optional[bool] = None, removed: bool = False,
                         product: Optional[dict] = None, store: Optional[str] = None,
-                        for_whom: Optional[str] = None) -> dict:
+                        for_whom: Optional[str] = None, fits: bool = True) -> dict:
+        """fits: the product passed their rules. One that didn't never counts as checked."""
         row = next((r for r in self.store.shopping() if int(r["id"]) == int(item_id)), None)
         if for_whom is not None:
             if for_whom not in ("", "guest", *(f"pet:{p['id']}" for p in self.food_settings()["pets"])):
@@ -2379,7 +2411,7 @@ class NutritionService:
                 product = {}  # it was picked by someone else's rules
         if product and self.kroger and row:
             diet, _, avoid = self._rules(row["name"], for_whom if for_whom is not None else row.get("for_whom") or "")
-            product = {**product, "store": self.kroger.store, "ok_for": sorted(picking.must(diet, avoid))}
+            product = {**product, "store": self.kroger.store, "ok_for": sorted(picking.must(diet, avoid)) if fits else []}
         if not self.store.change_shopping(int(item_id), got, removed, product, None if store is None else self._store_named(store), for_whom):
             raise Missing("That isn't on the list any more.")
         return self.shopping()

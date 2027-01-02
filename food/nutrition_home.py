@@ -651,12 +651,17 @@ def is_cooked(described: str, made_by: bool = False) -> bool:
 COOKED = re.compile(r"\b(?:cooked|boiled|roasted|baked|grilled|braised|steamed|fried|poached|dry heat|moist heat)\b", re.I)
 
 
+WHOLE_RICE = re.compile(r"\b(?:brown|wild|black|red)\b", re.I)
+
+
 def is_it(pantry: str, described: str, made_by: bool = False) -> bool:
     """Is this pantry food what a nutrition entry describes? made_by: a brand's product, whose name ends in what it is."""
     want = words(pantry)
     plain = re.split(r"[,(]|\bwith\b", described) if made_by else described.split(",")
     parts = [w for w in (words(x) for x in plain) if w]
     have = {w for part in parts for w in part}
+    if re.search(r"\brice\b", described, re.I) and bool(WHOLE_RICE.search(described)) != bool(WHOLE_RICE.search(pantry)):
+        return False  # brown rice doesn't come out of the basmati
     if not want or not parts or not set(want) <= have:
         return False
     if made_by:
@@ -688,7 +693,10 @@ def needed(meals: list[dict], needs: dict[int, list[dict]], pantry: list[dict],
             continue
         else:
             seen.add(rid)
-            takes = needs.get(rid, [])
+            # A cooking bigger than the recipe takes more of everything. A smaller one still counts as the whole recipe.
+            times = max(1.0, float(m.get("cooks") or m.get("eat") or 1) / float(m.get("makes") or float("inf")))
+            takes = [{**n, "amount": times_as_much(n["amount"], times), "grams": n["grams"] * times if n.get("grams") else None}
+                     for n in needs.get(rid, [])] if times > 1.05 else needs.get(rid, [])
         for n in takes:
             key = food_key(n["food"])
             if key in ALWAYS_THERE:

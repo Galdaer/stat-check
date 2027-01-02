@@ -146,6 +146,15 @@ def test_gluten_dairy_and_unknown_never_shown():
     assert got["left_out"]["contains"] == ["Mac"] and got["left_out"]["unsure"] == ["Odd"]
 
 
+def test_everything_can_be_seen_apart_with_why():
+    recipes = [_recipe("Mac", "macaroni"), _recipe("Odd", "zorblax"), _recipe("Rice", "white rice"), _recipe("Ham", "ham", sodium_mg=2400)]
+    plain, got = _build(recipes=recipes, never=["ham"]), _build(recipes=recipes, never=["ham"], others=True)
+    assert "others" not in plain and {k: v for k, v in got.items() if k != "others"} == plain
+    assert {c["title"]: c["not_for"] for c in got["others"]["cook"]} == {
+        "Mac": ["Has macaroni"], "Odd": ["Couldn't check zorblax"], "Ham": ["On your never-eat list", "Would go over today's 2,300 mg of sodium"]}
+    assert {c["title"] for c in _build(recipes=recipes, others=True, prefs=[{"key": "recipe:Mac", "name": "Mac", "pref": "hidden"}])["others"]["cook"]} == {"Ham", "Odd"}
+
+
 def test_a_swap_with_gluten_hides_the_leftovers():
     batch = {"key": "recipe:1", "batch_id": 7, "name": "Shrimp", "left": 2, "cooked_on": TODAY, "amounts": {"protein_g": 20},
              "ingredients": [("shrimp", ""), ("soy sauce", "")]}
