@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import os
 import threading
+import time
+from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 import nutrition_records as records
 
@@ -357,9 +359,13 @@ def _clean(row: Optional[dict]) -> Optional[dict]:
 
 
 class PostgresStore:
+    KEEP_S = 60.0  # one page can ask hundreds of questions, and connecting takes longer than most of them
+
     def __init__(self, conninfo: Optional[str] = None):
         self.conninfo = conninfo or self._conninfo_from_env()
         self._schema_ready = False
+        self._spare: list[tuple[Any, float]] = []  # open connections nobody is using, and since when
+        self._keep = 0 if os.environ.get("FOOD_SQLITE_DIR") else 4  # a file on the phone opens at once
 
     @staticmethod
     def _conninfo_from_env() -> str:
@@ -373,11 +379,43 @@ class PostgresStore:
         }
         return " ".join(f"{k}={_quote(v)}" for k, v in parts.items())
 
-    def _connect(self):
+    @contextmanager
+    def _connect(self) -> Iterator[Any]:
+        """A connection for one piece of work: saved at the end, or undone if it failed."""
+        conn = self._take() or self._open()
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.close()  # which undoes it
+            raise
+        if len(self._spare) < self._keep:
+            self._spare.append((conn, time.monotonic()))
+        else:
+            conn.close()
+
+    def _take(self) -> Any:
+        """One that's still good, or None. The database may have restarted since it was last used."""
+        while self._spare:
+            try:
+                conn, since = self._spare.pop()
+            except IndexError:  # another thread took it
+                return None
+            try:
+                if time.monotonic() - since < self.KEEP_S:
+                    conn.execute("SELECT 1")
+                    return conn
+            except Exception:  # noqa: BLE001 - whatever is wrong with it, a new one is opened
+                pass
+            conn.close()
+        return None
+
+    def _open(self) -> Any:
         import psycopg
         from psycopg.rows import dict_row
 
         conn = psycopg.connect(self.conninfo, row_factory=dict_row)
+        conn.prepare_threshold = None  # a prepared question would break when a restored backup makes its table anew
         if not self._schema_ready:
             # The startup table load and the first request can arrive together;
             # two concurrent CREATE ... IF NOT EXISTS can still collide.

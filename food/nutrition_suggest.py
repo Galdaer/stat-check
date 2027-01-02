@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from functools import lru_cache
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from nutrition_core import NUTRIENT_KEYS, NUTRIENT_LABELS, NUTRIENT_UNITS, Totals
@@ -73,6 +74,7 @@ PLAIN_OILS = {("avocado", "oil"), ("peanut", "oil"), ("olive", "oil"), ("canola"
 ALWAYS_THERE = {"water", "salt", "pepper", "black pepper", "salt pepper", "ice water"}
 
 
+@lru_cache(maxsize=20_000)  # one page asks about the same few hundred names hundreds of thousands of times
 def words(name: str) -> tuple[str, ...]:
     """"2 cloves Garlic, (minced)" -> ("garlic",)"""
     name = re.sub(r"\([^)]*\)?", " ", (name or "").casefold())
